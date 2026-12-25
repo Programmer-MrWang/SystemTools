@@ -1,0 +1,548 @@
+using OpenCvSharp;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading.Tasks;
+using SystemTools.Services;
+using SystemTools.Shared;
+
+namespace FaceRecognitionSmoke;
+
+internal static class Program
+{
+    private static int _passed;
+    private static int _failed;
+
+    public static async Task<int> Main(string[] args)
+    {
+        Console.OutputEncoding = Encoding.UTF8;
+        Console.WriteLine("=== SystemTools FaceRecognition Smoke Tests ===");
+
+        var zipPath = args.Length > 0 && !string.IsNullOrWhiteSpace(args[0])
+            ? Path.GetFullPath(args[0])
+            : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "artifacts", "FaceModels-v2.zip"));
+        var faceImagePath = args.Length > 1 && !string.IsNullOrWhiteSpace(args[1])
+            ? Path.GetFullPath(args[1])
+            : null;
+
+        RunTest("PluginService type discovery loads SystemTools without OpenCvSharp", TestPluginAssemblyLoadsWithoutOpenCvSharp);
+        RunTest("CameraDeviceService.BuildDisplayNames deduplicates names", TestCameraDisplayNames);
+        RunTest("CameraDeviceService.ResolvePreferredCamera rules", TestResolvePreferredCamera);
+        RunTest("CameraCaptureSettingsControl.BuildCameraOptions preserves legacy names", TestCameraCaptureLegacyOptions);
+        RunTest("CameraDeviceService.EnumerateDirectShowCameras on Windows", TestDirectShowEnum);
+        RunTest("FaceRecognitionService encoding/decoding/validation", TestEncodingAndSimilarity);
+        RunTest("FaceRecognitionCredentialCleanup anti-lockout & atomic write", TestCredentialCleanup);
+        RunTest("DependencyPaths.CleanupLegacyDlibDependencies precision", TestLegacyCleanup);
+        RunTest("FaceDependencyInstaller ZipSlip guard", TestZipSlipGuard);
+
+        if (File.Exists(zipPath))
+        {
+            await RunAsyncTest($"Real ONNX install & Chinese-path inference ({zipPath})", () => TestRealOnnxChinesePathAsync(zipPath, faceImagePath));
+        }
+        else
+        {
+            Console.WriteLine($"[SKIP] FaceModels-v2.zip not found at: {zipPath}");
+        }
+
+        Console.WriteLine($"\nSummary: {_passed} passed, {_failed} failed.");
+        return _failed == 0 ? 0 : 1;
+    }
+
+    private static void RunTest(string name, Action action)
+    {
+        try
+        {
+            action();
+            _passed++;
+            Console.WriteLine($"[PASS] {name}");
+        }
+        catch (Exception ex)
+        {
+            _failed++;
+            Console.WriteLine($"[FAIL] {name}: {ex}");
+        }
+    }
+
+    private static async Task RunAsyncTest(string name, Func<Task> action)
+    {
+        try
+        {
+            await action();
+            _passed++;
+            Console.WriteLine($"[PASS] {name}");
+        }
+        catch (Exception ex)
+        {
+            _failed++;
+            Console.WriteLine($"[FAIL] {name}: {ex}");
+        }
+    }
+
+    private static void Assert(bool condition, string message)
+    {
+        if (!condition)
+        {
+            throw new InvalidOperationException(message);
+        }
+    }
+
+    private static void TestPluginAssemblyLoadsWithoutOpenCvSharp()
+    {
+        var pluginDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "bin", "Release", "net10.0-windows10.0.19041.0"));
+        var pluginDll = Path.Combine(pluginDir, "SystemTools.dll");
+        Assert(File.Exists(pluginDll), $"Release SystemTools.dll not found: {pluginDll}");
+
+        const string hostDir = @"E:\ClassIsland-git-misha\ClassIsland.Desktop\bin\Debug\net10.0-windows10.0.19041.0";
+        Assert(Directory.Exists(hostDir), $"ClassIsland host directory not found: {hostDir}");
+
+        var openCvRequested = false;
+        var alc = new System.Runtime.Loader.AssemblyLoadContext("SystemToolsNoOpenCvTest", isCollectible: true);
+        try
+        {
+            alc.Resolving += (ctx, name) =>
+            {
+                if (string.Equals(name.Name, "OpenCvSharp", StringComparison.OrdinalIgnoreCase))
+                {
+                    openCvRequested = true;
+                    return null;
+                }
+
+                foreach (var dir in new[] { pluginDir, hostDir })
+                {
+                    var candidate = Path.Combine(dir, name.Name + ".dll");
+                    if (File.Exists(candidate))
+                    {
+                        return ctx.LoadFromAssemblyPath(candidate);
+                    }
+                }
+
+                return null;
+            };
+
+            var asm = alc.LoadFromAssemblyPath(pluginDll);
+            var exported = asm.GetExportedTypes();
+            Assert(exported.Length > 0, "Expected non-empty ExportedTypes");
+
+            var allTypes = asm.GetTypes();
+            Assert(allTypes.Length >= exported.Length, "Expected GetTypes() to succeed");
+
+            var pluginType = exported.FirstOrDefault(t => t.BaseType?.FullName == "ClassIsland.Core.Abstractions.PluginBase");
+            Assert(pluginType != null, "Plugin entry type not found via ExportedTypes");
+
+            var instance = Activator.CreateInstance(pluginType!);
+            Assert(instance != null, "Failed to instantiate SystemTools.Plugin");
+            Assert(!openCvRequested, "OpenCvSharp must NOT be requested during PluginService type discovery or instantiation");
+            Console.WriteLine($"       Loaded {allTypes.Length} types ({exported.Length} exported), instantiated {pluginType!.FullName} with 0 OpenCvSharp loads.");
+        }
+        finally
+        {
+            alc.Unload();
+        }
+    }
+
+    private static IReadOnlyList<CameraDeviceInfo> InvokeBuildDisplayNames(
+        IReadOnlyList<(int Index, string FriendlyName, string DevicePath)> rawDevices)
+    {
+        var method = typeof(CameraDeviceService).GetMethod(
+            "BuildDisplayNames",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+            ?? throw new MissingMethodException("BuildDisplayNames not found");
+        return (IReadOnlyList<CameraDeviceInfo>)method.Invoke(null, [rawDevices])!;
+    }
+
+    private static void InvokeInstallArchive(string archivePath, string dependencyRoot)
+    {
+        var type = typeof(DependencyPaths).Assembly.GetType("SystemTools.Shared.FaceDependencyInstaller")
+            ?? throw new TypeLoadException("FaceDependencyInstaller not found");
+        var method = type.GetMethod(
+            "InstallArchive",
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+            ?? throw new MissingMethodException("InstallArchive not found");
+        try
+        {
+            method.Invoke(null, [archivePath, dependencyRoot]);
+        }
+        catch (System.Reflection.TargetInvocationException ex) when (ex.InnerException != null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+        }
+    }
+
+    private static void TestCameraDisplayNames()
+    {
+        var raw = new List<(int, string, string)>
+        {
+            (0, "USB Video Device", "path-a"),
+            (1, "Integrated Camera", "path-b"),
+            (2, "USB Video Device", "path-c")
+        };
+
+        var built = InvokeBuildDisplayNames(raw);
+        Assert(built.Count == 3, "Expected 3 devices");
+        Assert(built[0].DisplayName == "USB Video Device (#1)", $"Unexpected: {built[0].DisplayName}");
+        Assert(built[1].DisplayName == "Integrated Camera", $"Unexpected: {built[1].DisplayName}");
+        Assert(built[2].DisplayName == "USB Video Device (#2)", $"Unexpected: {built[2].DisplayName}");
+    }
+
+    private static void TestResolvePreferredCamera()
+    {
+        var devices = InvokeBuildDisplayNames(
+        [
+            (0, "Document Camera", @"\\?\usb#vid_1111#0"),
+            (1, "Front Camera", @"\\?\usb#vid_2222#1")
+        ]);
+
+        var r1 = CameraDeviceService.ResolvePreferredCamera(devices, @"\\?\usb#vid_2222#1", "Front Camera");
+        Assert(r1.Selected?.Index == 1 && !r1.ConfiguredDeviceMissing && !r1.UsedFallback, "Exact path match failed");
+
+        var r2 = CameraDeviceService.ResolvePreferredCamera(devices, @"\\?\usb#moved_port", "Front Camera");
+        Assert(r2.Selected?.Index == 1 && !r2.ConfiguredDeviceMissing, "FriendlyName fallback failed");
+
+        var r3 = CameraDeviceService.ResolvePreferredCamera(devices, @"\\?\usb#gone", "Missing Cam");
+        Assert(r3.Selected?.Index == 0 && r3.ConfiguredDeviceMissing && r3.UsedFallback, "Offline fallback failed");
+
+        var r4 = CameraDeviceService.ResolvePreferredCamera(devices, "", "");
+        Assert(r4.Selected?.Index == 0 && !r4.ConfiguredDeviceMissing && !r4.UsedFallback, "Default pick failed");
+
+        var r5 = CameraDeviceService.ResolvePreferredCamera([], @"\\?\usb#vid_2222#1", "Front Camera");
+        Assert(r5.Selected == null && r5.ConfiguredDeviceMissing, "Empty devices check failed");
+    }
+
+    private static void TestCameraCaptureLegacyOptions()
+    {
+        var type = typeof(CameraDeviceService).Assembly.GetType("SystemTools.Controls.CameraCaptureSettingsControl")
+            ?? throw new TypeLoadException("CameraCaptureSettingsControl not found");
+        var method = type.GetMethod(
+            "BuildCameraOptions",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+            ?? throw new MissingMethodException("BuildCameraOptions not found");
+
+        (System.Collections.IList Options, object? Selected) Invoke(IReadOnlyList<CameraDeviceInfo> list, string? current)
+        {
+            var tuple = method.Invoke(null, [list, current])!;
+            var fields = tuple.GetType().GetFields();
+            return ((System.Collections.IList)fields[0].GetValue(tuple)!, fields[1].GetValue(tuple));
+        }
+
+        string GetProp(object obj, string name) => obj.GetType().GetProperty(name)!.GetValue(obj)!.ToString()!;
+        bool GetBool(object obj, string name) => (bool)obj.GetType().GetProperty(name)!.GetValue(obj)!;
+
+        var devices = InvokeBuildDisplayNames(
+        [
+            (0, "Integrated Camera", @"\\?\usb#cam0"),
+            (1, "Document Camera", @"\\?\usb#cam1")
+        ]);
+
+        // Empty current name -> no option auto-selected
+        var rEmpty = Invoke(devices, "");
+        Assert(rEmpty.Options.Count == 2 && rEmpty.Selected == null, "Empty DeviceName must leave selection null");
+
+        // Matching name (different casing) -> selects live device option without creating legacy entry
+        var rMatch = Invoke(devices, "document camera");
+        Assert(rMatch.Options.Count == 2 && rMatch.Selected != null, "Matching DeviceName must not add duplicate");
+        Assert(GetProp(rMatch.Selected!, "DeviceName") == "Document Camera" && !GetBool(rMatch.Selected!, "IsLegacyPreserved"),
+            "Expected live Document Camera selected");
+
+        // Unplugged / legacy custom DeviceName -> preserved as legacy option and selected
+        var legacy = "My Old Custom Camera";
+        var rLegacy = Invoke(devices, legacy);
+        Assert(rLegacy.Options.Count == 3 && rLegacy.Selected != null, "Legacy DeviceName must be preserved");
+        Assert(GetProp(rLegacy.Selected!, "DeviceName") == legacy && GetBool(rLegacy.Selected!, "IsLegacyPreserved"),
+            "Expected legacy option flagged as preserved with exact DeviceName");
+    }
+
+    private static void TestDirectShowEnum()
+    {
+        var devices = CameraDeviceService.EnumerateDirectShowCameras();
+        Console.WriteLine($"       Detected {devices.Count} DirectShow camera(s):");
+        foreach (var d in devices)
+        {
+            Console.WriteLine($"       - [{d.Index}] {d.DisplayName} | DevicePath={d.DevicePath}");
+        }
+    }
+
+    private static void TestEncodingAndSimilarity()
+    {
+        using var svc = new FaceRecognitionService(Path.GetTempPath());
+        var v1 = Enumerable.Range(0, FaceRecognitionService.EmbeddingDimension).Select(i => (float)(i + 1) / 100f).ToArray();
+        var norm1 = Math.Sqrt(v1.Sum(x => (double)x * x));
+        for (var i = 0; i < v1.Length; i++) v1[i] = (float)(v1[i] / norm1);
+
+        var encoded = svc.EncodeToString(v1);
+        var decoded = svc.DecodeFromString(encoded);
+        Assert(decoded != null && decoded.Length == 128, "Round-trip decode failed");
+        var selfSim = FaceRecognitionService.ComputeCosineSimilarity(v1, decoded!);
+        Assert(selfSim > 0.9999, $"Expected self similarity ~1.0, got {selfSim}");
+
+        var vNeg = v1.Select(x => -x).ToArray();
+        var negSim = FaceRecognitionService.ComputeCosineSimilarity(v1, vNeg);
+        Assert(negSim < -0.9999, $"Expected opposite similarity ~-1.0, got {negSim}");
+
+        Assert(svc.DecodeFromString("not-base64!!!") == null, "Corrupt base64 must return null");
+        Assert(svc.DecodeFromString(Convert.ToBase64String(new byte[16])) == null, "Wrong length must return null");
+
+        var nanVec = (float[])v1.Clone();
+        nanVec[3] = float.NaN;
+        Assert(svc.DecodeFromString(svc.EncodeToString(nanVec)) == null, "NaN vector must return null");
+
+        var zeroVec = new float[128];
+        Assert(svc.DecodeFromString(svc.EncodeToString(zeroVec)) == null, "Zero vector must return null");
+
+        Assert(Math.Abs(FaceRecognitionService.ClampSimilarityThreshold(0.01) - 0.25) < 1e-6, "Min clamp failed");
+        Assert(Math.Abs(FaceRecognitionService.ClampSimilarityThreshold(0.99) - 0.70) < 1e-6, "Max clamp failed");
+        Assert(Math.Abs(FaceRecognitionService.ClampSimilarityThreshold(double.NaN) - 0.38) < 1e-6, "NaN clamp failed");
+    }
+
+    private static void TestCredentialCleanup()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "ST-CredTest-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            static string MakeCred(params object[] items)
+            {
+                var json = JsonSerializer.Serialize(new { Items = items });
+                return Convert.ToBase64String(Encoding.UTF8.GetBytes(json));
+            }
+
+            var legacyFace = new
+            {
+                ProviderId = FaceRecognitionCredentialCleanup.FaceRecognitionProviderId,
+                ProviderSettings = new { FaceTemplate = "legacy-dlib-base64", Threshold = 0.5 }
+            };
+            var newFace = new
+            {
+                ProviderId = FaceRecognitionCredentialCleanup.FaceRecognitionProviderId,
+                ProviderSettings = new { FaceTemplate = "new-sface-base64", ModelId = FaceRecognitionService.CurrentModelId, SimilarityThreshold = 0.38 }
+            };
+            var password = new
+            {
+                ProviderId = "classisland.authProviders.password",
+                ProviderSettings = new { PasswordHash = "abc" }
+            };
+
+            // Case 1: UserCredential has ONLY legacy face -> cleared; AdminCredential has legacy face + password -> password preserved.
+            var credPath = Path.Combine(tempDir, "Credentials.json");
+            var rootObj = new JsonObject
+            {
+                ["UserCredential"] = MakeCred(legacyFace),
+                ["AdminCredential"] = MakeCred(legacyFace, password)
+            };
+            File.WriteAllText(credPath, rootObj.ToJsonString());
+
+            var res = FaceRecognitionCredentialCleanup.RemoveLegacyFaceRecognitionProvidersFromLocalCredentials(overrideLocalCredentialsPath: credPath);
+            Assert(res.Changed && res.RemovedProviderCount == 2, $"Unexpected count: {res}");
+            Assert(res.ClearedSoleUserCredential && !res.ClearedSoleAdminCredential, $"Sole flag mismatch: {res}");
+            Assert(!Directory.EnumerateFiles(tempDir, "*.tmp-*").Any(), "Leftover temp file found");
+
+            var updated = JsonNode.Parse(File.ReadAllText(credPath))!.AsObject();
+            Assert(string.IsNullOrEmpty(updated["UserCredential"]?.GetValue<string>()), "UserCredential should be empty");
+            var adminJson = Encoding.UTF8.GetString(Convert.FromBase64String(updated["AdminCredential"]!.GetValue<string>()));
+            Assert(adminJson.Contains("password") && !adminJson.Contains("legacy-dlib-base64"), "Password must remain, legacy face must go");
+
+            // Case 2: New SFace credential + password must NOT be removed.
+            var rootObj2 = new JsonObject
+            {
+                ["UserCredential"] = MakeCred(newFace, password),
+                ["AdminCredential"] = ""
+            };
+            File.WriteAllText(credPath, rootObj2.ToJsonString());
+            var res2 = FaceRecognitionCredentialCleanup.RemoveLegacyFaceRecognitionProvidersFromLocalCredentials(overrideLocalCredentialsPath: credPath);
+            Assert(!res2.Changed && res2.RemovedProviderCount == 0, "New SFace item must be preserved");
+            Assert(FaceRecognitionCredentialCleanup.HasFaceRecognitionCredentials(overrideLocalCredentialsPath: credPath), "HasFaceRecognitionCredentials should return true");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    private static void TestLegacyCleanup()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "ST-LegacyTest-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(tempRoot, "Models"));
+            Directory.CreateDirectory(Path.Combine(tempRoot, "runtimes", "win-x64", "native"));
+            Directory.CreateDirectory(Path.Combine(tempRoot, "VoskWorker"));
+            Directory.CreateDirectory(Path.Combine(tempRoot, ".FaceModels.extracting-abc"));
+
+            // Files that MUST be deleted
+            var toDelete = new[]
+            {
+                Path.Combine(tempRoot, "Models", "shape_predictor_68_face_landmarks.dat"),
+                Path.Combine(tempRoot, "Models", "dlib_face_recognition_resnet_model_v1.dat"),
+                Path.Combine(tempRoot, "Models", "haarcascade_frontalface_default.xml"),
+                Path.Combine(tempRoot, "DlibDotNet.dll"),
+                Path.Combine(tempRoot, "OpenCvSharp.Extensions.dll"),
+                Path.Combine(tempRoot, "FaceModels.zip"),
+                Path.Combine(tempRoot, "runtimes", "win-x64", "native", "DlibDotNetNative.dll"),
+                Path.Combine(tempRoot, "runtimes", "win-x64", "native", "DlibDotNetNativeDnn.dll"),
+                Path.Combine(tempRoot, "runtimes", "win-x64", "native", "opencv_videoio_ffmpeg490_64.dll")
+            };
+            foreach (var f in toDelete) File.WriteAllBytes(f, new byte[128]);
+            File.WriteAllBytes(Path.Combine(tempRoot, ".FaceModels.extracting-abc", "junk.bin"), new byte[64]);
+
+            // Files that MUST be preserved
+            var toKeep = new[]
+            {
+                Path.Combine(tempRoot, "Models", DependencyPaths.FaceDetectionModelFileName),
+                Path.Combine(tempRoot, "Models", DependencyPaths.FaceRecognitionModelFileName),
+                Path.Combine(tempRoot, "OpenCvSharp.dll"),
+                Path.Combine(tempRoot, "runtimes", "win-x64", "native", "OpenCvSharpExtern.dll"),
+                Path.Combine(tempRoot, "ffmpeg.exe"),
+                Path.Combine(tempRoot, "VoskWorker", "SystemTools.VoskWorker.exe"),
+                Path.Combine(tempRoot, "banner.png")
+            };
+            foreach (var f in toKeep) File.WriteAllBytes(f, new byte[128]);
+
+            var result = DependencyPaths.CleanupLegacyDlibDependencies(tempRoot);
+            Assert(result.CleanedAny && result.RemovedFileCount >= toDelete.Length, $"Cleanup result unexpected: {result}");
+
+            foreach (var f in toDelete)
+                Assert(!File.Exists(f), $"Legacy file was NOT deleted: {f}");
+            Assert(!Directory.Exists(Path.Combine(tempRoot, ".FaceModels.extracting-abc")), "Staging dir was NOT deleted");
+
+            foreach (var f in toKeep)
+                Assert(File.Exists(f), $"Preserved file was WRONGLY deleted: {f}");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
+        }
+    }
+
+    private static void TestZipSlipGuard()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "ST-ZipSlip-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        var zipPath = Path.Combine(tempRoot, "evil.zip");
+        var destDir = Path.Combine(tempRoot, "dest");
+        try
+        {
+            using (var zip = System.IO.Compression.ZipFile.Open(zipPath, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                var entry = zip.CreateEntry("../escape.txt");
+                using var w = new StreamWriter(entry.Open());
+                w.Write("boom");
+            }
+
+            var threw = false;
+            try
+            {
+                InvokeInstallArchive(zipPath, destDir);
+            }
+            catch (InvalidDataException)
+            {
+                threw = true;
+            }
+
+            Assert(threw, "Expected InvalidDataException on ZipSlip archive");
+            Assert(!File.Exists(Path.Combine(tempRoot, "escape.txt")), "ZipSlip escaped file was created!");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
+        }
+    }
+
+    private static async Task TestRealOnnxChinesePathAsync(string zipPath, string? faceImagePath)
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"SystemTools_测试中文路径_{Guid.NewGuid():N}", "人脸识别依赖");
+        try
+        {
+            InvokeInstallArchive(zipPath, tempRoot);
+            Assert(DependencyPaths.HasFaceRecognitionDependencies(tempRoot), "Installed archive missing required files");
+
+            var sizeMb = DependencyPaths.GetFaceRecognitionInstalledBytes(tempRoot) / (1024.0 * 1024.0);
+            Console.WriteLine($"       Installed ONNX bundle size: {sizeMb:F2} MB into {tempRoot}");
+
+            // Ensure OpenCvSharpExtern resolves from installed directory.
+            using var service = new FaceRecognitionService(tempRoot);
+            Assert(service.IsModelAvailable, "IsModelAvailable returned false");
+            var initOk = service.Initialize();
+            Assert(initOk, $"Initialize failed: {service.LastError}");
+
+            // Blank frame -> NoFace
+            using var blank = new Mat(480, 640, MatType.CV_8UC3, Scalar.Black);
+            var blankResult = service.ExtractFace(blank);
+            Assert(blankResult.Status == FaceExtractStatus.NoFace, $"Expected NoFace on blank frame, got {blankResult.Status}");
+
+            // High-resolution blank frame (1920x1080) -> tests resize + pad path
+            using var hdBlank = new Mat(1080, 1920, MatType.CV_8UC3, Scalar.All(128));
+            var hdResult = service.ExtractFace(hdBlank);
+            Assert(hdResult.Status == FaceExtractStatus.NoFace, $"Expected NoFace on HD blank frame, got {hdResult.Status}");
+
+            // SFace direct forward test on two distinct 112x112 synthetic patches
+            using var patchA = new Mat(112, 112, MatType.CV_8UC3, new Scalar(80, 120, 180));
+            Cv2.Circle(patchA, new OpenCvSharp.Point(38, 52), 8, new Scalar(20, 20, 20), -1);
+            Cv2.Circle(patchA, new OpenCvSharp.Point(74, 52), 8, new Scalar(20, 20, 20), -1);
+            Cv2.Line(patchA, new OpenCvSharp.Point(42, 92), new OpenCvSharp.Point(70, 92), new Scalar(30, 30, 150), 3);
+
+            var embA1 = service.ExtractEmbeddingFromAligned112(patchA);
+            var embA2 = service.ExtractEmbeddingFromAligned112(patchA);
+            using var patchB = new Mat(112, 112, MatType.CV_8UC3, new Scalar(200, 90, 40));
+            Cv2.Rectangle(patchB, new Rect(20, 20, 72, 72), new Scalar(15, 220, 40), -1);
+            var embB = service.ExtractEmbeddingFromAligned112(patchB);
+            Assert(embA1 != null && embA2 != null && embB != null, "SFace returned null embedding");
+            Assert(embA1!.Length == 128 && embB!.Length == 128, $"Expected 128-dim embedding, got {embA1.Length}");
+
+            var norm = Math.Sqrt(embA1.Sum(x => (double)x * x));
+            Assert(Math.Abs(norm - 1.0) < 1e-4, $"Expected L2-normalized embedding (norm~1), got {norm}");
+
+            var sameSim = FaceRecognitionService.ComputeCosineSimilarity(embA1, embA2!);
+            var diffSim = FaceRecognitionService.ComputeCosineSimilarity(embA1, embB!);
+            Assert(sameSim > 0.9999, $"Expected deterministic self similarity ~1.0, got {sameSim}");
+            Assert(diffSim < sameSim, $"Expected distinct patches similarity < self similarity, got diff={diffSim}");
+
+            using var host = new FaceRecognitionRuntimeHost();
+            await host.TryUnloadAsync();
+            Console.WriteLine($"       YuNet + SFace ONNX verified from Chinese path (norm={norm:F5}, selfSim={sameSim:F5}, diffSim={diffSim:F5}).");
+
+            if (!string.IsNullOrWhiteSpace(faceImagePath) && File.Exists(faceImagePath))
+            {
+                using var realImg = Cv2.ImRead(faceImagePath, ImreadModes.Color);
+                Assert(!realImg.Empty(), $"Failed to read face image: {faceImagePath}");
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var r1 = service.ExtractFace(realImg, rejectMultipleFaces: false);
+                sw.Stop();
+                Console.WriteLine($"       Real face detect+align+embed: status={r1.Status}, count={r1.FaceCount}, conf={r1.Confidence:F3}, box={r1.PrimaryFace}, time={sw.ElapsedMilliseconds}ms");
+                Assert(r1.Status == FaceExtractStatus.Success && r1.Encoding != null, $"Real face extraction failed: {r1.Status} {r1.ErrorMessage}");
+
+                using var brightened = new Mat();
+                realImg.ConvertTo(brightened, -1, 1.15, 18);
+                var r2 = service.ExtractFace(brightened, rejectMultipleFaces: false);
+                Assert(r2.Status == FaceExtractStatus.Success && r2.Encoding != null, $"Brightened face extraction failed: {r2.Status}");
+                var brightenedSim = FaceRecognitionService.ComputeCosineSimilarity(r1.Encoding!, r2.Encoding!);
+
+                using var flipped = new Mat();
+                Cv2.Flip(realImg, flipped, FlipMode.Y);
+                var r3 = service.ExtractFace(flipped, rejectMultipleFaces: false);
+                Assert(r3.Status == FaceExtractStatus.Success && r3.Encoding != null, $"Flipped face extraction failed: {r3.Status}");
+                var flippedSim = FaceRecognitionService.ComputeCosineSimilarity(r1.Encoding!, r3.Encoding!);
+
+                var patchSim = FaceRecognitionService.ComputeCosineSimilarity(r1.Encoding!, embB!);
+                Console.WriteLine($"       Similarities: brightened={brightenedSim:F4}, flipped={flippedSim:F4}, vsSynthetic={patchSim:F4}");
+                Assert(brightenedSim >= 0.70, $"Expected brightened same-face similarity >= 0.70, got {brightenedSim:F4}");
+                Assert(flippedSim >= 0.50, $"Expected flipped same-face similarity >= 0.50, got {flippedSim:F4}");
+                Assert(patchSim < FaceRecognitionService.DefaultSimilarityThreshold, $"Expected unrelated patch similarity < threshold, got {patchSim:F4}");
+            }
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(Path.GetDirectoryName(tempRoot)!))
+                    Directory.Delete(Path.GetDirectoryName(tempRoot)!, true);
+            }
+            catch
+            {
+                // Native DLL may stay mapped on Windows during process lifetime.
+            }
+        }
+    }
+}

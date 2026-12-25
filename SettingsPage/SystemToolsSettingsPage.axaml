@@ -352,23 +352,58 @@
                     </controls:FASettingsExpanderItem>
 
                     <controls:FASettingsExpanderItem Content="启用人脸识别验证功能"
+                                                     Description="使用新一代轻量 YuNet + SFace ONNX 模型本地识别。建议同时添加 ClassIsland「密码」解锁作为备用。"
                                                      IconSource="{ci:FluentIconSource &#xED2B;}">
                         <controls:FASettingsExpanderItem.Footer>
-                            <StackPanel Orientation="Horizontal">
-                                <controls1:ExperimentalBadge IsVisible="{Binding Settings.IsExperimentalModeActivated}" />
-                                <ToggleSwitch
-                                    IsChecked="{Binding ViewModel.Settings.EnableFaceRecognition, Mode=TwoWay}"
-                                    Click="OnFaceRecognitionToggleClick" />
+                            <ToggleSwitch
+                                IsChecked="{Binding ViewModel.Settings.EnableFaceRecognition, Mode=OneWay}"
+                                Click="OnFaceRecognitionToggleClick" />
+                        </controls:FASettingsExpanderItem.Footer>
+                    </controls:FASettingsExpanderItem>
+
+                    <controls:FASettingsExpanderItem Content="人脸识别模型及运行时（YuNet + SFace ONNX）"
+                                                     Description="{Binding ViewModel.FaceDependencyStatusText}">
+                        <controls:FASettingsExpanderItem.Footer>
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Button Content="{Binding ViewModel.FaceDownloadButtonText}"
+                                        Click="OnDownloadFaceModelsClick"
+                                        IsEnabled="{Binding ViewModel.IsFaceModelsDownloadEnabled}" />
+                                <Button Content="导入本地包"
+                                        Click="OnImportFaceModelsClick"
+                                        IsEnabled="{Binding ViewModel.IsFaceModelsImportEnabled}" />
+                                <Button Content="删除"
+                                        Click="OnDeleteFaceModelsClick"
+                                        IsEnabled="{Binding ViewModel.IsFaceModelsDeleteEnabled}"
+                                        IsVisible="{Binding ViewModel.IsFaceModelsDeleteEnabled}" />
                             </StackPanel>
                         </controls:FASettingsExpanderItem.Footer>
                     </controls:FASettingsExpanderItem>
 
-                    <controls:FASettingsExpanderItem Content="下载人脸识别验证模型及运行时">
+                    <controls:FASettingsExpanderItem Content="默认人脸识别摄像头"
+                                                     Description="指定人脸识别解锁默认使用的摄像头（例如前置摄像头而非展台）。修改后即时生效。"
+                                                     IconSource="{ci:FluentIconSource &#xE722;}">
                         <controls:FASettingsExpanderItem.Footer>
-                            <Button Content="点击下载（138 MB）"
-                                    Width="165"
-                                    Click="OnDownloadFaceModelsClick"
-                                    IsEnabled="{Binding ViewModel.IsFaceModelsDownloadEnabled}" />
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <ComboBox Width="240"
+                                          ItemsSource="{Binding ViewModel.AvailableFaceCameras}"
+                                          SelectedItem="{Binding ViewModel.SelectedFaceCamera, Mode=TwoWay}">
+                                    <ComboBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding DisplayName}"
+                                                       TextTrimming="CharacterEllipsis" />
+                                        </DataTemplate>
+                                    </ComboBox.ItemTemplate>
+                                </ComboBox>
+                                <Button Content="刷新"
+                                        Click="OnRefreshFaceCamerasClick" />
+                            </StackPanel>
+                        </controls:FASettingsExpanderItem.Footer>
+                    </controls:FASettingsExpanderItem>
+
+                    <controls:FASettingsExpanderItem Content="人脸识别预览水平镜像"
+                                                     Description="仅影响取景预览方向，不影响实际特征识别。展台摄像头场景可关闭。">
+                        <controls:FASettingsExpanderItem.Footer>
+                            <ToggleSwitch IsChecked="{Binding Config.FaceRecognitionMirrorPreview, Mode=TwoWay}" />
                         </controls:FASettingsExpanderItem.Footer>
                     </controls:FASettingsExpanderItem>
 
@@ -417,9 +452,20 @@
                     <StackPanel IsVisible="{Binding ViewModel.ShowDownloadProgress}"
                                 Margin="12,0,12,12"
                                 Spacing="4">
-                        <TextBlock Text="{Binding ViewModel.DownloadStatusText}"
-                                   FontSize="12"
-                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <TextBlock Grid.Column="0"
+                                       Text="{Binding ViewModel.DownloadStatusText}"
+                                       FontSize="12"
+                                       VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                            <Button Grid.Column="1"
+                                    Content="取消"
+                                    Padding="10,2"
+                                    FontSize="12"
+                                    IsVisible="{Binding ViewModel.CanCancelDownload}"
+                                    Click="OnCancelDownloadClick" />
+                        </Grid>
                         <ProgressBar Value="{Binding ViewModel.DownloadProgress}"
                                      Maximum="100"
                                      Height="4" />

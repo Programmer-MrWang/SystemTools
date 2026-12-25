@@ -33,7 +33,6 @@
         <!-- 使用 NuGet 固定版本，避免构建依赖开发机上的 SAI 源码目录。 -->
         <PackageReference Include="SuperAutoIsland.Interface" Version="0.3.9.2-dev.3" GeneratePathProperty="true" />
         <PackageReference Include="ClassIsland.PluginSdk" Version="2.1.1.1" />
-        <PackageReference Include="DlibDotNet" Version="19.21.0.20220724" />
         <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.10" />
         <PackageReference Include="NPOI" Version="2.7.2" GeneratePathProperty="true" />
         <PackageReference Include="SharpZipLib" Version="1.4.2" GeneratePathProperty="true" />
@@ -43,7 +42,6 @@
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
         <PackageReference Include="OpenCvSharp4" Version="4.9.0.20240103" />
-        <PackageReference Include="OpenCvSharp4.Extensions" Version="4.5.3.20211225" />
         <PackageReference Include="OpenCvSharp4.runtime.win" Version="4.9.0.20240103" />
        <PackageReference Include="System.Management" Version="8.0.0" />
         <PackageReference Include="System.Speech" Version="8.0.0" />
@@ -92,7 +90,7 @@
     -->
     <PropertyGroup>
         <ClassIslandDebugHostDirectory Condition="'$(ClassIslandDebugHostDirectory)' == ''">E:\ClassIsland-git-misha\ClassIsland.Desktop\bin\Debug\net10.0-windows10.0.19041.0</ClassIslandDebugHostDirectory>
-        <SuperAutoIslandDebugOutputDirectory Condition="'$(SuperAutoIslandDebugOutputDirectory)' == ''">E:\My Github Projects\临时\SuperAutoIsland-master\SuperAutoIsland-master\SuperAutoIsland\bin\Debug\net10.0</SuperAutoIslandDebugOutputDirectory>
+        <SuperAutoIslandDebugOutputDirectory Condition="'$(SuperAutoIslandDebugOutputDirectory)' == ''">E:\My Github Projects\SuperAutoIsland\SuperAutoIsland\bin\Debug\net10.0</SuperAutoIslandDebugOutputDirectory>
         <SuperAutoIslandDebugPluginId>lrs2187.sai</SuperAutoIslandDebugPluginId>
     </PropertyGroup>
 

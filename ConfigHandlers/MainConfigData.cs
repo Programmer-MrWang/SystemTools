@@ -96,6 +96,65 @@ public class MainConfigData : INotifyPropertyChanged
         }
     }
 
+    string _faceRecognitionDefaultCameraPath = string.Empty;
+
+    [JsonPropertyName("faceRecognitionDefaultCameraPath")]
+    public string FaceRecognitionDefaultCameraPath
+    {
+        get => _faceRecognitionDefaultCameraPath;
+        set
+        {
+            value ??= string.Empty;
+            if (string.Equals(value, _faceRecognitionDefaultCameraPath, StringComparison.Ordinal)) return;
+            _faceRecognitionDefaultCameraPath = value;
+            OnPropertyChanged();
+        }
+    }
+
+    string _faceRecognitionDefaultCameraName = string.Empty;
+
+    [JsonPropertyName("faceRecognitionDefaultCameraName")]
+    public string FaceRecognitionDefaultCameraName
+    {
+        get => _faceRecognitionDefaultCameraName;
+        set
+        {
+            value ??= string.Empty;
+            if (string.Equals(value, _faceRecognitionDefaultCameraName, StringComparison.Ordinal)) return;
+            _faceRecognitionDefaultCameraName = value;
+            OnPropertyChanged();
+        }
+    }
+
+    bool _faceRecognitionMirrorPreview = true;
+
+    [JsonPropertyName("faceRecognitionMirrorPreview")]
+    public bool FaceRecognitionMirrorPreview
+    {
+        get => _faceRecognitionMirrorPreview;
+        set
+        {
+            if (value == _faceRecognitionMirrorPreview) return;
+            _faceRecognitionMirrorPreview = value;
+            OnPropertyChanged();
+        }
+    }
+
+    double _faceRecognitionDefaultSimilarityThreshold = 0.38;
+
+    [JsonPropertyName("faceRecognitionDefaultSimilarityThreshold")]
+    public double FaceRecognitionDefaultSimilarityThreshold
+    {
+        get => _faceRecognitionDefaultSimilarityThreshold;
+        set
+        {
+            var clamped = Math.Clamp(double.IsFinite(value) ? value : 0.38, 0.25, 0.70);
+            if (Math.Abs(clamped - _faceRecognitionDefaultSimilarityThreshold) < 0.0001) return;
+            _faceRecognitionDefaultSimilarityThreshold = clamped;
+            OnPropertyChanged();
+        }
+    }
+
     bool _enableWindowsHello;
 
     [JsonPropertyName("enableWindowsHello")]

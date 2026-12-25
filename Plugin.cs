@@ -53,6 +53,8 @@ public partial class Plugin : PluginBase
     private bool _ffmpegDisabledDueToMissingDependency;
     private bool _faceRecognitionDisabledDueToMissingDependency;
     private bool _windowsHelloDisabledDueToUnsupportedSystem;
+    private LegacyFaceDependencyCleanupResult _legacyFaceCleanupResult = new(false, 0, 0, false);
+    private FaceCredentialCleanupResult _faceCredentialMigrationResult = FaceCredentialCleanupResult.None;
     private SystemShutdownMonitor? _systemShutdownMonitor;
     private EventHandler<ShutdownRequestedEventArgs>? _shutdownRequestedHandler;
 
@@ -68,6 +70,8 @@ public partial class Plugin : PluginBase
         GlobalConstants.Information.PluginFolder = Info.PluginFolderPath;
         GlobalConstants.Information.PluginVersion = Info.Manifest.Version;
         GlobalConstants.MainConfig = new MainConfigHandler(PluginConfigFolder);
+        // 必须在 InitializeResolvers 之前清理旧版 Dlib / 未用原生文件，避免文件被进程占用无法删除。
+        _legacyFaceCleanupResult = DependencyPaths.CleanupLegacyDlibDependencies();
         EnsureOptionalDependencyState();
         DependencyPaths.InitializeResolvers();
 
@@ -123,6 +127,8 @@ public partial class Plugin : PluginBase
         services.AddSingleton<SystemMemoryCleanupService>();
         services.AddSingleton<VirtualAfterSchoolService>();
         services.AddSingleton<WallpaperAccentColorService>();
+        services.AddSingleton<CameraDeviceService>();
+        services.AddSingleton<FaceRecognitionRuntimeHost>();
         services.AddSingleton<ClassIslandProfileExcelExporter>();
         _systemShutdownMonitor = new SystemShutdownMonitor();
         _systemShutdownMonitor.Start();
@@ -239,13 +245,32 @@ public partial class Plugin : PluginBase
                 }
                 else
                 {
-                    _logger?.LogWarning("[SystemTools]人脸识别功能已启用，但缺少必要的文件或文件夹（Models、runtimes、OpenCvSharp.Extensions.dll、OpenCvSharp.dll、DlibDotNet.dll），已跳过注册。");
+                    _logger?.LogWarning("[SystemTools]人脸识别功能已启用，但缺少必要的新版 ONNX 依赖（Models/face_detection_yunet_2023mar.onnx、Models/face_recognition_sface_2021dec.onnx、OpenCvSharp.dll、OpenCvSharpExtern.dll），已跳过注册。");
                 }
             }
             else if (_faceRecognitionDisabledDueToMissingDependency)
             {
-                _logger?.LogWarning("[SystemTools]人脸识别功能已自动关闭：缺少 runtimes、Models 或 OpenCvSharp/Dlib 依赖，并已清理对应验证器配置。");
+                _logger?.LogWarning("[SystemTools]人脸识别功能已自动关闭：缺少新版 YuNet/SFace ONNX 模型或 OpenCvSharp 依赖，并已清理对应本地验证器配置。");
             }
+
+            if (_legacyFaceCleanupResult.CleanedAny)
+            {
+                _logger?.LogInformation(
+                    "[SystemTools]已清理旧版人脸依赖文件 {Count} 项，释放约 {SizeMb:F1} MB。",
+                    _legacyFaceCleanupResult.RemovedFileCount,
+                    _legacyFaceCleanupResult.FreedBytes / (1024.0 * 1024.0));
+            }
+
+            if (_faceCredentialMigrationResult.Changed)
+            {
+                _logger?.LogWarning(
+                    "[SystemTools]已迁移/移除 {Count} 项旧版人脸识别凭据（清空唯一用户凭据={UserCleared}，清空唯一管理凭据={AdminCleared}）。",
+                    _faceCredentialMigrationResult.RemovedProviderCount,
+                    _faceCredentialMigrationResult.ClearedSoleUserCredential,
+                    _faceCredentialMigrationResult.ClearedSoleAdminCredential);
+            }
+
+            NotifyFaceRecognitionMigrationIfNeeded();
 
             if (GlobalConstants.MainConfig?.Data.EnableWindowsHello == true)
             {
@@ -321,9 +346,16 @@ public partial class Plugin : PluginBase
         if (config.EnableFaceRecognition && !DependencyPaths.HasFaceRecognitionDependencies())
         {
             config.EnableFaceRecognition = false;
-            FaceRecognitionCredentialCleanup.RemoveFaceRecognitionProviderFromManagementCredentials();
+            var removed = FaceRecognitionCredentialCleanup.RemoveFaceRecognitionProviderFromManagementCredentials();
+            _faceCredentialMigrationResult = _faceCredentialMigrationResult.Combine(removed);
             _faceRecognitionDisabledDueToMissingDependency = true;
             changed = true;
+        }
+        else
+        {
+            // 即使已安装新版 ONNX 或暂时关闭开关，也主动移除本地凭据中残留的旧版 Dlib 人脸项，防止挡死。
+            var removedLegacy = FaceRecognitionCredentialCleanup.RemoveLegacyFaceRecognitionProvidersFromLocalCredentials();
+            _faceCredentialMigrationResult = _faceCredentialMigrationResult.Combine(removedLegacy);
         }
 
         if (config.EnableWindowsHello &&
@@ -1066,6 +1098,7 @@ public partial class Plugin : PluginBase
         }
         systemShutdownMonitor.Dispose();
         IAppHost.TryGetService<AiChatWindowService>()?.Close();
+        IAppHost.TryGetService<FaceRecognitionRuntimeHost>()?.Dispose();
         IAppHost.TryGetService<VoskSpeechService>()?.Dispose();
         IAppHost.TryGetService<KeywordSpeechService>()?.Dispose();
         if (GlobalConstants.MainConfig?.Data.EnableFloatingWindowFeature == true)
@@ -1176,5 +1209,80 @@ public partial class Plugin : PluginBase
         _toggleFloatingWindowMenuItem.Header = config is { ShowFloatingWindow: true }
             ? "隐藏悬浮窗"
             : "显示悬浮窗";
+    }
+
+    private void NotifyFaceRecognitionMigrationIfNeeded()
+    {
+        var cleanedLegacy = _legacyFaceCleanupResult.CleanedAny && !_legacyFaceCleanupResult.HadPendingFullCleanup;
+        var removedCreds = _faceCredentialMigrationResult.Changed;
+        if (!cleanedLegacy && !removedCreds && !_faceRecognitionDisabledDueToMissingDependency)
+        {
+            return;
+        }
+
+        var freedMb = _legacyFaceCleanupResult.FreedBytes / (1024.0 * 1024.0);
+        var messageParts = new List<string>();
+        if (cleanedLegacy)
+        {
+            messageParts.Add($"已自动清理旧版 Dlib 人脸模型与无用运行时文件（约释放 {freedMb:F1} MB）。");
+        }
+
+        if (_faceCredentialMigrationResult.ClearedAnySoleCredential)
+        {
+            messageParts.Add("检测到您此前仅配置了旧版人脸识别验证。为防止无法进入设置，已暂时解除该验证保护。请尽快添加 ClassIsland「密码」解锁，或安装新版 YuNet + SFace 模型后重新录入人脸。");
+        }
+        else if (removedCreds)
+        {
+            messageParts.Add("已自动移除旧版人脸识别凭据，原有密码 / Windows Hello 等其他验证方式不受影响。下载新版 YuNet + SFace 模型后可重新录入人脸。");
+        }
+        else if (_faceRecognitionDisabledDueToMissingDependency)
+        {
+            messageParts.Add("人脸识别已升级为轻量 YuNet + SFace ONNX 引擎，由于尚未安装新版模型，功能已暂时关闭。");
+        }
+
+        var message = string.Join("\n\n", messageParts);
+        var showDialog = _faceCredentialMigrationResult.ClearedAnySoleCredential || removedCreds;
+
+        _ = System.Threading.Tasks.Task.Delay(2500).ContinueWith(_ =>
+        {
+            Dispatcher.UIThread.InvokeAsync(async () =>
+            {
+                try
+                {
+                    await ClassIsland.Platforms.Abstraction.PlatformServices.DesktopToastService.ShowToastAsync(
+                        "SystemTools 人脸识别已升级",
+                        message.Replace("\n\n", " "),
+                        () => IAppHost.TryGetService<IUriNavigationService>()
+                            ?.NavigateWrapped(new Uri("classisland://app/settings/systemtools.settings.main")));
+
+                    if (showDialog)
+                    {
+                        var dialog = new FluentAvalonia.UI.Controls.FAContentDialog
+                        {
+                            Title = "SystemTools 人脸识别引擎已升级",
+                            Content = new TextBlock
+                            {
+                                Text = message,
+                                TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                                MaxWidth = 520
+                            },
+                            PrimaryButtonText = "前往主设置",
+                            CloseButtonText = "我知道了",
+                            DefaultButton = FluentAvalonia.UI.Controls.FAContentDialogButton.Primary
+                        };
+                        var result = await dialog.ShowAsync();
+                        if (result == FluentAvalonia.UI.Controls.FAContentDialogResult.Primary)
+                        {
+                            IAppHost.TryGetService<IUriNavigationService>()
+                                ?.NavigateWrapped(new Uri("classisland://app/settings/systemtools.settings.main"));
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogWarning(ex, "[SystemTools] 显示人脸识别升级提示失败。");
+                }
+            });
+        });
     }
 }

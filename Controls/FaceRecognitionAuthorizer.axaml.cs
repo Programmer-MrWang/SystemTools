@@ -1,16 +1,23 @@
+using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Labs.Input;
+using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using ClassIsland.Core.Abstractions.Controls;
+using ClassIsland.Core.Attributes;
+using ClassIsland.Shared;
 using OpenCvSharp;
 using System;
-using System.Runtime.InteropServices;
+using System.Collections;
+using System.Collections.Generic;
+using System.Collections.Specialized;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Avalonia;
-using ClassIsland.Core.Attributes;
 using SystemTools.Services;
 using SystemTools.Settings;
 using SystemTools.Shared;
@@ -20,194 +27,710 @@ namespace SystemTools.Controls;
 [AuthorizeProviderInfo("systemtools.authProviders.faceRecognition", "人脸识别", "\uED1B")]
 public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<FaceRecognitionSettings>, IDisposable
 {
-    private FaceRecognitionService? _faceService;
-    private CameraCaptureService? _cameraService;
-    private WriteableBitmap? _bitmap;
+    private const string PasswordProviderId = "classisland.authProviders.password";
+    private const int VerifyThrottleMs = 250;
+    private const int MatchConfirmWindowMs = 1500;
+    private const int RequiredConsecutiveMatches = 2;
+
+    private static readonly IBrush ValidFaceBrush = new SolidColorBrush(Color.FromRgb(34, 197, 94));
+    private static readonly IBrush WarningFaceBrush = new SolidColorBrush(Color.FromRgb(249, 115, 22));
+    private static readonly ScaleTransform MirrorTransform = new(-1, 1);
+
     private readonly object _frameLock = new();
     private readonly object _resourceLock = new();
+    private readonly SemaphoreSlim _verifySemaphore = new(1, 1);
+
+    private FaceRecognitionLease? _runtimeLease;
+    private CameraCaptureService? _cameraService;
+    private WriteableBitmap? _bitmap;
     private Mat? _currentFrame;
+    private CancellationTokenSource? _verifyCts;
+    private IDisposable? _selectionSubscription;
+    private INotifyCollectionChanged? _credentialItemsCollection;
+    private IEnumerable? _credentialItemsSource;
+    private IReadOnlyList<CameraDeviceInfo> _availableCameras = [];
+    private CameraDeviceInfo? _selectedCamera;
+
     private int _isDrawing;
-    private int _isActive;
+    private int _isLoaded;
+    private int _isSelected;
     private int _lifecycleGeneration;
     private int _authorizationCompleted;
+    private long _lastVerifyTickMs;
+    private int _consecutiveMatches;
+    private long _firstMatchTickMs;
+    private bool _suppressCameraSelectionChanged;
+    private bool _suppressStrictnessSelectionChanged;
 
-    private readonly SemaphoreSlim _verifySemaphore = new(1, 1);
-    private CancellationTokenSource? _verifyCts;
+    public static readonly StyledProperty<bool> ShowLegacyVerificationCardProperty =
+        AvaloniaProperty.Register<FaceRecognitionAuthorizer, bool>(nameof(ShowLegacyVerificationCard));
+
+    public bool ShowLegacyVerificationCard
+    {
+        get => GetValue(ShowLegacyVerificationCardProperty);
+        set => SetValue(ShowLegacyVerificationCardProperty, value);
+    }
+
+    public static readonly StyledProperty<bool> ShowNormalVerificationPanelProperty =
+        AvaloniaProperty.Register<FaceRecognitionAuthorizer, bool>(nameof(ShowNormalVerificationPanel));
+
+    public bool ShowNormalVerificationPanel
+    {
+        get => GetValue(ShowNormalVerificationPanelProperty);
+        set => SetValue(ShowNormalVerificationPanelProperty, value);
+    }
+
+    public static readonly StyledProperty<bool> ShowSetDefaultCameraButtonProperty =
+        AvaloniaProperty.Register<FaceRecognitionAuthorizer, bool>(nameof(ShowSetDefaultCameraButton));
+
+    public bool ShowSetDefaultCameraButton
+    {
+        get => GetValue(ShowSetDefaultCameraButtonProperty);
+        set => SetValue(ShowSetDefaultCameraButtonProperty, value);
+    }
 
     public FaceRecognitionAuthorizer()
     {
         InitializeComponent();
     }
 
-    protected override async void OnLoaded(RoutedEventArgs e)
+    protected override void OnLoaded(RoutedEventArgs e)
     {
         base.OnLoaded(e);
+        Interlocked.Exchange(ref _isLoaded, 1);
+        Interlocked.Exchange(ref _authorizationCompleted, 0);
+        Settings.PropertyChanged += OnSettingsPropertyChanged;
+
+        var config = GlobalConstants.MainConfig?.Data;
+        Settings.IsMirrorPreview = config?.FaceRecognitionMirrorPreview ?? true;
+        if (IsEditingMode && !Settings.HasTemplate && config != null)
+        {
+            Settings.SimilarityThreshold = config.FaceRecognitionDefaultSimilarityThreshold;
+        }
+        ApplyPreviewMirrorTransform();
+        SyncStrictnessComboBox();
+        UpdateModeVisibility();
+
+        if (IsEditingMode)
+        {
+            AttachSiblingPasswordWatcher();
+            if (Settings.IsLegacyTemplate)
+            {
+                SetStatus("检测到旧版 Dlib 人脸数据，请重新捕获以升级为新版引擎。", true);
+            }
+        }
+
+        var listBoxItem = this.FindAncestorOfType<ListBoxItem>();
+        if (listBoxItem != null)
+        {
+            _selectionSubscription?.Dispose();
+            _selectionSubscription = listBoxItem.GetObservable(ListBoxItem.IsSelectedProperty)
+                .Subscribe(isSelected =>
+                {
+                    if (Volatile.Read(ref _isLoaded) == 0)
+                    {
+                        return;
+                    }
+
+                    Interlocked.Exchange(ref _isSelected, isSelected ? 1 : 0);
+                    if (isSelected)
+                    {
+                        _ = ActivateSessionAsync();
+                    }
+                    else
+                    {
+                        DeactivateSessionAsync();
+                    }
+                });
+
+            if (listBoxItem.IsSelected && Volatile.Read(ref _isSelected) == 0)
+            {
+                Interlocked.Exchange(ref _isSelected, 1);
+                _ = ActivateSessionAsync();
+            }
+        }
+        else
+        {
+            Interlocked.Exchange(ref _isSelected, 1);
+            _ = ActivateSessionAsync();
+        }
+    }
+
+    protected override void OnUnloaded(RoutedEventArgs e)
+    {
+        Interlocked.Exchange(ref _isLoaded, 0);
+        Interlocked.Exchange(ref _isSelected, 0);
+        Settings.PropertyChanged -= OnSettingsPropertyChanged;
+        _selectionSubscription?.Dispose();
+        _selectionSubscription = null;
+        DetachSiblingPasswordWatcher();
+        DeactivateSessionAsync();
+        base.OnUnloaded(e);
+    }
+
+    private void OnSettingsPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(FaceRecognitionSettings.FaceTemplate) or nameof(FaceRecognitionSettings.ModelId))
+        {
+            UpdateModeVisibility();
+        }
+        else if (e.PropertyName == nameof(FaceRecognitionSettings.IsMirrorPreview))
+        {
+            ApplyPreviewMirrorTransform();
+        }
+    }
+
+    private void UpdateModeVisibility()
+    {
+        var showLegacy = !IsEditingMode && Settings.IsLegacyTemplate;
+        ShowLegacyVerificationCard = showLegacy;
+        ShowNormalVerificationPanel = !IsEditingMode && !showLegacy;
+        ShowSetDefaultCameraButton = IsEditingMode && Settings.CanSetDefaultCamera && _selectedCamera != null;
+    }
+
+    private void ApplyPreviewMirrorTransform()
+    {
+        CameraPreview.RenderTransform = Settings.IsMirrorPreview ? MirrorTransform : null;
+    }
+
+    private void SyncStrictnessComboBox()
+    {
+        _suppressStrictnessSelectionChanged = true;
+        try
+        {
+            var threshold = Settings.SimilarityThreshold;
+            StrictnessComboBox.SelectedIndex = threshold switch
+            {
+                >= 0.42 => 0,
+                <= 0.35 => 2,
+                _ => 1
+            };
+        }
+        finally
+        {
+            _suppressStrictnessSelectionChanged = false;
+        }
+    }
+
+    private void OnStrictnessSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressStrictnessSelectionChanged || StrictnessComboBox.SelectedIndex < 0)
+        {
+            return;
+        }
+
+        Settings.SimilarityThreshold = StrictnessComboBox.SelectedIndex switch
+        {
+            0 => 0.45,
+            2 => 0.34,
+            _ => FaceRecognitionService.DefaultSimilarityThreshold
+        };
+    }
+
+    private void OnMirrorToggleClick(object? sender, RoutedEventArgs e)
+    {
+        ApplyPreviewMirrorTransform();
+    }
+
+    private void AttachSiblingPasswordWatcher()
+    {
+        DetachSiblingPasswordWatcher();
+        var listBox = this.FindAncestorOfType<ListBox>();
+        if (listBox == null)
+        {
+            Settings.HasBackupPassword = false;
+            return;
+        }
+
+        _credentialItemsSource = listBox.ItemsSource ?? listBox.Items;
+        if (_credentialItemsSource is INotifyCollectionChanged observable)
+        {
+            _credentialItemsCollection = observable;
+            _credentialItemsCollection.CollectionChanged += OnCredentialItemsCollectionChanged;
+        }
+
+        RefreshHasBackupPassword();
+    }
+
+    private void DetachSiblingPasswordWatcher()
+    {
+        if (_credentialItemsCollection != null)
+        {
+            _credentialItemsCollection.CollectionChanged -= OnCredentialItemsCollectionChanged;
+            _credentialItemsCollection = null;
+        }
+
+        _credentialItemsSource = null;
+    }
+
+    private void OnCredentialItemsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        Dispatcher.UIThread.Post(RefreshHasBackupPassword);
+    }
+
+    private void RefreshHasBackupPassword()
+    {
+        var hasPassword = false;
+        if (_credentialItemsSource != null)
+        {
+            foreach (var item in _credentialItemsSource)
+            {
+                if (item == null)
+                {
+                    continue;
+                }
+
+                var providerId = item.GetType().GetProperty("ProviderId")?.GetValue(item) as string;
+                if (string.Equals(providerId, PasswordProviderId, StringComparison.Ordinal))
+                {
+                    hasPassword = true;
+                    break;
+                }
+            }
+        }
+
+        Settings.HasBackupPassword = hasPassword;
+    }
+
+    private async Task ActivateSessionAsync()
+    {
+        UpdateModeVisibility();
+        if (!IsEditingMode && Settings.IsLegacyTemplate)
+        {
+            SetStatus("当前人脸凭据来自旧版 Dlib 引擎，请切换到其他验证方式并重新录入。", true);
+            return;
+        }
 
         int generation;
         lock (_resourceLock)
         {
-            if (_faceService != null || _cameraService != null || Volatile.Read(ref _isActive) != 0)
+            if (Volatile.Read(ref _isLoaded) == 0 || Volatile.Read(ref _isSelected) == 0)
             {
                 return;
             }
 
             generation = ++_lifecycleGeneration;
-            Interlocked.Exchange(ref _isActive, 1);
             Interlocked.Exchange(ref _authorizationCompleted, 0);
+            ResetMatchState();
         }
 
         Settings.Operating = true;
         Settings.OperationFinished = false;
-        SetStatus("正在准备人脸识别…");
         Settings.CameraReady = false;
-        Settings.CameraPlaceholderText = "正在准备摄像头画面";
+        Settings.CameraPlaceholderText = "正在加载识别引擎…";
+        SetStatus("正在准备人脸识别…");
         UpdateCaptureButtonText();
-        var serviceReady = false;
 
         try
         {
-            var initializedService = await Task.Run(() =>
+            var host = IAppHost.TryGetService<FaceRecognitionRuntimeHost>();
+            FaceRecognitionLease? lease;
+            if (host != null)
             {
-                var service = new FaceRecognitionService(DependencyPaths.GetDependencyRoot());
-                if (!service.Initialize())
-                {
-                    service.Dispose();
-                    return null;
-                }
-
-                return service;
-            });
-
-            if (!IsCurrentGeneration(generation))
-            {
-                initializedService?.Dispose();
-                return;
-            }
-
-            if (initializedService == null)
-            {
-                Settings.CameraPlaceholderText = "人脸识别不可用";
-                SetStatus("人脸识别模型初始化失败，请检查依赖文件。", true);
-                return;
-            }
-
-            lock (_resourceLock)
-            {
-                if (Volatile.Read(ref _isActive) == 0 || _lifecycleGeneration != generation || _faceService != null)
-                {
-                    initializedService.Dispose();
-                    return;
-                }
-
-                _faceService = initializedService;
-            }
-            serviceReady = true;
-
-            var cameraStarted = await Task.Run(() => StartCamera(generation));
-            if (!IsCurrentGeneration(generation))
-            {
-                return;
-            }
-
-            if (!cameraStarted)
-            {
-                Settings.OperationFinished = true;
-                Settings.CameraPlaceholderText = "摄像头不可用";
-                SetStatus("无法启动摄像头，请检查设备权限或摄像头占用。", true, true);
+                lease = await host.AcquireAsync();
             }
             else
             {
-                SetStatus(IsEditingMode
-                    ? "请将面部置于取景框中央，然后捕获人脸。"
-                    : "请面对摄像头，系统会自动连续验证。");
+                lease = await Task.Run(() =>
+                {
+                    DependencyPaths.RefreshResolvers();
+                    var service = new FaceRecognitionService(DependencyPaths.GetDependencyRoot());
+                    if (!service.Initialize())
+                    {
+                        service.Dispose();
+                        return null;
+                    }
+
+                    return new FaceRecognitionLease(service, service.Dispose);
+                });
             }
+
+            if (!IsCurrentGeneration(generation))
+            {
+                lease?.Dispose();
+                return;
+            }
+
+            if (lease == null)
+            {
+                Settings.OperationFinished = true;
+                Settings.CameraPlaceholderText = "人脸识别不可用";
+                SetStatus("人脸识别模型初始化失败，请在主设置检查模型依赖。", true);
+                return;
+            }
+
+            FaceRecognitionLease? oldLease;
+            lock (_resourceLock)
+            {
+                if (!IsCurrentGenerationLocked(generation))
+                {
+                    lease.Dispose();
+                    return;
+                }
+
+                oldLease = _runtimeLease;
+                _runtimeLease = lease;
+            }
+            oldLease?.Dispose();
+
+            var resolution = await RefreshCamerasAndResolveSelectionAsync(keepCurrentIfAvailable: false, generation);
+            if (!IsCurrentGeneration(generation))
+            {
+                return;
+            }
+
+            if (resolution.Selected == null)
+            {
+                Settings.OperationFinished = true;
+                Settings.CameraPlaceholderText = "未检测到摄像头";
+                SetStatus("未检测到可用摄像头，请连接后点击刷新。", true, true);
+                return;
+            }
+
+            await StartCameraAsync(resolution.Selected, generation, resolution.ConfiguredDeviceMissing);
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"初始化崩溃: {ex.Message}");
+            System.Diagnostics.Debug.WriteLine($"[SystemTools] 人脸识别初始化异常: {ex.Message}");
             if (IsCurrentGeneration(generation))
             {
                 Settings.OperationFinished = true;
                 Settings.CameraPlaceholderText = "人脸识别不可用";
-                SetStatus("人脸识别初始化失败，请稍后重试。", true);
+                SetStatus($"人脸识别初始化失败：{ex.Message}", true, true);
             }
         }
         finally
         {
-            FaceRecognitionService? failedService = null;
-            var ownsGeneration = false;
-            lock (_resourceLock)
-            {
-                ownsGeneration = _lifecycleGeneration == generation && Volatile.Read(ref _isActive) != 0;
-                if (ownsGeneration && !serviceReady)
-                {
-                    Interlocked.Exchange(ref _isActive, 0);
-                    failedService = _faceService;
-                    _faceService = null;
-                }
-            }
-
-            failedService?.Dispose();
-            if (ownsGeneration && !serviceReady)
-            {
-                Settings.OperationFinished = true;
-            }
-
-            if (ownsGeneration)
+            if (IsCurrentGeneration(generation))
             {
                 Settings.Operating = false;
             }
         }
     }
 
-    private bool IsCurrentGeneration(int generation)
+    private void DeactivateSessionAsync()
     {
+        CameraCaptureService? cameraToStop;
+        FaceRecognitionLease? leaseToRelease;
+        CancellationTokenSource? verifyCts;
+        Mat? frameToDispose;
+        WriteableBitmap? bitmapToDispose;
+
         lock (_resourceLock)
         {
-            return _lifecycleGeneration == generation && Volatile.Read(ref _isActive) != 0;
+            ++_lifecycleGeneration;
+            cameraToStop = _cameraService;
+            _cameraService = null;
+            leaseToRelease = _runtimeLease;
+            _runtimeLease = null;
+            verifyCts = _verifyCts;
+            _verifyCts = null;
+            ResetMatchState();
+        }
+
+        if (cameraToStop != null)
+        {
+            cameraToStop.FrameCaptured -= OnFrameCaptured;
+            cameraToStop.CaptureFailed -= OnCameraCaptureFailed;
+        }
+
+        verifyCts?.Cancel();
+        verifyCts?.Dispose();
+
+        lock (_frameLock)
+        {
+            frameToDispose = _currentFrame;
+            _currentFrame = null;
+        }
+        frameToDispose?.Dispose();
+
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            CameraPreview.Source = null;
+            bitmapToDispose = _bitmap;
+            _bitmap = null;
+            bitmapToDispose?.Dispose();
+            HideFaceBox();
+            Settings.CameraReady = false;
+            Settings.CameraPlaceholderText = "摄像头已停止";
+            Settings.Operating = false;
+            UpdateCaptureButtonText();
+        }
+        else
+        {
+            bitmapToDispose = _bitmap;
+            _bitmap = null;
+            Dispatcher.UIThread.Post(() =>
+            {
+                CameraPreview.Source = null;
+                bitmapToDispose?.Dispose();
+                HideFaceBox();
+                Settings.CameraReady = false;
+                Settings.CameraPlaceholderText = "摄像头已停止";
+                Settings.Operating = false;
+                UpdateCaptureButtonText();
+            });
+        }
+
+        if (cameraToStop != null || leaseToRelease != null)
+        {
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    cameraToStop?.Stop();
+                    cameraToStop?.Dispose();
+                }
+                catch
+                {
+                    // 忽略异步释放异常。
+                }
+                finally
+                {
+                    leaseToRelease?.Dispose();
+                }
+            });
         }
     }
 
-    private bool StartCamera(int generation)
+    private async Task<CameraResolutionResult> RefreshCamerasAndResolveSelectionAsync(
+        bool keepCurrentIfAvailable,
+        int generation)
     {
-        var cameraService = new CameraCaptureService();
-        cameraService.FrameCaptured += OnFrameCaptured;
-
-        if (!cameraService.Start(0, 640, 480))
+        var devices = await Task.Run(CameraDeviceService.EnumerateDirectShowCameras);
+        if (!IsCurrentGeneration(generation))
         {
-            cameraService.FrameCaptured -= OnFrameCaptured;
-            cameraService.Dispose();
+            return new CameraResolutionResult(null, false, false);
+        }
+
+        var config = GlobalConstants.MainConfig?.Data;
+        var preferredPath = keepCurrentIfAvailable && _selectedCamera != null
+            ? _selectedCamera.DevicePath
+            : config?.FaceRecognitionDefaultCameraPath;
+        var preferredName = keepCurrentIfAvailable && _selectedCamera != null
+            ? _selectedCamera.FriendlyName
+            : config?.FaceRecognitionDefaultCameraName;
+
+        var resolution = CameraDeviceService.ResolvePreferredCamera(devices, preferredPath, preferredName);
+        if (keepCurrentIfAvailable && _selectedCamera != null && resolution.ConfiguredDeviceMissing)
+        {
+            resolution = CameraDeviceService.ResolvePreferredCamera(
+                devices,
+                config?.FaceRecognitionDefaultCameraPath,
+                config?.FaceRecognitionDefaultCameraName);
+        }
+
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (!IsCurrentGeneration(generation))
+            {
+                return;
+            }
+
+            _availableCameras = devices;
+            _selectedCamera = resolution.Selected;
+            _suppressCameraSelectionChanged = true;
+            try
+            {
+                CameraComboBox.ItemsSource = devices;
+                CameraComboBox.SelectedItem = resolution.Selected;
+            }
+            finally
+            {
+                _suppressCameraSelectionChanged = false;
+            }
+
+            UpdateCanSetDefaultCamera();
+        });
+
+        return resolution;
+    }
+
+    private void UpdateCanSetDefaultCamera()
+    {
+        if (!IsEditingMode || _selectedCamera == null)
+        {
+            Settings.CanSetDefaultCamera = false;
+            UpdateModeVisibility();
+            return;
+        }
+
+        var config = GlobalConstants.MainConfig?.Data;
+        var savedPath = config?.FaceRecognitionDefaultCameraPath ?? string.Empty;
+        var savedName = config?.FaceRecognitionDefaultCameraName ?? string.Empty;
+
+        var matchesPath = !string.IsNullOrWhiteSpace(savedPath) &&
+                          string.Equals(savedPath, _selectedCamera.DevicePath, StringComparison.OrdinalIgnoreCase);
+        var matchesNameOnly = string.IsNullOrWhiteSpace(savedPath) &&
+                              !string.IsNullOrWhiteSpace(savedName) &&
+                              string.Equals(savedName, _selectedCamera.FriendlyName, StringComparison.OrdinalIgnoreCase);
+
+        Settings.CanSetDefaultCamera = !(matchesPath || matchesNameOnly);
+        UpdateModeVisibility();
+    }
+
+    private async Task<bool> StartCameraAsync(CameraDeviceInfo device, int generation, bool fallbackUsed = false)
+    {
+        await StopCameraOnlyAsync(clearPreview: true);
+        if (!IsCurrentGeneration(generation))
+        {
             return false;
         }
 
-        var accepted = false;
+        Settings.CameraReady = false;
+        Settings.CameraPlaceholderText = $"正在打开：{device.DisplayName}";
+        UpdateCaptureButtonText();
+
+        var cameraService = new CameraCaptureService();
+        cameraService.FrameCaptured += OnFrameCaptured;
+        cameraService.CaptureFailed += OnCameraCaptureFailed;
+
+        var started = await cameraService.StartAsync(device.Index, 640, 480);
+        if (!started || !IsCurrentGeneration(generation))
+        {
+            cameraService.FrameCaptured -= OnFrameCaptured;
+            cameraService.CaptureFailed -= OnCameraCaptureFailed;
+            _ = Task.Run(() =>
+            {
+                cameraService.Stop();
+                cameraService.Dispose();
+            });
+
+            if (IsCurrentGeneration(generation))
+            {
+                Settings.OperationFinished = true;
+                Settings.CameraPlaceholderText = "摄像头不可用";
+                SetStatus($"无法启动「{device.DisplayName}」，请检查权限、占用或切换其他摄像头。", true, true);
+            }
+            return false;
+        }
+
         lock (_resourceLock)
         {
-            if (Volatile.Read(ref _isActive) != 0 &&
-                _lifecycleGeneration == generation &&
-                _cameraService == null)
+            if (!IsCurrentGenerationLocked(generation) || _cameraService != null)
             {
-                _cameraService = cameraService;
-                accepted = true;
-            }
-        }
-
-        if (accepted)
-        {
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (IsCurrentGeneration(generation))
+                cameraService.FrameCaptured -= OnFrameCaptured;
+                cameraService.CaptureFailed -= OnCameraCaptureFailed;
+                _ = Task.Run(() =>
                 {
-                    Settings.CameraReady = true;
-                    UpdateCaptureButtonText();
-                }
-            });
-            return true;
+                    cameraService.Stop();
+                    cameraService.Dispose();
+                });
+                return false;
+            }
+
+            _cameraService = cameraService;
+            ResetMatchState();
         }
 
-        cameraService.FrameCaptured -= OnFrameCaptured;
-        cameraService.Dispose();
-        return false;
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (!IsCurrentGeneration(generation))
+            {
+                return;
+            }
+
+            Settings.CameraReady = true;
+            Settings.CameraBadgeText = device.DisplayName;
+            Settings.OperationFinished = false;
+            UpdateCaptureButtonText();
+
+            if (fallbackUsed)
+            {
+                SetStatus($"默认摄像头未连接，已临时切换至「{device.DisplayName}」。", false, false);
+            }
+            else if (IsEditingMode)
+            {
+                SetStatus(Settings.IsLegacyTemplate
+                    ? "检测到旧版 Dlib 人脸数据，请重新捕获以升级为新版引擎。"
+                    : "请将面部置于取景框中央，然后点击捕获。");
+            }
+            else
+            {
+                SetStatus("请面对摄像头，系统正在自动验证…");
+            }
+        });
+
+        return true;
+    }
+
+    private async Task StopCameraOnlyAsync(bool clearPreview)
+    {
+        CameraCaptureService? oldCamera;
+        CancellationTokenSource? oldCts;
+        lock (_resourceLock)
+        {
+            oldCamera = _cameraService;
+            _cameraService = null;
+            oldCts = _verifyCts;
+            _verifyCts = null;
+            ResetMatchState();
+        }
+
+        oldCts?.Cancel();
+        oldCts?.Dispose();
+
+        if (oldCamera != null)
+        {
+            oldCamera.FrameCaptured -= OnFrameCaptured;
+            oldCamera.CaptureFailed -= OnCameraCaptureFailed;
+            await oldCamera.StopAsync();
+            oldCamera.Dispose();
+        }
+
+        if (clearPreview)
+        {
+            lock (_frameLock)
+            {
+                _currentFrame?.Dispose();
+                _currentFrame = null;
+            }
+
+            CameraPreview.Source = null;
+            _bitmap?.Dispose();
+            _bitmap = null;
+            HideFaceBox();
+        }
+
+        Settings.CameraReady = false;
+        UpdateCaptureButtonText();
+    }
+
+    private void OnCameraCaptureFailed(object? sender, string reason)
+    {
+        int generation;
+        lock (_resourceLock)
+        {
+            if (!ReferenceEquals(sender, _cameraService))
+            {
+                return;
+            }
+
+            generation = _lifecycleGeneration;
+            _cameraService = null;
+        }
+
+        if (sender is CameraCaptureService failedService)
+        {
+            failedService.FrameCaptured -= OnFrameCaptured;
+            failedService.CaptureFailed -= OnCameraCaptureFailed;
+            _ = Task.Run(failedService.Dispose);
+        }
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!IsCurrentGeneration(generation))
+            {
+                return;
+            }
+
+            Settings.CameraReady = false;
+            Settings.CameraPlaceholderText = "摄像头已断开";
+            Settings.OperationFinished = true;
+            HideFaceBox();
+            UpdateCaptureButtonText();
+            SetStatus(reason, true, true);
+        });
     }
 
     private void OnFrameCaptured(object? sender, Mat frame)
@@ -216,13 +739,13 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
         int generation;
         lock (_resourceLock)
         {
-            if (Volatile.Read(ref _isActive) == 0 || !ReferenceEquals(sender, _cameraService))
+            if (!IsCurrentGenerationActiveLocked() || !ReferenceEquals(sender, _cameraService))
             {
                 frame.Dispose();
                 return;
             }
 
-            faceService = _faceService;
+            faceService = _runtimeLease?.Service;
             generation = _lifecycleGeneration;
         }
 
@@ -240,7 +763,10 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
         }
         oldFrame?.Dispose();
 
-        if (Interlocked.CompareExchange(ref _isDrawing, 1, 0) != 0) return;
+        if (Interlocked.CompareExchange(ref _isDrawing, 1, 0) != 0)
+        {
+            return;
+        }
 
         Dispatcher.UIThread.InvokeAsync(() =>
         {
@@ -252,28 +778,44 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
                 }
 
                 using var previewFrame = CloneCurrentFrame();
-                if (!IsCurrentGeneration(generation) || previewFrame == null || previewFrame.Empty()) return;
+                if (!IsCurrentGeneration(generation) || previewFrame == null || previewFrame.Empty())
+                {
+                    return;
+                }
+
                 UpdatePreview(previewFrame);
 
                 if (!IsEditingMode &&
+                    !Settings.IsLegacyTemplate &&
                     !string.IsNullOrEmpty(Settings.FaceTemplate) &&
                     Volatile.Read(ref _authorizationCompleted) == 0 &&
-                    IsCurrentGeneration(generation) &&
-                    _verifySemaphore.Wait(0))
+                    IsCurrentGeneration(generation))
                 {
-                    CancellationToken token;
-                    lock (_resourceLock)
+                    var now = Environment.TickCount64;
+                    if (now - Volatile.Read(ref _lastVerifyTickMs) >= VerifyThrottleMs &&
+                        _verifySemaphore.Wait(0))
                     {
-                        if (_verifyCts == null || _verifyCts.IsCancellationRequested)
+                        Volatile.Write(ref _lastVerifyTickMs, now);
+                        CancellationToken token;
+                        lock (_resourceLock)
                         {
-                            _verifyCts?.Dispose();
-                            _verifyCts = new CancellationTokenSource();
-                        }
-                        token = _verifyCts.Token;
-                    }
+                            if (!IsCurrentGenerationLocked(generation))
+                            {
+                                _verifySemaphore.Release();
+                                return;
+                            }
 
-                    var processMat = previewFrame.Clone();
-                    _ = DoVerifyAsync(processMat, token, faceService, generation);
+                            if (_verifyCts == null || _verifyCts.IsCancellationRequested)
+                            {
+                                _verifyCts?.Dispose();
+                                _verifyCts = new CancellationTokenSource();
+                            }
+                            token = _verifyCts.Token;
+                        }
+
+                        var processMat = previewFrame.Clone();
+                        _ = DoVerifyAsync(processMat, token, faceService, generation);
+                    }
                 }
             }
             finally
@@ -302,7 +844,11 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
             _bitmap.PixelSize.Width != frame.Width ||
             _bitmap.PixelSize.Height != frame.Height)
         {
-            var newBitmap = new WriteableBitmap(new PixelSize(frame.Width, frame.Height), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Opaque);
+            var newBitmap = new WriteableBitmap(
+                new PixelSize(frame.Width, frame.Height),
+                new Vector(96, 96),
+                PixelFormat.Bgra8888,
+                AlphaFormat.Opaque);
             CameraPreview.Source = null;
             var oldBitmap = _bitmap;
             _bitmap = newBitmap;
@@ -311,17 +857,179 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
 
         using var bgraMat = new Mat();
         Cv2.CvtColor(frame, bgraMat, ColorConversionCodes.BGR2BGRA);
-        using var locked = _bitmap.Lock();
-        unsafe
+        using (var locked = _bitmap.Lock())
         {
-            var src = (byte*)bgraMat.Data.ToPointer();
-            var dst = (byte*)locked.Address.ToPointer();
-            for (int i = 0; i < frame.Height; i++)
+            unsafe
             {
-                Buffer.MemoryCopy(src + i * bgraMat.Step(), dst + i * locked.RowBytes, locked.RowBytes, frame.Width * 4);
+                var src = (byte*)bgraMat.Data.ToPointer();
+                var dst = (byte*)locked.Address.ToPointer();
+                var rowBytesToCopy = frame.Width * 4;
+                var srcStep = bgraMat.Step();
+                for (var i = 0; i < frame.Height; i++)
+                {
+                    Buffer.MemoryCopy(
+                        src + i * srcStep,
+                        dst + i * locked.RowBytes,
+                        locked.RowBytes,
+                        rowBytesToCopy);
+                }
             }
         }
+
         CameraPreview.Source = _bitmap;
+        // WriteableBitmap 原地更新像素后引用不变，必须主动请求 Avalonia 重绘。
+        CameraPreview.InvalidateVisual();
+    }
+
+    private void UpdateFaceBox(FaceBox? box, bool isWarning)
+    {
+        if (box == null || box.FrameWidth <= 0 || box.FrameHeight <= 0)
+        {
+            HideFaceBox();
+            return;
+        }
+
+        var canvasW = FaceOverlayCanvas.Bounds.Width;
+        var canvasH = FaceOverlayCanvas.Bounds.Height;
+        if (canvasW <= 1 || canvasH <= 1)
+        {
+            HideFaceBox();
+            return;
+        }
+
+        var scale = Math.Min(canvasW / box.FrameWidth, canvasH / box.FrameHeight);
+        var renderedW = box.FrameWidth * scale;
+        var renderedH = box.FrameHeight * scale;
+        var offsetX = (canvasW - renderedW) * 0.5;
+        var offsetY = (canvasH - renderedH) * 0.5;
+
+        var boxX = box.X * scale;
+        var boxW = box.Width * scale;
+        var boxY = box.Y * scale;
+        var boxH = box.Height * scale;
+        if (Settings.IsMirrorPreview)
+        {
+            boxX = renderedW - (box.X + box.Width) * scale;
+        }
+
+        Canvas.SetLeft(FaceBoxBorder, offsetX + boxX);
+        Canvas.SetTop(FaceBoxBorder, offsetY + boxY);
+        FaceBoxBorder.Width = Math.Max(12, boxW);
+        FaceBoxBorder.Height = Math.Max(12, boxH);
+        FaceBoxBorder.BorderBrush = isWarning ? WarningFaceBrush : ValidFaceBrush;
+        FaceBoxBorder.IsVisible = true;
+    }
+
+    private void HideFaceBox()
+    {
+        FaceBoxBorder.IsVisible = false;
+    }
+
+    private async void OnCameraSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressCameraSelectionChanged || CameraComboBox.SelectedItem is not CameraDeviceInfo device)
+        {
+            return;
+        }
+
+        if (_selectedCamera != null &&
+            string.Equals(_selectedCamera.StableKey, device.StableKey, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        _selectedCamera = device;
+        UpdateCanSetDefaultCamera();
+
+        int generation;
+        lock (_resourceLock)
+        {
+            if (!IsCurrentGenerationActiveLocked())
+            {
+                return;
+            }
+
+            generation = _lifecycleGeneration;
+        }
+
+        Settings.Operating = true;
+        try
+        {
+            // 验证模式下仅切换当前会话摄像头，绝不修改全局默认配置。
+            await StartCameraAsync(device, generation);
+        }
+        finally
+        {
+            if (IsCurrentGeneration(generation))
+            {
+                Settings.Operating = false;
+            }
+        }
+    }
+
+    private async void OnRefreshCamerasClick(object? sender, RoutedEventArgs e)
+    {
+        int generation;
+        lock (_resourceLock)
+        {
+            if (!IsCurrentGenerationActiveLocked())
+            {
+                return;
+            }
+
+            generation = _lifecycleGeneration;
+        }
+
+        Settings.Operating = true;
+        try
+        {
+            var resolution = await RefreshCamerasAndResolveSelectionAsync(keepCurrentIfAvailable: true, generation);
+            if (!IsCurrentGeneration(generation))
+            {
+                return;
+            }
+
+            if (resolution.Selected == null)
+            {
+                await StopCameraOnlyAsync(clearPreview: true);
+                Settings.CameraPlaceholderText = "未检测到摄像头";
+                SetStatus("未检测到可用摄像头，请检查连接后重试。", true, true);
+                return;
+            }
+
+            var currentRunning = _cameraService is { IsRunning: true } cam &&
+                                 cam.ActiveCameraIndex == resolution.Selected.Index;
+            if (!currentRunning)
+            {
+                await StartCameraAsync(resolution.Selected, generation, resolution.ConfiguredDeviceMissing);
+            }
+            else
+            {
+                SetStatus($"已刷新摄像头列表，共检测到 {_availableCameras.Count} 个设备。");
+            }
+        }
+        finally
+        {
+            if (IsCurrentGeneration(generation))
+            {
+                Settings.Operating = false;
+            }
+        }
+    }
+
+    private void OnSetDefaultCameraClick(object? sender, RoutedEventArgs e)
+    {
+        // 仅允许在编辑模式下保存默认摄像头，防止未解锁状态下被篡改。
+        if (!IsEditingMode || _selectedCamera == null || GlobalConstants.MainConfig == null)
+        {
+            return;
+        }
+
+        GlobalConstants.MainConfig.Data.FaceRecognitionDefaultCameraPath = _selectedCamera.DevicePath;
+        GlobalConstants.MainConfig.Data.FaceRecognitionDefaultCameraName = _selectedCamera.FriendlyName;
+        GlobalConstants.MainConfig.Save();
+        UpdateCanSetDefaultCamera();
+        SetStatus($"已将「{_selectedCamera.DisplayName}」设为本机默认人脸识别摄像头。");
     }
 
     private async void OnCaptureClick(object? sender, RoutedEventArgs e)
@@ -332,7 +1040,7 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
         lock (_resourceLock)
         {
             cameraService = _cameraService;
-            faceService = _faceService;
+            faceService = _runtimeLease?.Service;
             generation = _lifecycleGeneration;
         }
 
@@ -343,30 +1051,36 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
 
         if (cameraService == null || !cameraService.IsRunning)
         {
-            ShutdownCamera();
-            Settings.Operating = true;
-            Settings.OperationFinished = false;
-            SetStatus("正在启动摄像头…");
-            Settings.CameraPlaceholderText = "正在启动摄像头";
-            var started = await Task.Run(() => StartCamera(generation));
-            if (IsCurrentGeneration(generation))
+            if (_selectedCamera == null)
             {
-                Settings.OperationFinished = !started;
-                Settings.Operating = false;
-                SetStatus(started
-                    ? "摄像头已就绪，请将面部置于取景框中央。"
-                    : "无法启动摄像头，请检查设备权限或摄像头占用。",
-                    !started, !started);
-                if (!started)
+                var resolution = await RefreshCamerasAndResolveSelectionAsync(keepCurrentIfAvailable: false, generation);
+                if (resolution.Selected == null)
                 {
-                    Settings.CameraPlaceholderText = "摄像头不可用";
+                    SetStatus("未检测到可用摄像头，请检查连接后重试。", true, true);
+                    return;
+                }
+            }
+
+            Settings.Operating = true;
+            try
+            {
+                await StartCameraAsync(_selectedCamera!, generation);
+            }
+            finally
+            {
+                if (IsCurrentGeneration(generation))
+                {
+                    Settings.Operating = false;
                 }
             }
             return;
         }
 
         if (faceService == null)
+        {
+            SetStatus("人脸识别引擎尚未就绪，请稍候重试。", true);
             return;
+        }
 
         using var snapshot = CloneCurrentFrame();
         if (snapshot == null || snapshot.Empty())
@@ -376,45 +1090,66 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
             return;
         }
 
-        _verifyCts?.Cancel();
-        _verifyCts?.Dispose();
-        _verifyCts = null;
+        CancellationTokenSource? oldCts;
+        lock (_resourceLock)
+        {
+            oldCts = _verifyCts;
+            _verifyCts = null;
+        }
+        oldCts?.Cancel();
+        oldCts?.Dispose();
 
         Settings.Operating = true;
         Settings.OperationFinished = false;
-        SetStatus("正在提取人脸特征…");
+        SetStatus("正在检测并提取人脸特征…");
 
         try
         {
-            var encoding = await Task.Run(() =>
+            var result = await Task.Run(() => faceService.ExtractFace(snapshot, rejectMultipleFaces: true));
+            if (!IsCurrentGeneration(generation))
             {
-                try
-                {
-                    byte[] rgbBytes = MatToRgbBytes(snapshot);
-                    return faceService.ExtractFaceEncoding(rgbBytes, snapshot.Width, snapshot.Height);
-                }
-                catch { return null; }
-            });
-
-            if (encoding != null && IsCurrentGeneration(generation))
-            {
-                Settings.FaceTemplate = faceService.EncodeToString(encoding);
-                ShutdownCamera();
-                Settings.CameraPlaceholderText = "人脸信息已保存";
-                SetStatus("人脸信息已保存。再次录入时会替换当前信息。");
+                return;
             }
-            else
+
+            switch (result.Status)
             {
-                if (IsCurrentGeneration(generation))
-                {
+                case FaceExtractStatus.Success when result.Encoding != null:
+                    UpdateFaceBox(result.PrimaryFace, isWarning: false);
+                    Settings.FaceTemplate = faceService.EncodeToString(result.Encoding);
+                    Settings.ModelId = FaceRecognitionService.CurrentModelId;
+                    Settings.SimilarityThreshold = FaceRecognitionService.ClampSimilarityThreshold(Settings.SimilarityThreshold);
+                    await StopCameraOnlyAsync(clearPreview: false);
+                    Settings.CameraPlaceholderText = "人脸信息已保存";
+                    var savedMessage = Settings.HasBackupPassword
+                        ? "人脸信息已保存（YuNet + SFace）。再次录入时会替换当前信息。"
+                        : "人脸信息已保存。强烈建议同时添加 ClassIsland「密码」解锁作为备用！";
+                    SetStatus(savedMessage);
+                    break;
+                case FaceExtractStatus.MultipleFaces:
+                    UpdateFaceBox(result.PrimaryFace, isWarning: true);
                     Settings.OperationFinished = true;
-                    SetStatus("未检测到清晰人脸，请调整距离、角度或光线后重试。", true);
-                }
+                    SetStatus($"检测到 {result.FaceCount} 张人脸，请确保画面中只有您一人后重试。", true);
+                    break;
+                case FaceExtractStatus.FaceTooSmall:
+                    UpdateFaceBox(result.PrimaryFace, isWarning: true);
+                    Settings.OperationFinished = true;
+                    SetStatus("人脸距离过远，请稍微靠近摄像头后重试。", true);
+                    break;
+                case FaceExtractStatus.NoFace:
+                    HideFaceBox();
+                    Settings.OperationFinished = true;
+                    SetStatus("未检测到清晰人脸，请调整角度、距离或光线后重试。", true);
+                    break;
+                default:
+                    HideFaceBox();
+                    Settings.OperationFinished = true;
+                    SetStatus($"录入人脸失败：{result.ErrorMessage ?? "未知错误"}", true);
+                    break;
             }
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"捕获流程崩溃: {ex.Message}");
+            System.Diagnostics.Debug.WriteLine($"[SystemTools] 捕获人脸异常: {ex.Message}");
             if (IsCurrentGeneration(generation))
             {
                 Settings.OperationFinished = true;
@@ -430,32 +1165,23 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
         }
     }
 
-    private async Task DoVerifyAsync(Mat mat, CancellationToken cancellationToken,
-        FaceRecognitionService faceService, int generation)
+    private async Task DoVerifyAsync(
+        Mat mat,
+        CancellationToken cancellationToken,
+        FaceRecognitionService faceService,
+        int generation)
     {
-        var updateOperatingState = false;
         try
         {
             using (mat)
             {
                 if (!IsCurrentGeneration(generation) ||
                     Volatile.Read(ref _authorizationCompleted) != 0 ||
+                    Settings.IsLegacyTemplate ||
                     string.IsNullOrEmpty(Settings.FaceTemplate))
                 {
                     return;
                 }
-
-                await Dispatcher.UIThread.InvokeAsync(() =>
-                {
-                    if (IsCurrentGeneration(generation) && Volatile.Read(ref _authorizationCompleted) == 0)
-                    {
-                        updateOperatingState = true;
-                        Settings.Operating = true;
-                        Settings.OperationFinished = false;
-                    }
-                });
-
-                cancellationToken.ThrowIfCancellationRequested();
 
                 var target = faceService.DecodeFromString(Settings.FaceTemplate);
                 if (target == null)
@@ -464,15 +1190,16 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
                     {
                         if (IsCurrentGeneration(generation))
                         {
+                            HideFaceBox();
                             Settings.OperationFinished = true;
-                            SetStatus("已录入的人脸数据无效，请重新录入。", true);
+                            SetStatus("已录入的人脸数据无效，请切换其他验证方式并重新录入。", true);
                         }
                     });
                     return;
                 }
 
-                var current = await Task.Run(() =>
-                    faceService.ExtractFaceEncoding(MatToRgbBytes(mat), mat.Width, mat.Height),
+                var extractResult = await Task.Run(
+                    () => faceService.ExtractFace(mat, rejectMultipleFaces: false),
                     cancellationToken);
 
                 cancellationToken.ThrowIfCancellationRequested();
@@ -481,47 +1208,104 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
                     return;
                 }
 
-                if (current != null)
+                if (extractResult.Status != FaceExtractStatus.Success || extractResult.Encoding == null)
                 {
-                    var dist = faceService.ComputeDistance(target, current);
-                    if (dist < Settings.Threshold)
+                    ResetMatchState();
+                    await Dispatcher.UIThread.InvokeAsync(() =>
                     {
-                        if (Interlocked.CompareExchange(ref _authorizationCompleted, 1, 0) == 0)
+                        if (!IsCurrentGeneration(generation) || Volatile.Read(ref _authorizationCompleted) != 0)
                         {
-                            var authorizeCommandExecuted = await Dispatcher.UIThread.InvokeAsync(() =>
-                            {
-                                if (!IsCurrentGeneration(generation))
-                                {
-                                    return false;
-                                }
-
-                                // CompleteAuthorize() does not specify a routed-command target.
-                                // Automatic recognition has no focused element, so explicitly
-                                // start routing from this control to reach AuthorizeWindow.
-                                if (AuthorizeProviderControlBase.CompleteAuthorizeCommand is not RoutedCommand command ||
-                                    !command.CanExecute(null, this))
-                                {
-                                    return false;
-                                }
-
-                                command.Execute(null, this);
-                                return true;
-                            });
-
-                            if (!authorizeCommandExecuted)
-                            {
-                                Interlocked.Exchange(ref _authorizationCompleted, 0);
-                            }
+                            return;
                         }
-                        return;
-                    }
+
+                        var warningBox = extractResult.Status is FaceExtractStatus.MultipleFaces or FaceExtractStatus.FaceTooSmall;
+                        UpdateFaceBox(extractResult.PrimaryFace, warningBox);
+                        SetStatus(extractResult.Status switch
+                        {
+                            FaceExtractStatus.NoFace => "未检测到人脸，请面对摄像头…",
+                            FaceExtractStatus.MultipleFaces => "检测到多张人脸，请保持单人正对摄像头…",
+                            FaceExtractStatus.FaceTooSmall => "人脸距离过远，请稍微靠近摄像头…",
+                            _ => "本轮识别遇到异常，正在自动重试…"
+                        });
+                    });
+                    return;
                 }
 
+                var similarity = FaceRecognitionService.ComputeCosineSimilarity(target, extractResult.Encoding);
+                var threshold = FaceRecognitionService.ClampSimilarityThreshold(Settings.SimilarityThreshold);
+                if (similarity >= threshold)
+                {
+                    var now = Environment.TickCount64;
+                    int matchCount;
+                    lock (_resourceLock)
+                    {
+                        if (_consecutiveMatches == 0 || now - _firstMatchTickMs > MatchConfirmWindowMs)
+                        {
+                            _firstMatchTickMs = now;
+                            _consecutiveMatches = 1;
+                        }
+                        else
+                        {
+                            _consecutiveMatches++;
+                        }
+                        matchCount = _consecutiveMatches;
+                    }
+
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (IsCurrentGeneration(generation) && Volatile.Read(ref _authorizationCompleted) == 0)
+                        {
+                            UpdateFaceBox(extractResult.PrimaryFace, isWarning: false);
+                        }
+                    });
+
+                    if (matchCount < RequiredConsecutiveMatches)
+                    {
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            if (IsCurrentGeneration(generation) && Volatile.Read(ref _authorizationCompleted) == 0)
+                            {
+                                SetStatus($"已检测到匹配人脸，正在二次确认（{matchCount}/{RequiredConsecutiveMatches}）…");
+                            }
+                        });
+                        return;
+                    }
+
+                    if (Interlocked.CompareExchange(ref _authorizationCompleted, 1, 0) == 0)
+                    {
+                        var executed = await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            if (!IsCurrentGeneration(generation))
+                            {
+                                return false;
+                            }
+
+                            if (AuthorizeProviderControlBase.CompleteAuthorizeCommand is not RoutedCommand command ||
+                                !command.CanExecute(null, this))
+                            {
+                                return false;
+                            }
+
+                            command.Execute(null, this);
+                            return true;
+                        });
+
+                        if (!executed)
+                        {
+                            Interlocked.Exchange(ref _authorizationCompleted, 0);
+                            ResetMatchState();
+                        }
+                    }
+                    return;
+                }
+
+                ResetMatchState();
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     if (IsCurrentGeneration(generation) && Volatile.Read(ref _authorizationCompleted) == 0)
                     {
-                        SetStatus("未识别到清晰人脸，正在继续尝试…");
+                        UpdateFaceBox(extractResult.PrimaryFace, isWarning: true);
+                        SetStatus("检测到人脸，但与已录入信息不匹配，请正对摄像头重试。");
                     }
                 });
             }
@@ -531,7 +1315,7 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"验证异常: {ex.Message}");
+            System.Diagnostics.Debug.WriteLine($"[SystemTools] 人脸验证异常: {ex.Message}");
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 if (IsCurrentGeneration(generation) && Volatile.Read(ref _authorizationCompleted) == 0)
@@ -542,62 +1326,76 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
         }
         finally
         {
-            if (updateOperatingState)
-            {
-                await Dispatcher.UIThread.InvokeAsync(() =>
-                {
-                    if (IsCurrentGeneration(generation))
-                    {
-                        Settings.Operating = false;
-                    }
-                });
-            }
             _verifySemaphore.Release();
         }
     }
 
     private async void OnManualVerifyClick(object? sender, RoutedEventArgs e)
     {
+        int generation;
+        lock (_resourceLock)
+        {
+            if (!IsCurrentGenerationActiveLocked())
+            {
+                return;
+            }
+
+            generation = _lifecycleGeneration;
+        }
+
+        Settings.Operating = true;
         Settings.OperationFinished = false;
         SetStatus("正在重新启动摄像头…");
         Settings.CameraPlaceholderText = "正在重新启动摄像头";
 
-        int generation;
-        CameraCaptureService? cameraService;
-        lock (_resourceLock)
+        try
         {
-            generation = _lifecycleGeneration;
-            cameraService = _cameraService;
-        }
-
-        if (!IsCurrentGeneration(generation))
-        {
-            return;
-        }
-
-        if (cameraService is { IsRunning: true })
-        {
-            SetStatus("请面对摄像头，系统会自动连续验证。");
-            return;
-        }
-
-        ShutdownCamera();
-        Settings.Operating = true;
-        var started = await Task.Run(() => StartCamera(generation));
-        if (IsCurrentGeneration(generation))
-        {
-            Settings.OperationFinished = !started;
-            Settings.Operating = false;
-            SetStatus(started
-                ? "摄像头已恢复，正在自动连续验证。"
-                : "仍无法启动摄像头，请检查设备权限或摄像头占用。",
-                !started, !started);
-            if (!started)
+            var resolution = await RefreshCamerasAndResolveSelectionAsync(keepCurrentIfAvailable: true, generation);
+            if (!IsCurrentGeneration(generation))
             {
-                Settings.CameraPlaceholderText = "摄像头不可用";
+                return;
+            }
+
+            if (resolution.Selected == null)
+            {
+                Settings.CameraPlaceholderText = "未检测到摄像头";
+                SetStatus("仍未检测到可用摄像头，请检查连接后重试。", true, true);
+                return;
+            }
+
+            await StartCameraAsync(resolution.Selected, generation, resolution.ConfiguredDeviceMissing);
+        }
+        finally
+        {
+            if (IsCurrentGeneration(generation))
+            {
+                Settings.Operating = false;
             }
         }
     }
+
+    private void ResetMatchState()
+    {
+        lock (_resourceLock)
+        {
+            _consecutiveMatches = 0;
+            _firstMatchTickMs = 0;
+        }
+    }
+
+    private bool IsCurrentGeneration(int generation)
+    {
+        lock (_resourceLock)
+        {
+            return IsCurrentGenerationLocked(generation);
+        }
+    }
+
+    private bool IsCurrentGenerationLocked(int generation) =>
+        _lifecycleGeneration == generation && IsCurrentGenerationActiveLocked();
+
+    private bool IsCurrentGenerationActiveLocked() =>
+        Volatile.Read(ref _isLoaded) != 0 && Volatile.Read(ref _isSelected) != 0;
 
     private void SetStatus(string message, bool isError = false, bool canRetry = false)
     {
@@ -609,112 +1407,27 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
     private void UpdateCaptureButtonText()
     {
         Settings.CaptureButtonText = Settings.CameraReady
-            ? string.IsNullOrEmpty(Settings.FaceTemplate)
+            ? (string.IsNullOrEmpty(Settings.FaceTemplate) || Settings.IsLegacyTemplate)
                 ? "捕获并保存人脸"
                 : "捕获并更新人脸"
             : "重新打开摄像头";
     }
 
-    private byte[] MatToRgbBytes(Mat mat)
-    {
-        using var rgb = new Mat();
-        Cv2.CvtColor(mat, rgb, ColorConversionCodes.BGR2RGB);
-        byte[] buf = new byte[mat.Width * mat.Height * 3];
-        Marshal.Copy(rgb.Data, buf, 0, buf.Length);
-        return buf;
-    }
-
-    public override bool ValidateAuthorizeSettings() => !string.IsNullOrEmpty(Settings.FaceTemplate);
-
-    protected override void OnUnloaded(RoutedEventArgs e)
-    {
-        lock (_resourceLock)
-        {
-            Interlocked.Exchange(ref _isActive, 0);
-            ++_lifecycleGeneration;
-        }
-
-        var verifyCts = Interlocked.Exchange(ref _verifyCts, null);
-        verifyCts?.Cancel();
-        verifyCts?.Dispose();
-
-        ShutdownCamera();
-        FaceRecognitionService? faceService;
-        lock (_resourceLock)
-        {
-            faceService = _faceService;
-            _faceService = null;
-        }
-        faceService?.Dispose();
-
-        Mat? frame;
-        lock (_frameLock)
-        {
-            frame = _currentFrame;
-            _currentFrame = null;
-        }
-        frame?.Dispose();
-        CameraPreview.Source = null;
-        _bitmap?.Dispose();
-        _bitmap = null;
-        Settings.CameraReady = false;
-        Settings.CameraPlaceholderText = "摄像头已停止";
-        UpdateCaptureButtonText();
-        base.OnUnloaded(e);
-    }
-
-    private void ShutdownCamera()
-    {
-        CameraCaptureService? cameraService;
-        lock (_resourceLock)
-        {
-            cameraService = _cameraService;
-            _cameraService = null;
-        }
-
-        if (cameraService != null)
-        {
-            cameraService.FrameCaptured -= OnFrameCaptured;
-            cameraService.Stop();
-            cameraService.Dispose();
-        }
-
-        Settings.CameraReady = false;
-        UpdateCaptureButtonText();
-    }
+    /// <summary>
+    /// 仅校验是否已录入有效的新版人脸特征；不因未添加备用密码而阻断保存。
+    /// </summary>
+    public override bool ValidateAuthorizeSettings() =>
+        !string.IsNullOrWhiteSpace(Settings.FaceTemplate) && !Settings.IsLegacyTemplate;
 
     public void Dispose()
     {
-        lock (_resourceLock)
-        {
-            Interlocked.Exchange(ref _isActive, 0);
-            ++_lifecycleGeneration;
-        }
-        var verifyCts = Interlocked.Exchange(ref _verifyCts, null);
-        verifyCts?.Cancel();
-        verifyCts?.Dispose();
-
-        ShutdownCamera();
-
-        Mat? frame;
-        lock (_frameLock)
-        {
-            frame = _currentFrame;
-            _currentFrame = null;
-        }
-        frame?.Dispose();
-
-        _bitmap?.Dispose();
-        _bitmap = null;
-        Settings.CameraReady = false;
-
-        FaceRecognitionService? faceService;
-        lock (_resourceLock)
-        {
-            faceService = _faceService;
-            _faceService = null;
-        }
-        faceService?.Dispose();
+        Interlocked.Exchange(ref _isLoaded, 0);
+        Interlocked.Exchange(ref _isSelected, 0);
+        Settings.PropertyChanged -= OnSettingsPropertyChanged;
+        _selectionSubscription?.Dispose();
+        _selectionSubscription = null;
+        DetachSiblingPasswordWatcher();
+        DeactivateSessionAsync();
         GC.SuppressFinalize(this);
     }
 }

@@ -9,6 +9,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Input;
+using Avalonia.Platform.Storage;
 using Avalonia.VisualTree;
 using ClassIsland.Core;
 using ClassIsland.Core.Abstractions.Controls;
@@ -46,8 +47,9 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
         DataContext = this;
         InitializeComponent();
 
-        // 初始化时更新下载按钮状态
+        // 初始化时更新下载按钮状态与默认摄像头列表
         UpdateDownloadButtonStates();
+        ViewModel.RefreshFaceCameras();
 
         ViewModel.InitializeFeatureItems();
         ViewModel.RefreshFloatingTriggers();
@@ -375,38 +377,185 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
         {
             if (!ViewModel.CheckFaceModelsExists())
             {
+                SetFaceRecognitionEnabledWithoutRestart(false);
                 toggle.IsChecked = false;
                 var dialog = new FAContentDialog
                 {
                     Title = "提示",
-                    Content = "请您先下载人脸识别验证模型及运行时依赖！",
+                    Content = "请先下载或导入新版 YuNet + SFace 人脸识别模型及运行时依赖！",
                     PrimaryButtonText = "确定",
                     DefaultButton = FAContentDialogButton.Primary
                 };
-                await dialog.ShowAsync();
+                await dialog.ShowAsync(TopLevel.GetTopLevel(this));
             }
             else
             {
+                SetFaceRecognitionEnabledWithoutRestart(true);
                 RequestRestart();
             }
         }
         else
         {
-            // 关闭功能时同时移除已保存的人脸认证，避免插件重启后留下不可用的认证方式。
+            if (FaceRecognitionCredentialCleanup.HasFaceRecognitionCredentials())
+            {
+                var confirmDialog = new FAContentDialog
+                {
+                    Title = "确认关闭人脸识别验证？",
+                    Content = new TextBlock
+                    {
+                        Text = "关闭后将移除已保存的本地人脸识别凭据。如果人脸识别是某项凭据的唯一验证方式，该凭据将被清空以避免无法进入设置。确定继续吗？",
+                        TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                        MaxWidth = 520
+                    },
+                    PrimaryButtonText = "确认关闭并清理",
+                    CloseButtonText = "取消",
+                    DefaultButton = FAContentDialogButton.Close
+                };
+
+                var result = await confirmDialog.ShowAsync(TopLevel.GetTopLevel(this));
+                if (result != FAContentDialogResult.Primary)
+                {
+                    toggle.IsChecked = true;
+                    return;
+                }
+            }
+
+            SetFaceRecognitionEnabledWithoutRestart(false);
             FaceRecognitionCredentialCleanup.RemoveFaceRecognitionProviderFromManagementCredentials();
             RequestRestart();
         }
     }
 
+    private void SetFaceRecognitionEnabledWithoutRestart(bool enabled)
+    {
+        ViewModel.Settings.RestartPropertyChanged -= OnRestartPropertyChanged;
+        try
+        {
+            ViewModel.Settings.EnableFaceRecognition = enabled;
+        }
+        finally
+        {
+            ViewModel.Settings.RestartPropertyChanged += OnRestartPropertyChanged;
+        }
+    }
+
     private async void OnDownloadFaceModelsClick(object? sender, RoutedEventArgs e)
     {
-        var success = await ViewModel.DownloadFaceModelsAsync(ShowErrorDialogAsync, ShowMd5ErrorDialogAsync);
+        var success = await ViewModel.DownloadFaceModelsAsync(ShowErrorDetailDialogAsync, ShowMd5ErrorDialogAsync);
 
         if (success)
         {
-            // 下载成功后，根据文件存在状态更新按钮
             UpdateDownloadButtonStates();
         }
+    }
+
+    private async void OnImportFaceModelsClick(object? sender, RoutedEventArgs e)
+    {
+        var topLevel = TopLevel.GetTopLevel(this);
+        if (topLevel == null)
+        {
+            return;
+        }
+
+        var files = await topLevel.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "选择 FaceModels-v2.zip 人脸识别依赖包",
+            AllowMultiple = false,
+            FileTypeFilter =
+            [
+                new FilePickerFileType("ZIP 压缩包") { Patterns = ["*.zip"] }
+            ]
+        });
+
+        var selected = files?.FirstOrDefault();
+        var path = selected?.Path.LocalPath;
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return;
+        }
+
+        var success = await ViewModel.ImportFaceModelsArchiveAsync(path, ShowErrorDetailDialogAsync);
+        if (success)
+        {
+            UpdateDownloadButtonStates();
+            await ShowAiMessageAsync("导入成功", "已成功安装新版 YuNet + SFace 人脸识别依赖，可以开启开关并重启 ClassIsland 使用。");
+        }
+    }
+
+    private async void OnDeleteFaceModelsClick(object? sender, RoutedEventArgs e)
+    {
+        var confirmDialog = new FAContentDialog
+        {
+            Title = "确认删除人脸识别依赖？",
+            Content = new TextBlock
+            {
+                Text = "将仅删除人脸识别模型与 OpenCvSharp 运行时（不会影响 FFmpeg、语音识别或主题缓存）。若人脸识别功能当前已开启，也将同步关闭并清理本地人脸凭据。",
+                TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                MaxWidth = 520
+            },
+            PrimaryButtonText = "确认删除",
+            CloseButtonText = "取消",
+            DefaultButton = FAContentDialogButton.Close
+        };
+
+        if (await confirmDialog.ShowAsync(TopLevel.GetTopLevel(this)) != FAContentDialogResult.Primary)
+        {
+            return;
+        }
+
+        var (success, requiresRestart) = await ViewModel.DeleteFaceModelsAsync(ShowErrorDetailDialogAsync);
+        UpdateDownloadButtonStates();
+        if (!success)
+        {
+            return;
+        }
+
+        var needRestart = requiresRestart;
+        if (Config.EnableFaceRecognition)
+        {
+            SetFaceRecognitionEnabledWithoutRestart(false);
+            FaceRecognitionCredentialCleanup.RemoveFaceRecognitionProviderFromManagementCredentials();
+            needRestart = true;
+        }
+
+        if (requiresRestart)
+        {
+            await ShowAiMessageAsync(
+                "部分运行库将在重启后清理",
+                "模型文件已删除；由于部分原生 DLL 已被当前进程加载，已标记在下次启动 ClassIsland 时自动清理。");
+        }
+
+        if (needRestart)
+        {
+            RequestRestart();
+        }
+    }
+
+    private void OnRefreshFaceCamerasClick(object? sender, RoutedEventArgs e)
+    {
+        ViewModel.RefreshFaceCameras();
+    }
+
+    private void OnCancelDownloadClick(object? sender, RoutedEventArgs e)
+    {
+        ViewModel.CancelCurrentDownload();
+    }
+
+    private async Task ShowErrorDetailDialogAsync(string detail)
+    {
+        var dialog = new FAContentDialog
+        {
+            Title = "错误",
+            Content = new TextBlock
+            {
+                Text = detail,
+                TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                MaxWidth = 520
+            },
+            PrimaryButtonText = "确定",
+            DefaultButton = FAContentDialogButton.Primary
+        };
+        await dialog.ShowAsync(TopLevel.GetTopLevel(this));
     }
 
     private async void OnWindowsHelloToggleClick(object? sender, RoutedEventArgs e)

@@ -4,38 +4,123 @@
                                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                                  xmlns:ci="http://classisland.tech/schemas/xaml/core"
                                  xmlns:settings="clr-namespace:SystemTools.Settings"
+                                 xmlns:services="clr-namespace:SystemTools.Services"
                                  xmlns:local="clr-namespace:SystemTools.Controls">
 
-    <StackPanel Width="344"
+    <StackPanel Width="360"
                 HorizontalAlignment="Center"
-                Spacing="12"
+                Spacing="8"
                 DataContext="{Binding RelativeSource={RelativeSource FindAncestor, AncestorType=local:FaceRecognitionAuthorizer}}">
 
+        <!-- 验证模式：旧版 Dlib 模板保护提示 -->
+        <Border Padding="14"
+                CornerRadius="10"
+                BorderThickness="1"
+                BorderBrush="{DynamicResource SystemFillColorCautionBrush}"
+                Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
+                IsVisible="{Binding ShowLegacyVerificationCard}">
+            <StackPanel Spacing="8">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <ci:FluentIcon Glyph="&#xF430;"
+                                   FontSize="18"
+                                   Foreground="{DynamicResource SystemFillColorCautionBrush}"
+                                   VerticalAlignment="Center" />
+                    <TextBlock Text="旧版人脸数据需要重新录入"
+                               FontWeight="SemiBold"
+                               VerticalAlignment="Center" />
+                </StackPanel>
+                <TextBlock Text="当前人脸凭据来自旧版 Dlib 引擎，与新版 YuNet + SFace ONNX 引擎不兼容。请切换到密码或 Windows Hello 等其他认证方式进入设置，再重新录入人脸。"
+                           TextWrapping="Wrap"
+                           FontSize="12" />
+            </StackPanel>
+        </Border>
+
+        <!-- 摄像头控制条 -->
+        <Grid ColumnDefinitions="*,Auto,Auto,Auto"
+              ColumnSpacing="4"
+              IsVisible="{Binding !ShowLegacyVerificationCard}">
+            <ComboBox x:Name="CameraComboBox"
+                      Grid.Column="0"
+                      HorizontalAlignment="Stretch"
+                      PlaceholderText="选择摄像头"
+                      SelectionChanged="OnCameraSelectionChanged">
+                <ComboBox.ItemTemplate>
+                    <DataTemplate x:DataType="services:CameraDeviceInfo">
+                        <TextBlock Text="{Binding DisplayName}"
+                                   TextTrimming="CharacterEllipsis" />
+                    </DataTemplate>
+                </ComboBox.ItemTemplate>
+            </ComboBox>
+
+            <Button Grid.Column="1"
+                    Theme="{StaticResource TransparentButton}"
+                    Width="30"
+                    Height="30"
+                    Padding="0"
+                    ToolTip.Tip="刷新摄像头列表"
+                    Click="OnRefreshCamerasClick">
+                <ci:FluentIcon Glyph="&#xE0B5;" FontSize="14" />
+            </Button>
+
+            <ToggleButton Grid.Column="2"
+                          Width="30"
+                          Height="30"
+                          Padding="0"
+                          IsChecked="{Binding Settings.IsMirrorPreview, Mode=TwoWay}"
+                          ToolTip.Tip="水平镜像预览"
+                          Click="OnMirrorToggleClick">
+                <ci:FluentIcon Glyph="&#xE092;" FontSize="14" />
+            </ToggleButton>
+
+            <Button Grid.Column="3"
+                    Height="30"
+                    Padding="8,0"
+                    FontSize="12"
+                    Content="设为默认"
+                    ToolTip.Tip="将当前摄像头保存为本机默认人脸识别摄像头"
+                    Click="OnSetDefaultCameraClick"
+                    IsVisible="{Binding ShowSetDefaultCameraButton}" />
+        </Grid>
+
         <!-- 摄像头取景框 -->
-        <Border Width="328"
-                Height="246"
+        <Border Width="344"
+                Height="216"
                 HorizontalAlignment="Center"
-                BorderBrush="{DynamicResource PrimaryHueMidBrush}"
+                BorderBrush="{DynamicResource AccentFillColorDefaultBrush}"
                 BorderThickness="1"
                 CornerRadius="12"
-                ClipToBounds="True">
+                ClipToBounds="True"
+                IsVisible="{Binding !ShowLegacyVerificationCard}">
             <Grid Background="#14000000">
-                <Image x:Name="CameraPreview" Stretch="Uniform" />
+                <Image x:Name="CameraPreview"
+                       Stretch="Uniform"
+                       RenderTransformOrigin="50%,50%" />
+
+                <Canvas x:Name="FaceOverlayCanvas"
+                        IsHitTestVisible="False">
+                    <Border x:Name="FaceBoxBorder"
+                            IsVisible="False"
+                            BorderThickness="2"
+                            CornerRadius="6"
+                            BorderBrush="#FF22C55E" />
+                </Canvas>
 
                 <Border HorizontalAlignment="Left"
                         VerticalAlignment="Top"
-                        Margin="10"
-                        Padding="8,4"
+                        Margin="8"
+                        Padding="8,3"
                         CornerRadius="10"
                         Background="#99000000"
+                        MaxWidth="312"
                         IsVisible="{Binding Settings.CameraReady}">
                     <StackPanel Orientation="Horizontal" Spacing="5">
                         <Ellipse Width="7" Height="7"
-                                 Fill="{DynamicResource PrimaryHueMidBrush}"
+                                 Fill="{DynamicResource AccentFillColorDefaultBrush}"
                                  VerticalAlignment="Center" />
-                        <TextBlock Text="摄像头已连接"
+                        <TextBlock Text="{Binding Settings.CameraBadgeText}"
                                    Foreground="White"
-                                   FontSize="12" />
+                                   FontSize="11"
+                                   TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                 </Border>
 
@@ -45,38 +130,82 @@
                                 VerticalAlignment="Center"
                                 Spacing="8">
                         <ci:FluentIcon Glyph="&#xE722;"
-                                       FontSize="28"
+                                       FontSize="26"
                                        Foreground="White"
                                        HorizontalAlignment="Center" />
                         <TextBlock Text="{Binding Settings.CameraPlaceholderText}"
                                    Foreground="White"
-                                   FontSize="13" />
+                                   FontSize="12"
+                                   TextAlignment="Center"
+                                   TextWrapping="Wrap"
+                                   MaxWidth="280" />
                     </StackPanel>
                 </Border>
             </Grid>
         </Border>
 
         <!-- 录入人脸模式 -->
-        <StackPanel IsVisible="{Binding IsEditingMode}" Spacing="10">
-            <Border Padding="12,10"
+        <StackPanel IsVisible="{Binding IsEditingMode}" Spacing="8">
+            <!-- 动态密码备份提醒（不阻断保存） -->
+            <Border Padding="10,7"
                     CornerRadius="8"
-                    Background="#1400AEEF">
-                <StackPanel Orientation="Horizontal" Spacing="8">
-                    <ci:FluentIcon Glyph="&#xECF7;"
-                                   Foreground="{DynamicResource PrimaryHueMidBrush}"
-                                   VerticalAlignment="Center" />
-                    <TextBlock Text="保持正脸、光线均匀，并让面部完整出现在取景框中。"
+                    BorderThickness="1"
+                    BorderBrush="{DynamicResource SystemFillColorCautionBrush}"
+                    Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
+                    IsVisible="{Binding !Settings.HasBackupPassword}">
+                <StackPanel Orientation="Horizontal" Spacing="7">
+                    <ci:FluentIcon Glyph="&#xF430;"
+                                   FontSize="15"
+                                   Foreground="{DynamicResource SystemFillColorCautionBrush}"
+                                   VerticalAlignment="Top"
+                                   Margin="0,2,0,0" />
+                    <TextBlock Text="建议同时添加 ClassIsland「密码」解锁。仅使用人脸识别时，如遇摄像头故障、光线异常或模型升级可能无法解锁。请点击上方「添加认证方式」再添加一项「密码」作为备用。"
                                TextWrapping="Wrap"
+                               FontSize="11.5" />
+                </StackPanel>
+            </Border>
+
+            <Border Padding="10,6"
+                    CornerRadius="8"
+                    BorderThickness="1"
+                    BorderBrush="{DynamicResource SystemFillColorSuccessBrush}"
+                    Background="{DynamicResource SystemFillColorSuccessBackgroundBrush}"
+                    IsVisible="{Binding Settings.HasBackupPassword}">
+                <StackPanel Orientation="Horizontal" Spacing="7">
+                    <ci:FluentIcon Glyph="&#xE429;"
+                                   FontSize="15"
+                                   Foreground="{DynamicResource SystemFillColorSuccessBrush}"
+                                   VerticalAlignment="Center" />
+                    <TextBlock Text="已检测到备用「密码」认证方式，可在摄像头异常时兜底解锁。"
+                               TextWrapping="Wrap"
+                               FontSize="11.5"
                                VerticalAlignment="Center" />
                 </StackPanel>
             </Border>
 
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                <TextBlock Grid.Column="0"
+                           Text="匹配严格度"
+                           FontSize="12"
+                           VerticalAlignment="Center" />
+                <ComboBox x:Name="StrictnessComboBox"
+                          Grid.Column="1"
+                          HorizontalAlignment="Stretch"
+                          SelectionChanged="OnStrictnessSelectionChanged">
+                    <ComboBoxItem Content="严格（阈值 0.45，误识更低）" />
+                    <ComboBoxItem Content="标准（阈值 0.38，推荐）" />
+                    <ComboBoxItem Content="宽松（阈值 0.34，暗光/侧脸更友好）" />
+                </ComboBox>
+            </Grid>
+
             <TextBlock Text="{Binding Settings.StatusMessage}"
+                       FontSize="12"
                        TextWrapping="Wrap"
                        TextAlignment="Center"
                        HorizontalAlignment="Center"
                        IsVisible="{Binding !Settings.HasError}" />
             <TextBlock Text="{Binding Settings.StatusMessage}"
+                       FontSize="12"
                        Foreground="OrangeRed"
                        FontWeight="SemiBold"
                        TextWrapping="Wrap"
@@ -85,14 +214,14 @@
                        IsVisible="{Binding Settings.HasError}" />
 
             <Button Click="OnCaptureClick"
-                    MinWidth="210"
-                    MinHeight="38"
+                    MinWidth="200"
+                    MinHeight="34"
                     IsEnabled="{Binding !Settings.Operating}"
                     HorizontalAlignment="Center">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <ProgressBar IsIndeterminate="True"
-                                 Width="18"
-                                 Height="18"
+                                 Width="16"
+                                 Height="16"
                                  VerticalAlignment="Center"
                                  IsVisible="{Binding Settings.Operating}" />
                     <ci:FluentIcon Glyph="&#xECED;"
@@ -106,19 +235,25 @@
                                IsVisible="{Binding !Settings.Operating}" />
                 </StackPanel>
             </Button>
+
+            <TextBlock Text="提示：本地 2D 人脸识别适合日常便捷防护，无法在硬件层防照片翻拍；高安全场景请使用 Windows Hello 或密码。"
+                       FontSize="10.5"
+                       Opacity="0.65"
+                       TextWrapping="Wrap"
+                       TextAlignment="Center" />
         </StackPanel>
 
         <!-- 验证模式 -->
-        <StackPanel IsVisible="{Binding !IsEditingMode}" Spacing="10">
+        <StackPanel IsVisible="{Binding ShowNormalVerificationPanel}" Spacing="8">
             <StackPanel Orientation="Horizontal"
                         HorizontalAlignment="Center"
                         Spacing="7">
                 <ci:FluentIcon Glyph="&#xED2B;"
-                               FontSize="19"
-                               Foreground="{DynamicResource PrimaryHueMidBrush}"
+                               FontSize="18"
+                               Foreground="{DynamicResource AccentFillColorDefaultBrush}"
                                VerticalAlignment="Center" />
                 <TextBlock Text="自动人脸验证"
-                           FontSize="17"
+                           FontSize="16"
                            FontWeight="SemiBold"
                            VerticalAlignment="Center" />
             </StackPanel>
@@ -128,11 +263,13 @@
                          IsVisible="{Binding Settings.CameraReady}" />
 
             <TextBlock Text="{Binding Settings.StatusMessage}"
+                       FontSize="12"
                        TextWrapping="Wrap"
                        TextAlignment="Center"
                        HorizontalAlignment="Center"
                        IsVisible="{Binding !Settings.HasError}" />
             <TextBlock Text="{Binding Settings.StatusMessage}"
+                       FontSize="12"
                        Foreground="OrangeRed"
                        FontWeight="SemiBold"
                        TextWrapping="Wrap"
@@ -140,8 +277,8 @@
                        HorizontalAlignment="Center"
                        IsVisible="{Binding Settings.HasError}" />
 
-            <TextBlock Text="无需点击按钮；检测到匹配人脸后将自动放行。"
-                       FontSize="12"
+            <TextBlock Text="检测到匹配人脸并完成二次确认后将自动放行。"
+                       FontSize="11.5"
                        Opacity="0.65"
                        TextAlignment="Center"
                        HorizontalAlignment="Center"
@@ -149,11 +286,11 @@
 
             <Button Click="OnManualVerifyClick"
                     HorizontalAlignment="Center"
-                    Theme="{StaticResource MaterialDesignFlatButton}"
+                    Theme="{StaticResource TransparentButton}"
                     IsEnabled="{Binding !Settings.Operating}"
                     IsVisible="{Binding Settings.CanRetry}">
                 <StackPanel Orientation="Horizontal" Spacing="6">
-                    <ci:FluentIcon Glyph="&#xE72C;" />
+                    <ci:FluentIcon Glyph="&#xE0B5;" />
                     <TextBlock Text="重新启动摄像头" />
                 </StackPanel>
             </Button>

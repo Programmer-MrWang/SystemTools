@@ -9,7 +9,7 @@
             Padding="20"
             CornerRadius="14"
             BorderThickness="1"
-            BorderBrush="{DynamicResource PrimaryHueMidBrush}"
+            BorderBrush="{DynamicResource AccentFillColorDefaultBrush}"
             Background="#0D000000"
             DataContext="{Binding RelativeSource={RelativeSource FindAncestor, AncestorType=local:WindowsHelloAuthorizer}}">
         <StackPanel Spacing="14">
@@ -20,7 +20,7 @@
                     Background="#1600AEEF">
                 <ci:FluentIcon Glyph="&#xED2B;"
                                FontSize="30"
-                               Foreground="{DynamicResource PrimaryHueMidBrush}"
+                               Foreground="{DynamicResource AccentFillColorDefaultBrush}"
                                HorizontalAlignment="Center"
                                VerticalAlignment="Center" />
             </Border>
@@ -64,7 +64,7 @@
                         </StackPanel>
                     </Button>
                     <Button Click="OnOpenWindowsHelloSettingsClick"
-                            Theme="{StaticResource MaterialDesignFlatButton}">
+                            Theme="{StaticResource TransparentButton}">
                         <TextBlock Text="打开系统设置" />
                     </Button>
                 </StackPanel>

@@ -1,9 +1,11 @@
+using ClassIsland.Core;
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.Loader;
 using System.Runtime.InteropServices;
+using System.Runtime.Loader;
 
 namespace SystemTools.Shared;
 
@@ -19,14 +21,52 @@ public sealed record SpeechRecognitionModelInfo(
     string? Name,
     SpeechRecognitionModelKind Kind);
 
+public sealed record LegacyFaceDependencyCleanupResult(
+    bool CleanedAny,
+    int RemovedFileCount,
+    long FreedBytes,
+    bool HadPendingFullCleanup);
+
 public static class DependencyPaths
 {
     private const string CacheFolderName = "Cache";
     private const string DependencyFolderName = "SystemTools";
     private const string SpeechModelMarkerFileName = "copyright.txt";
     private const string SpeechModelMarkerPrefix = "Officially certified by SystemTools";
+
+    public const string FaceDetectionModelFileName = "face_detection_yunet_2023mar.onnx";
+    public const string FaceRecognitionModelFileName = "face_recognition_sface_2021dec.onnx";
+    public const string FaceModelVersionId = "opencv.sface.2021dec";
+    public const string PendingFaceCleanupMarkerFileName = ".face-deps-cleanup-pending";
+
+    public const long MinFaceDetectionModelBytes = 50L * 1024L;
+    public const long MinFaceRecognitionModelBytes = 1024L * 1024L;
+
+    private static readonly string[] LegacyFaceRootFileNames =
+    [
+        "DlibDotNet.dll",
+        "OpenCvSharp.Extensions.dll",
+        "FaceModels.zip"
+    ];
+
+    private static readonly string[] LegacyFaceNativeFileNames =
+    [
+        "DlibDotNetNative.dll",
+        "DlibDotNetNativeDnn.dll",
+        "opencv_videoio_ffmpeg490_64.dll"
+    ];
+
+    private static readonly string[] LegacyFaceModelFileNames =
+    [
+        "shape_predictor_68_face_landmarks.dat",
+        "dlib_face_recognition_resnet_model_v1.dat",
+        "haarcascade_frontalface_default.xml"
+    ];
+
     private static bool _initialized;
     private static readonly object SyncRoot = new();
+    private static readonly HashSet<Assembly> RegisteredNativeResolverAssemblies = [];
+    private static string[] _activeNativeSearchDirectories = [];
 
     public static string GetDependencyRoot(string pluginFolder)
     {
@@ -38,7 +78,32 @@ public static class DependencyPaths
         return Path.GetFullPath(Path.Combine(pluginFolder, "..", "..", CacheFolderName, DependencyFolderName));
     }
 
-    public static string GetDependencyRoot() => GetDependencyRoot(GlobalConstants.Information.PluginFolder);
+    public static string GetDependencyRoot()
+    {
+        if (!string.IsNullOrWhiteSpace(CommonDirectories.AppCacheFolderPath))
+        {
+            return Path.GetFullPath(Path.Combine(CommonDirectories.AppCacheFolderPath, DependencyFolderName));
+        }
+
+        return GetDependencyRoot(GlobalConstants.Information.PluginFolder);
+    }
+
+    public static string? GetLegacyRelativeDependencyRoot()
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(GlobalConstants.Information.PluginFolder))
+            {
+                return null;
+            }
+
+            return GetDependencyRoot(GlobalConstants.Information.PluginFolder);
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     public static string GetFfmpegPath() => Path.Combine(GetDependencyRoot(), "ffmpeg.exe");
 
@@ -364,33 +429,52 @@ public static class DependencyPaths
     {
         try
         {
-            var requiredPaths = GetFaceRecognitionRequiredPaths(dependencyRoot);
-            if (!Directory.Exists(requiredPaths[0]) ||
-                !File.Exists(requiredPaths[1]) ||
-                !File.Exists(requiredPaths[2]) ||
-                !Directory.Exists(requiredPaths[3]) ||
-                !File.Exists(requiredPaths[4]) ||
-                !File.Exists(requiredPaths[5]) ||
-                !File.Exists(requiredPaths[6]))
-            {
-                return false;
-            }
-
-            var nativeDirectories = GetFaceRecognitionNativeDirectories(dependencyRoot);
-            var requiredNativeFiles = new[]
-            {
-                "OpenCvSharpExtern.dll",
-                "DlibDotNetNative.dll",
-                "DlibDotNetNativeDnn.dll"
-            };
-
-            return requiredNativeFiles.All(fileName => nativeDirectories.Any(directory =>
-                File.Exists(Path.Combine(directory, fileName))));
+            return GetMissingFaceRecognitionDependencies(dependencyRoot).Count == 0;
         }
         catch
         {
             return false;
         }
+    }
+
+    public static IReadOnlyList<string> GetMissingFaceRecognitionDependencies(string dependencyRoot)
+    {
+        var missing = new List<string>();
+        if (string.IsNullOrWhiteSpace(dependencyRoot) || !Directory.Exists(dependencyRoot))
+        {
+            missing.Add("依赖根目录");
+            return missing;
+        }
+
+        var modelsDir = Path.Combine(dependencyRoot, "Models");
+        var detectionModel = Path.Combine(modelsDir, FaceDetectionModelFileName);
+        var recognitionModel = Path.Combine(modelsDir, FaceRecognitionModelFileName);
+        var managedOpenCv = Path.Combine(dependencyRoot, "OpenCvSharp.dll");
+
+        if (!FileMeetsMinSize(detectionModel, MinFaceDetectionModelBytes))
+        {
+            missing.Add($"Models/{FaceDetectionModelFileName}");
+        }
+
+        if (!FileMeetsMinSize(recognitionModel, MinFaceRecognitionModelBytes))
+        {
+            missing.Add($"Models/{FaceRecognitionModelFileName}");
+        }
+
+        if (!FileMeetsMinSize(managedOpenCv, 1))
+        {
+            missing.Add("OpenCvSharp.dll");
+        }
+
+        var nativeDirectories = GetFaceRecognitionNativeDirectories(dependencyRoot);
+        var hasNativeExtern = nativeDirectories.Any(dir =>
+            FileMeetsMinSize(Path.Combine(dir, "OpenCvSharpExtern.dll"), 1));
+        if (!hasNativeExtern)
+        {
+            missing.Add("OpenCvSharpExtern.dll");
+        }
+
+        return missing;
     }
 
     public static string[] GetFaceRecognitionRequiredPaths() => GetFaceRecognitionRequiredPaths(GetDependencyRoot());
@@ -400,30 +484,395 @@ public static class DependencyPaths
         return
         [
             Path.Combine(dependencyRoot, "Models"),
-            Path.Combine(dependencyRoot, "Models", "shape_predictor_68_face_landmarks.dat"),
-            Path.Combine(dependencyRoot, "Models", "dlib_face_recognition_resnet_model_v1.dat"),
-            Path.Combine(dependencyRoot, "runtimes"),
-            Path.Combine(dependencyRoot, "OpenCvSharp.Extensions.dll"),
+            Path.Combine(dependencyRoot, "Models", FaceDetectionModelFileName),
+            Path.Combine(dependencyRoot, "Models", FaceRecognitionModelFileName),
             Path.Combine(dependencyRoot, "OpenCvSharp.dll"),
-            Path.Combine(dependencyRoot, "DlibDotNet.dll")
+            Path.Combine(dependencyRoot, "runtimes", GetCurrentRuntimeIdentifier(), "native", "OpenCvSharpExtern.dll")
         ];
     }
 
+    public static bool IsLegacyOrUnusedFaceFile(string fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName))
+        {
+            return false;
+        }
+
+        var baseName = Path.GetFileName(fileName);
+        return LegacyFaceRootFileNames.Contains(baseName, StringComparer.OrdinalIgnoreCase) ||
+               LegacyFaceNativeFileNames.Contains(baseName, StringComparer.OrdinalIgnoreCase) ||
+               LegacyFaceModelFileNames.Contains(baseName, StringComparer.OrdinalIgnoreCase);
+    }
+
+    public static long GetFaceRecognitionInstalledBytes() => GetFaceRecognitionInstalledBytes(GetDependencyRoot());
+
+    public static long GetFaceRecognitionInstalledBytes(string dependencyRoot)
+    {
+        if (string.IsNullOrWhiteSpace(dependencyRoot) || !Directory.Exists(dependencyRoot))
+        {
+            return 0;
+        }
+
+        long total = 0;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in EnumerateCurrentFaceDependencyFiles(dependencyRoot))
+        {
+            var full = Path.GetFullPath(path);
+            if (!seen.Add(full))
+            {
+                continue;
+            }
+
+            try
+            {
+                total += new FileInfo(full).Length;
+            }
+            catch
+            {
+                // 忽略瞬时读取异常。
+            }
+        }
+
+        return total;
+    }
+
+    public static LegacyFaceDependencyCleanupResult CleanupLegacyDlibDependencies(string? overrideRoot = null)
+    {
+        var roots = new List<string>();
+        if (!string.IsNullOrWhiteSpace(overrideRoot))
+        {
+            roots.Add(Path.GetFullPath(overrideRoot));
+        }
+        else
+        {
+            roots.Add(GetDependencyRoot());
+            var legacyRoot = GetLegacyRelativeDependencyRoot();
+            if (!string.IsNullOrWhiteSpace(legacyRoot) &&
+                !roots.Any(r => string.Equals(r, Path.GetFullPath(legacyRoot), StringComparison.OrdinalIgnoreCase)))
+            {
+                roots.Add(Path.GetFullPath(legacyRoot));
+            }
+        }
+
+        var removedCount = 0;
+        long freedBytes = 0;
+        var hadPendingFullCleanup = false;
+
+        foreach (var root in roots)
+        {
+            if (!Directory.Exists(root))
+            {
+                continue;
+            }
+
+            var markerPath = Path.Combine(root, PendingFaceCleanupMarkerFileName);
+            if (File.Exists(markerPath))
+            {
+                hadPendingFullCleanup = true;
+                var pendingResult = RemoveFaceRecognitionDependenciesCore(root, writeMarkerOnLocked: false);
+                removedCount += pendingResult.RemovedCount;
+                freedBytes += pendingResult.FreedBytes;
+                if (!pendingResult.HasLockedFiles)
+                {
+                    TryDeleteFile(markerPath, out _);
+                }
+            }
+
+            foreach (var filePath in EnumerateLegacyFaceFiles(root))
+            {
+                if (TryDeleteFile(filePath, out var length))
+                {
+                    removedCount++;
+                    freedBytes += length;
+                }
+            }
+
+            foreach (var dir in Directory.EnumerateDirectories(root))
+            {
+                var name = Path.GetFileName(dir);
+                if (name.StartsWith(".FaceModels.extracting-", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith(".FaceModels.backup-", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        var bytes = CalculateDirectorySize(dir);
+                        Directory.Delete(dir, true);
+                        freedBytes += bytes;
+                        removedCount++;
+                    }
+                    catch
+                    {
+                        // 忽略残留临时目录删除失败。
+                    }
+                }
+            }
+
+            CleanupEmptyFaceDirectories(root);
+        }
+
+        return new LegacyFaceDependencyCleanupResult(
+            removedCount > 0 || hadPendingFullCleanup,
+            removedCount,
+            freedBytes,
+            hadPendingFullCleanup);
+    }
+
+    public static bool RemoveFaceRecognitionDependencies(
+        out bool requiresRestartForLockedNativeFiles,
+        string? overrideRoot = null)
+    {
+        var root = string.IsNullOrWhiteSpace(overrideRoot)
+            ? GetDependencyRoot()
+            : Path.GetFullPath(overrideRoot);
+
+        if (!Directory.Exists(root))
+        {
+            requiresRestartForLockedNativeFiles = false;
+            return true;
+        }
+
+        var result = RemoveFaceRecognitionDependenciesCore(root, writeMarkerOnLocked: true);
+        requiresRestartForLockedNativeFiles = result.HasLockedFiles;
+        return result.Success;
+    }
+
+    private static (bool Success, int RemovedCount, long FreedBytes, bool HasLockedFiles)
+        RemoveFaceRecognitionDependenciesCore(string root, bool writeMarkerOnLocked)
+    {
+        var removedCount = 0;
+        long freedBytes = 0;
+        var hasLocked = false;
+        var anyFailed = false;
+
+        var targets = EnumerateCurrentFaceDependencyFiles(root)
+            .Concat(EnumerateLegacyFaceFiles(root))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        foreach (var path in targets)
+        {
+            if (!File.Exists(path))
+            {
+                continue;
+            }
+
+            if (TryDeleteFile(path, out var length))
+            {
+                removedCount++;
+                freedBytes += length;
+            }
+            else
+            {
+                hasLocked = true;
+                anyFailed = true;
+            }
+        }
+
+        CleanupEmptyFaceDirectories(root);
+
+        if (hasLocked && writeMarkerOnLocked)
+        {
+            try
+            {
+                File.WriteAllText(Path.Combine(root, PendingFaceCleanupMarkerFileName), DateTimeOffset.UtcNow.ToString("O"));
+            }
+            catch
+            {
+                // 忽略标记写入失败。
+            }
+        }
+
+        return (!anyFailed || hasLocked, removedCount, freedBytes, hasLocked);
+    }
+
+    private static IEnumerable<string> EnumerateCurrentFaceDependencyFiles(string root)
+    {
+        var modelsDir = Path.Combine(root, "Models");
+        var detectionModel = Path.Combine(modelsDir, FaceDetectionModelFileName);
+        var recognitionModel = Path.Combine(modelsDir, FaceRecognitionModelFileName);
+        if (File.Exists(detectionModel))
+        {
+            yield return detectionModel;
+        }
+
+        if (File.Exists(recognitionModel))
+        {
+            yield return recognitionModel;
+        }
+
+        var managedOpenCv = Path.Combine(root, "OpenCvSharp.dll");
+        if (File.Exists(managedOpenCv))
+        {
+            yield return managedOpenCv;
+        }
+
+        var rootExtern = Path.Combine(root, "OpenCvSharpExtern.dll");
+        if (File.Exists(rootExtern))
+        {
+            yield return rootExtern;
+        }
+
+        var runtimesDir = Path.Combine(root, "runtimes");
+        if (Directory.Exists(runtimesDir))
+        {
+            foreach (var file in Directory.EnumerateFiles(runtimesDir, "OpenCvSharpExtern.dll", SearchOption.AllDirectories))
+            {
+                yield return file;
+            }
+        }
+    }
+
+    private static IEnumerable<string> EnumerateLegacyFaceFiles(string root)
+    {
+        foreach (var fileName in LegacyFaceRootFileNames)
+        {
+            var path = Path.Combine(root, fileName);
+            if (File.Exists(path))
+            {
+                yield return path;
+            }
+        }
+
+        var modelsDir = Path.Combine(root, "Models");
+        if (Directory.Exists(modelsDir))
+        {
+            foreach (var fileName in LegacyFaceModelFileNames)
+            {
+                var path = Path.Combine(modelsDir, fileName);
+                if (File.Exists(path))
+                {
+                    yield return path;
+                }
+            }
+        }
+
+        foreach (var nativeName in LegacyFaceNativeFileNames)
+        {
+            var rootNative = Path.Combine(root, nativeName);
+            if (File.Exists(rootNative))
+            {
+                yield return rootNative;
+            }
+        }
+
+        var runtimesDir = Path.Combine(root, "runtimes");
+        if (Directory.Exists(runtimesDir))
+        {
+            foreach (var file in Directory.EnumerateFiles(runtimesDir, "*", SearchOption.AllDirectories))
+            {
+                var baseName = Path.GetFileName(file);
+                if (LegacyFaceNativeFileNames.Contains(baseName, StringComparer.OrdinalIgnoreCase))
+                {
+                    yield return file;
+                }
+            }
+        }
+    }
+
+    private static void CleanupEmptyFaceDirectories(string root)
+    {
+        TryDeleteEmptyDirectory(Path.Combine(root, "Models"));
+
+        var runtimesDir = Path.Combine(root, "runtimes");
+        if (!Directory.Exists(runtimesDir))
+        {
+            return;
+        }
+
+        foreach (var subDir in Directory.GetDirectories(runtimesDir, "*", SearchOption.AllDirectories)
+                     .OrderByDescending(p => p.Length))
+        {
+            TryDeleteEmptyDirectory(subDir);
+        }
+
+        TryDeleteEmptyDirectory(runtimesDir);
+    }
+
+    private static void TryDeleteEmptyDirectory(string dir)
+    {
+        try
+        {
+            if (Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any())
+            {
+                Directory.Delete(dir);
+            }
+        }
+        catch
+        {
+            // 忽略目录占用。
+        }
+    }
+
+    private static bool TryDeleteFile(string path, out long deletedBytes)
+    {
+        deletedBytes = 0;
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return false;
+            }
+
+            deletedBytes = new FileInfo(path).Length;
+            File.Delete(path);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static long CalculateDirectorySize(string dir)
+    {
+        try
+        {
+            return Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)
+                .Sum(file =>
+                {
+                    try { return new FileInfo(file).Length; }
+                    catch { return 0L; }
+                });
+        }
+        catch
+        {
+            return 0L;
+        }
+    }
+
+    private static bool FileMeetsMinSize(string path, long minBytes)
+    {
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            return new FileInfo(path).Length >= minBytes;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string GetCurrentRuntimeIdentifier() => RuntimeInformation.ProcessArchitecture switch
+    {
+        Architecture.X86 => "win-x86",
+        Architecture.Arm64 => "win-arm64",
+        _ => "win-x64"
+    };
+
     private static string[] GetFaceRecognitionNativeDirectories(string dependencyRoot)
     {
-        var runtimeIdentifier = RuntimeInformation.ProcessArchitecture switch
-        {
-            Architecture.X86 => "win-x86",
-            Architecture.Arm64 => "win-arm64",
-            _ => "win-x64"
-        };
-
+        var runtimeIdentifier = GetCurrentRuntimeIdentifier();
         return
         [
-            dependencyRoot,
             Path.Combine(dependencyRoot, "runtimes", runtimeIdentifier, "native"),
             Path.Combine(dependencyRoot, "runtimes", "win", "native"),
-            Path.Combine(dependencyRoot, "runtimes")
+            Path.Combine(dependencyRoot, "runtimes"),
+            dependencyRoot
         ];
     }
 
@@ -438,22 +887,43 @@ public static class DependencyPaths
         {
             if (_initialized)
             {
+                RefreshResolversCore();
                 return;
             }
 
             EnsureDependencyDirectories();
-
-            var dependencyRoot = GetDependencyRoot();
-            var searchDirectories = GetNativeSearchDirectories(dependencyRoot)
-                .Where(Directory.Exists)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-
-            PrependPathEnvironment(searchDirectories);
             AppDomain.CurrentDomain.AssemblyResolve += ResolveManagedAssembly;
-            PreloadManagedAssemblies(dependencyRoot);
+            RefreshResolversCore();
             _initialized = true;
         }
+    }
+
+    public static void RefreshResolvers()
+    {
+        lock (SyncRoot)
+        {
+            if (!_initialized)
+            {
+                InitializeResolvers();
+                return;
+            }
+
+            RefreshResolversCore();
+        }
+    }
+
+    private static void RefreshResolversCore()
+    {
+        var dependencyRoot = GetDependencyRoot();
+        var searchDirectories = GetFaceRecognitionNativeDirectories(dependencyRoot)
+            .Where(Directory.Exists)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        _activeNativeSearchDirectories = searchDirectories;
+        PrependPathEnvironment(searchDirectories);
+        PreloadManagedAssemblies(dependencyRoot);
+        RegisterNativeResolversForLoadedAssemblies();
     }
 
     private static Assembly? ResolveManagedAssembly(object? sender, ResolveEventArgs args)
@@ -464,25 +934,97 @@ public static class DependencyPaths
             return null;
         }
 
+        // 不再从缓存目录加载已废弃的旧版程序集。
+        if (string.Equals(assemblyName, "DlibDotNet", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(assemblyName, "OpenCvSharp.Extensions", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
         var candidate = Path.Combine(GetDependencyRoot(), assemblyName + ".dll");
         if (!File.Exists(candidate))
         {
             return null;
         }
 
-        return LoadAssembly(candidate);
+        var loaded = LoadAssembly(candidate);
+        TryRegisterNativeResolver(loaded);
+        return loaded;
     }
 
     private static void PreloadManagedAssemblies(string dependencyRoot)
     {
-        foreach (var fileName in new[] { "OpenCvSharp.dll", "OpenCvSharp.Extensions.dll", "DlibDotNet.dll" })
+        var openCvPath = Path.Combine(dependencyRoot, "OpenCvSharp.dll");
+        if (File.Exists(openCvPath))
         {
-            var path = Path.Combine(dependencyRoot, fileName);
-            if (File.Exists(path))
+            var assembly = LoadAssembly(openCvPath);
+            TryRegisterNativeResolver(assembly);
+        }
+    }
+
+    private static void RegisterNativeResolversForLoadedAssemblies()
+    {
+        foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+        {
+            var name = assembly.GetName().Name;
+            if (string.Equals(name, "OpenCvSharp", StringComparison.OrdinalIgnoreCase))
             {
-                LoadAssembly(path);
+                TryRegisterNativeResolver(assembly);
             }
         }
+    }
+
+    private static void TryRegisterNativeResolver(Assembly assembly)
+    {
+        var name = assembly.GetName().Name;
+        if (!string.Equals(name, "OpenCvSharp", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        lock (SyncRoot)
+        {
+            if (!RegisteredNativeResolverAssemblies.Add(assembly))
+            {
+                return;
+            }
+        }
+
+        try
+        {
+            NativeLibrary.SetDllImportResolver(assembly, ResolveNativeLibrary);
+        }
+        catch (InvalidOperationException)
+        {
+            // 若宿主或其他模块已注册过解析器，忽略重复注册异常并依赖 PATH 兜底。
+        }
+    }
+
+    private static IntPtr ResolveNativeLibrary(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
+    {
+        var dirs = _activeNativeSearchDirectories;
+        if (dirs.Length == 0)
+        {
+            return IntPtr.Zero;
+        }
+
+        var candidateFileNames = libraryName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+            ? new[] { libraryName }
+            : new[] { libraryName + ".dll", libraryName };
+
+        foreach (var dir in dirs)
+        {
+            foreach (var fileName in candidateFileNames)
+            {
+                var fullPath = Path.Combine(dir, fileName);
+                if (File.Exists(fullPath) && NativeLibrary.TryLoad(fullPath, out var handle))
+                {
+                    return handle;
+                }
+            }
+        }
+
+        return IntPtr.Zero;
     }
 
     private static Assembly LoadAssembly(string path)
@@ -491,18 +1033,6 @@ public static class DependencyPaths
         return AssemblyLoadContext.Default.Assemblies.FirstOrDefault(a =>
                    string.Equals(a.Location, fullPath, StringComparison.OrdinalIgnoreCase))
                ?? AssemblyLoadContext.Default.LoadFromAssemblyPath(fullPath);
-    }
-
-    private static string[] GetNativeSearchDirectories(string dependencyRoot)
-    {
-        return new[]
-        {
-            dependencyRoot,
-            Path.Combine(dependencyRoot, "runtimes"),
-            Path.Combine(dependencyRoot, "runtimes", "win-x64", "native"),
-            Path.Combine(dependencyRoot, "runtimes", "win-x86", "native"),
-            Path.Combine(dependencyRoot, "runtimes", "win", "native")
-        };
     }
 
     private static void PrependPathEnvironment(string[] directories)

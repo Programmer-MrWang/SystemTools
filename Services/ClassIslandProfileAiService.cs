@@ -16,6 +16,7 @@ using ClassIsland.Core;
 using ClassIsland.Core.Abstractions.Services;
 using ClassIsland.Core.Abstractions.Services.Management;
 using ClassIsland.Shared.ComponentModels;
+using ClassIsland.Shared.Enums;
 using ClassIsland.Shared.Models.Profile;
 using Microsoft.Extensions.Logging;
 
@@ -45,6 +46,10 @@ public sealed class ProfileModificationPreview
 
     internal IReadOnlyDictionary<Guid, IReadOnlyList<int?>> TimePointOrigins { get; init; } =
         new Dictionary<Guid, IReadOnlyList<int?>>();
+
+    public AuthorizeLevel RequiredAuthorizeLevel { get; init; } = AuthorizeLevel.None;
+
+    public bool RequiresHostAuthorization { get; init; }
 }
 
 public sealed class ClassIslandProfileAiService
@@ -256,6 +261,22 @@ public sealed class ClassIslandProfileAiService
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+            if (preview.RequiredAuthorizeLevel != AuthorizeLevel.None)
+            {
+                var hostAuthorized = await AiActionSecurityPolicy.AuthorizeOnUiThreadAsync(
+                    _managementService,
+                    preview.RequiredAuthorizeLevel,
+                    cancellationToken);
+                if (!hostAuthorized)
+                {
+                    _logger.LogWarning(
+                        "用户未通过 ClassIsland {Level} 身份验证，已拒绝 AI 修改档案。",
+                        preview.RequiredAuthorizeLevel);
+                    return SerializeToolResult("denied", "未通过 ClassIsland 档案编辑权限验证，档案没有发生变化。");
+                }
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 await RunOnUiThreadAsync(
@@ -349,6 +370,11 @@ public sealed class ClassIslandProfileAiService
             throw new InvalidDataException("当前档案无法无损创建回滚副本，已拒绝修改。");
         }
 
+        var profileAuthDecision = AiActionSecurityPolicy.EvaluateProfilePatch(
+            _managementService.IsManagementEnabled,
+            _managementService.Policy,
+            _managementService.CredentialConfig);
+
         return new ProfileModificationPreview
         {
             ProfileFileName = _profileService.CurrentProfilePath,
@@ -361,7 +387,9 @@ public sealed class ClassIslandProfileAiService
             OriginalFingerprint = currentRevision,
             OriginalProfile = originalProfile,
             CandidateProfile = candidate,
-            TimePointOrigins = timePointOrigins
+            TimePointOrigins = timePointOrigins,
+            RequiredAuthorizeLevel = profileAuthDecision.RequiredAuthorizeLevel,
+            RequiresHostAuthorization = profileAuthDecision.RequiresHostAuthorization
         };
     }
 

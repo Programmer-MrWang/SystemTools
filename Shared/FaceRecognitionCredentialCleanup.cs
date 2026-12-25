@@ -1,6 +1,7 @@
 using ClassIsland.Core;
 using ClassIsland.Core.Abstractions.Services.Management;
 using ClassIsland.Shared;
+using ClassIsland.Shared.Enums;
 using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
@@ -9,7 +10,6 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using SystemTools.Services;
 
 namespace SystemTools.Shared;
 
@@ -46,10 +46,16 @@ public static class FaceRecognitionCredentialCleanup
 
     public static FaceCredentialCleanupResult RemoveLegacyFaceRecognitionProvidersFromLocalCredentials(
         ILogger? logger = null,
-        string? overrideLocalCredentialsPath = null)
+        string? overrideLocalCredentialsPath = null,
+        bool? overrideIsServerManaged = null)
     {
         if (!string.IsNullOrWhiteSpace(overrideLocalCredentialsPath))
         {
+            if (overrideIsServerManaged == true)
+            {
+                return FaceCredentialCleanupResult.None;
+            }
+
             return SanitizeCredentialsFile(
                 overrideLocalCredentialsPath,
                 FaceRecognitionProviderId,
@@ -63,7 +69,8 @@ public static class FaceRecognitionCredentialCleanup
             "旧版人脸识别",
             onlyLegacyFaceTemplates: true,
             includeServerManagedFile: false,
-            logger);
+            logger,
+            overrideIsServerManaged);
     }
 
     public static FaceCredentialCleanupResult RemoveWindowsHelloProviderFromManagementCredentials(
@@ -76,22 +83,119 @@ public static class FaceRecognitionCredentialCleanup
             logger);
 
     public static bool HasFaceRecognitionCredentials(string? overrideLocalCredentialsPath = null)
+        => HasProviderCredentials(
+            FaceRecognitionProviderId,
+            onlyCurrentFaceTemplates: false,
+            overrideLocalCredentialsPath);
+
+    public static bool HasCurrentFaceRecognitionCredentials(string? overrideLocalCredentialsPath = null)
+        => HasProviderCredentials(
+            FaceRecognitionProviderId,
+            onlyCurrentFaceTemplates: true,
+            overrideLocalCredentialsPath);
+
+    public static bool HasWindowsHelloCredentials(string? overrideLocalCredentialsPath = null)
+        => HasProviderCredentials(
+            WindowsHelloProviderId,
+            onlyCurrentFaceTemplates: false,
+            overrideLocalCredentialsPath);
+
+    public static AuthorizeLevel GetRequiredAuthorizeLevelForProvider(
+        string providerId,
+        out bool isServerManaged)
     {
-        if (!string.IsNullOrWhiteSpace(overrideLocalCredentialsPath))
-        {
-            return FileHasProvider(overrideLocalCredentialsPath, FaceRecognitionProviderId);
-        }
+        string? userCredential = null;
+        string? adminCredential = null;
+        var editAuthorizeSettingsLevel = AuthorizeLevel.None;
+        isServerManaged = false;
 
         try
         {
             var managementService = IAppHost.TryGetService<IManagementService>();
             if (managementService != null)
             {
-                if (CredentialHasProvider(managementService.CredentialConfig.UserCredential, FaceRecognitionProviderId) ||
-                    CredentialHasProvider(managementService.CredentialConfig.AdminCredential, FaceRecognitionProviderId))
+                isServerManaged = managementService.IsManagementEnabled;
+                userCredential = managementService.CredentialConfig.UserCredential;
+                adminCredential = managementService.CredentialConfig.AdminCredential;
+                editAuthorizeSettingsLevel = managementService.CredentialConfig.EditAuthorizeSettingsAuthorizeLevel;
+
+                if (!isServerManaged &&
+                    string.IsNullOrWhiteSpace(userCredential) &&
+                    string.IsNullOrWhiteSpace(adminCredential))
+                {
+                    ReadCredentialStringsFromFile(GetLocalCredentialsPath(), out userCredential, out adminCredential);
+                }
+
+                return ComputeRequiredAuthorizeLevel(
+                    userCredential,
+                    adminCredential,
+                    editAuthorizeSettingsLevel,
+                    providerId);
+            }
+        }
+        catch
+        {
+            // 服务未就绪或查询异常时回退到文件读取。
+        }
+
+        isServerManaged = IsServerManagementEnabled();
+        var path = isServerManaged ? GetServerManagedCredentialsPath() : GetLocalCredentialsPath();
+        ReadCredentialStringsFromFile(path, out userCredential, out adminCredential);
+        return ComputeRequiredAuthorizeLevel(
+            userCredential,
+            adminCredential,
+            editAuthorizeSettingsLevel,
+            providerId);
+    }
+
+    public static AuthorizeLevel ComputeRequiredAuthorizeLevel(
+        string? userCredential,
+        string? adminCredential,
+        AuthorizeLevel editAuthorizeSettingsLevel,
+        string providerId)
+    {
+        var adminHas = CredentialHasProvider(adminCredential, providerId);
+        var userHas = CredentialHasProvider(userCredential, providerId);
+        if (!adminHas && !userHas)
+        {
+            return AuthorizeLevel.None;
+        }
+
+        var required = adminHas ? AuthorizeLevel.Admin : AuthorizeLevel.User;
+        return (int)editAuthorizeSettingsLevel > (int)required
+            ? editAuthorizeSettingsLevel
+            : required;
+    }
+
+    private static bool HasProviderCredentials(
+        string providerId,
+        bool onlyCurrentFaceTemplates,
+        string? overrideLocalCredentialsPath)
+    {
+        if (!string.IsNullOrWhiteSpace(overrideLocalCredentialsPath))
+        {
+            return FileHasProvider(overrideLocalCredentialsPath, providerId, onlyCurrentFaceTemplates);
+        }
+
+        bool isServerManaged;
+        try
+        {
+            var managementService = IAppHost.TryGetService<IManagementService>();
+            if (managementService != null)
+            {
+                isServerManaged = managementService.IsManagementEnabled;
+                if (CredentialHasProvider(managementService.CredentialConfig.UserCredential, providerId, onlyCurrentFaceTemplates) ||
+                    CredentialHasProvider(managementService.CredentialConfig.AdminCredential, providerId, onlyCurrentFaceTemplates))
                 {
                     return true;
                 }
+
+                if (isServerManaged)
+                {
+                    return FileHasProvider(GetServerManagedCredentialsPath(), providerId, onlyCurrentFaceTemplates);
+                }
+
+                return FileHasProvider(GetLocalCredentialsPath(), providerId, onlyCurrentFaceTemplates);
             }
         }
         catch
@@ -99,8 +203,9 @@ public static class FaceRecognitionCredentialCleanup
             // 忽略运行时服务查询异常，继续回退到文件检查。
         }
 
-        var localPath = GetLocalCredentialsPath();
-        return FileHasProvider(localPath, FaceRecognitionProviderId);
+        isServerManaged = IsServerManagementEnabled();
+        var targetPath = isServerManaged ? GetServerManagedCredentialsPath() : GetLocalCredentialsPath();
+        return FileHasProvider(targetPath, providerId, onlyCurrentFaceTemplates);
     }
 
     private static FaceCredentialCleanupResult RemoveProviderFromManagementCredentials(
@@ -108,10 +213,16 @@ public static class FaceRecognitionCredentialCleanup
         string providerName,
         bool onlyLegacyFaceTemplates,
         bool includeServerManagedFile,
-        ILogger? logger)
+        ILogger? logger,
+        bool? overrideIsServerManaged = null)
     {
         var result = FaceCredentialCleanupResult.None;
-        var isServerManaged = IsServerManagementEnabled();
+        var isServerManaged = overrideIsServerManaged ?? IsServerManagementEnabled();
+        // 集控模式下绝不擅自改写服务器或本地 Credentials.json。
+        if (isServerManaged && !includeServerManagedFile)
+        {
+            return result;
+        }
 
         try
         {
@@ -276,14 +387,46 @@ public static class FaceRecognitionCredentialCleanup
         yield return GetLocalCredentialsPath();
         if (includeServerManagedPath)
         {
-            yield return Path.Combine(CommonDirectories.AppDataFolderPath, "Management", "Credentials.json");
+            yield return GetServerManagedCredentialsPath();
         }
     }
 
     private static string GetLocalCredentialsPath() =>
         Path.Combine(CommonDirectories.AppConfigPath, "Management", "Credentials.json");
 
-    private static bool FileHasProvider(string path, string providerId)
+    private static string GetServerManagedCredentialsPath() =>
+        Path.Combine(CommonDirectories.AppDataFolderPath, "Management", "Credentials.json");
+
+    private static void ReadCredentialStringsFromFile(
+        string path,
+        out string? userCredential,
+        out string? adminCredential)
+    {
+        userCredential = null;
+        adminCredential = null;
+        if (!File.Exists(path))
+        {
+            return;
+        }
+
+        try
+        {
+            var root = JsonNode.Parse(File.ReadAllText(path)) as JsonObject;
+            if (root == null)
+            {
+                return;
+            }
+
+            userCredential = root["UserCredential"]?.GetValue<string>();
+            adminCredential = root["AdminCredential"]?.GetValue<string>();
+        }
+        catch
+        {
+            // 忽略文件解析失败。
+        }
+    }
+
+    private static bool FileHasProvider(string path, string providerId, bool onlyCurrentFaceTemplates = false)
     {
         if (!File.Exists(path))
         {
@@ -298,8 +441,8 @@ public static class FaceRecognitionCredentialCleanup
                 return false;
             }
 
-            return CredentialHasProvider(root["UserCredential"]?.GetValue<string>(), providerId) ||
-                   CredentialHasProvider(root["AdminCredential"]?.GetValue<string>(), providerId);
+            return CredentialHasProvider(root["UserCredential"]?.GetValue<string>(), providerId, onlyCurrentFaceTemplates) ||
+                   CredentialHasProvider(root["AdminCredential"]?.GetValue<string>(), providerId, onlyCurrentFaceTemplates);
         }
         catch
         {
@@ -307,7 +450,10 @@ public static class FaceRecognitionCredentialCleanup
         }
     }
 
-    private static bool CredentialHasProvider(string? credentialString, string providerId)
+    private static bool CredentialHasProvider(
+        string? credentialString,
+        string providerId,
+        bool onlyCurrentFaceTemplates = false)
     {
         if (string.IsNullOrWhiteSpace(credentialString))
         {
@@ -325,7 +471,8 @@ public static class FaceRecognitionCredentialCleanup
             }
 
             return items.OfType<JsonObject>().Any(item =>
-                string.Equals(item["ProviderId"]?.GetValue<string>(), providerId, StringComparison.Ordinal));
+                string.Equals(item["ProviderId"]?.GetValue<string>(), providerId, StringComparison.Ordinal) &&
+                (!onlyCurrentFaceTemplates || !IsLegacyFaceCredentialItem(item)));
         }
         catch
         {
@@ -480,6 +627,6 @@ public static class FaceRecognitionCredentialCleanup
             }
         }
 
-        return !string.Equals(modelId, FaceRecognitionService.CurrentModelId, StringComparison.Ordinal);
+        return !string.Equals(modelId, DependencyPaths.FaceModelVersionId, StringComparison.Ordinal);
     }
 }

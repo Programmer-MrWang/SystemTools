@@ -35,10 +35,65 @@
             </StackPanel>
         </Border>
 
+        <!-- 模型缺失：就地自修复卡片（保留原有认证保护，不清空凭据） -->
+        <Border Padding="14"
+                CornerRadius="10"
+                BorderThickness="1"
+                BorderBrush="{DynamicResource SystemFillColorCautionBrush}"
+                Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
+                IsVisible="{Binding ShowMissingDependenciesCard}">
+            <StackPanel Spacing="10">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <ci:FluentIcon Glyph="&#xF430;"
+                                   FontSize="18"
+                                   Foreground="{DynamicResource SystemFillColorCautionBrush}"
+                                   VerticalAlignment="Center" />
+                    <TextBlock Text="人脸识别模型文件缺失"
+                               FontWeight="SemiBold"
+                               VerticalAlignment="Center" />
+                </StackPanel>
+                <TextBlock Text="检测到人脸识别模型或运行库文件缺失，原有认证保护仍然有效。您可切换到左侧其他验证方式，或直接在此处重新下载/导入官方模型包后立即继续刷脸验证。"
+                           TextWrapping="Wrap"
+                           FontSize="12" />
+                <ProgressBar Height="4"
+                             Minimum="0"
+                             Maximum="100"
+                             Value="{Binding RepairProgress}"
+                             IsIndeterminate="{Binding RepairProgressIndeterminate}"
+                             IsVisible="{Binding IsRepairingDependencies}" />
+                <TextBlock Text="{Binding RepairStatusText}"
+                           FontSize="11.5"
+                           TextWrapping="Wrap"
+                           IsVisible="{Binding !RepairHasError}" />
+                <TextBlock Text="{Binding RepairStatusText}"
+                           FontSize="11.5"
+                           Foreground="OrangeRed"
+                           FontWeight="SemiBold"
+                           TextWrapping="Wrap"
+                           IsVisible="{Binding RepairHasError}" />
+                <WrapPanel Orientation="Horizontal"
+                           HorizontalAlignment="Center">
+                    <Button Content="重新下载模型（59 MB）"
+                            Margin="0,0,6,6"
+                            Click="OnRepairDownloadClick"
+                            IsEnabled="{Binding !IsRepairingDependencies}" />
+                    <Button Content="导入本地包"
+                            Margin="0,0,6,6"
+                            Click="OnRepairImportClick"
+                            IsEnabled="{Binding !IsRepairingDependencies}" />
+                    <Button Content="取消"
+                            Margin="0,0,0,6"
+                            Theme="{StaticResource TransparentButton}"
+                            Click="OnRepairCancelClick"
+                            IsVisible="{Binding CanCancelRepair}" />
+                </WrapPanel>
+            </StackPanel>
+        </Border>
+
         <!-- 摄像头控制条 -->
         <Grid ColumnDefinitions="*,Auto,Auto,Auto"
               ColumnSpacing="4"
-              IsVisible="{Binding !ShowLegacyVerificationCard}">
+              IsVisible="{Binding ShowCameraWorkspace}">
             <ComboBox x:Name="CameraComboBox"
                       Grid.Column="0"
                       HorizontalAlignment="Stretch"
@@ -90,7 +145,7 @@
                 BorderThickness="1"
                 CornerRadius="12"
                 ClipToBounds="True"
-                IsVisible="{Binding !ShowLegacyVerificationCard}">
+                IsVisible="{Binding ShowCameraWorkspace}">
             <Grid Background="#14000000">
                 <Image x:Name="CameraPreview"
                        Stretch="Uniform"
@@ -145,7 +200,7 @@
         </Border>
 
         <!-- 录入人脸模式 -->
-        <StackPanel IsVisible="{Binding IsEditingMode}" Spacing="8">
+        <StackPanel IsVisible="{Binding ShowEditingPanel}" Spacing="8">
             <!-- 动态密码备份提醒（不阻断保存） -->
             <Border Padding="10,7"
                     CornerRadius="8"

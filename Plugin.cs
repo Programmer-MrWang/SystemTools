@@ -52,6 +52,7 @@ public partial class Plugin : PluginBase
     private bool _windowsHelloRegistered;
     private bool _ffmpegDisabledDueToMissingDependency;
     private bool _faceRecognitionDisabledDueToMissingDependency;
+    private bool _faceRecognitionMissingDepsPreserved;
     private bool _windowsHelloDisabledDueToUnsupportedSystem;
     private LegacyFaceDependencyCleanupResult _legacyFaceCleanupResult = new(false, 0, 0, false);
     private FaceCredentialCleanupResult _faceCredentialMigrationResult = FaceCredentialCleanupResult.None;
@@ -161,7 +162,7 @@ public partial class Plugin : PluginBase
         {
             if (GlobalConstants.MainConfig?.Data.EnableFaceRecognition == true)
             {
-                if (DependencyPaths.HasFaceRecognitionDependencies())
+                if (DependencyPaths.HasFaceRecognitionDependencies() || _faceRecognitionMissingDepsPreserved)
                 {
                     services.AddAuthorizeProvider<FaceRecognitionAuthorizer>();
                     _faceRecognitionRegistered = true;
@@ -239,7 +240,11 @@ public partial class Plugin : PluginBase
 
             if (GlobalConstants.MainConfig?.Data.EnableFaceRecognition == true)
             {
-                if (_faceRecognitionRegistered)
+                if (_faceRecognitionMissingDepsPreserved)
+                {
+                    _logger?.LogWarning("[SystemTools]检测到人脸识别模型或运行时缺失，但仍存在有效新版人脸凭据：已保留认证保护并注册修复界面。");
+                }
+                else if (_faceRecognitionRegistered)
                 {
                     _logger?.LogInformation("[SystemTools]人脸识别认证器已注册");
                 }
@@ -343,19 +348,26 @@ public partial class Plugin : PluginBase
             changed = true;
         }
 
+        // 优先清理本地凭据中残留的旧版 Dlib 人脸项（集控模式下内部自动跳过），确保老用户升级绝不挡死。
+        var removedLegacy = FaceRecognitionCredentialCleanup.RemoveLegacyFaceRecognitionProvidersFromLocalCredentials();
+        _faceCredentialMigrationResult = _faceCredentialMigrationResult.Combine(removedLegacy);
+
         if (config.EnableFaceRecognition && !DependencyPaths.HasFaceRecognitionDependencies())
         {
-            config.EnableFaceRecognition = false;
-            var removed = FaceRecognitionCredentialCleanup.RemoveFaceRecognitionProviderFromManagementCredentials();
-            _faceCredentialMigrationResult = _faceCredentialMigrationResult.Combine(removed);
-            _faceRecognitionDisabledDueToMissingDependency = true;
-            changed = true;
-        }
-        else
-        {
-            // 即使已安装新版 ONNX 或暂时关闭开关，也主动移除本地凭据中残留的旧版 Dlib 人脸项，防止挡死。
-            var removedLegacy = FaceRecognitionCredentialCleanup.RemoveLegacyFaceRecognitionProvidersFromLocalCredentials();
-            _faceCredentialMigrationResult = _faceCredentialMigrationResult.Combine(removedLegacy);
+            if (FaceRecognitionCredentialCleanup.HasCurrentFaceRecognitionCredentials())
+            {
+                // 新版 SFace 凭据存在时，模型缺失绝不自动关闭开关或清空凭据；
+                // 照常注册 FaceRecognitionAuthorizer 并在验证弹窗中提供就地修复。
+                _faceRecognitionMissingDepsPreserved = true;
+            }
+            else
+            {
+                config.EnableFaceRecognition = false;
+                var removed = FaceRecognitionCredentialCleanup.RemoveFaceRecognitionProviderFromManagementCredentials();
+                _faceCredentialMigrationResult = _faceCredentialMigrationResult.Combine(removed);
+                _faceRecognitionDisabledDueToMissingDependency = true;
+                changed = true;
+            }
         }
 
         if (config.EnableWindowsHello &&
@@ -1215,7 +1227,7 @@ public partial class Plugin : PluginBase
     {
         var cleanedLegacy = _legacyFaceCleanupResult.CleanedAny && !_legacyFaceCleanupResult.HadPendingFullCleanup;
         var removedCreds = _faceCredentialMigrationResult.Changed;
-        if (!cleanedLegacy && !removedCreds && !_faceRecognitionDisabledDueToMissingDependency)
+        if (!cleanedLegacy && !removedCreds && !_faceRecognitionDisabledDueToMissingDependency && !_faceRecognitionMissingDepsPreserved)
         {
             return;
         }
@@ -1238,6 +1250,11 @@ public partial class Plugin : PluginBase
         else if (_faceRecognitionDisabledDueToMissingDependency)
         {
             messageParts.Add("人脸识别已升级为轻量 YuNet + SFace ONNX 引擎，由于尚未安装新版模型，功能已暂时关闭。");
+        }
+
+        if (_faceRecognitionMissingDepsPreserved)
+        {
+            messageParts.Add("检测到人脸识别模型或运行库文件缺失，已保留原有认证保护。请前往主设置或直接在验证弹窗中重新下载/导入模型。");
         }
 
         var message = string.Join("\n\n", messageParts);

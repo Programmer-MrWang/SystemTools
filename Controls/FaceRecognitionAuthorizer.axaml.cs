@@ -5,6 +5,7 @@ using Avalonia.Labs.Input;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using ClassIsland.Core.Abstractions.Controls;
@@ -16,6 +17,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using SystemTools.Services;
@@ -43,8 +45,11 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
     private FaceRecognitionLease? _runtimeLease;
     private CameraCaptureService? _cameraService;
     private WriteableBitmap? _bitmap;
-    private Mat? _currentFrame;
+    // 使用 IDisposable 而非 OpenCvSharp.Mat 字段类型，确保缺失 OpenCvSharp.dll 时
+    // PluginService 扫描导出类型或打开验证弹窗修复卡片不会触发程序集加载失败。
+    private IDisposable? _currentFrame;
     private CancellationTokenSource? _verifyCts;
+    private CancellationTokenSource? _repairCts;
     private IDisposable? _selectionSubscription;
     private INotifyCollectionChanged? _credentialItemsCollection;
     private IEnumerable? _credentialItemsSource;
@@ -71,6 +76,33 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
         set => SetValue(ShowLegacyVerificationCardProperty, value);
     }
 
+    public static readonly StyledProperty<bool> ShowMissingDependenciesCardProperty =
+        AvaloniaProperty.Register<FaceRecognitionAuthorizer, bool>(nameof(ShowMissingDependenciesCard));
+
+    public bool ShowMissingDependenciesCard
+    {
+        get => GetValue(ShowMissingDependenciesCardProperty);
+        set => SetValue(ShowMissingDependenciesCardProperty, value);
+    }
+
+    public static readonly StyledProperty<bool> ShowCameraWorkspaceProperty =
+        AvaloniaProperty.Register<FaceRecognitionAuthorizer, bool>(nameof(ShowCameraWorkspace));
+
+    public bool ShowCameraWorkspace
+    {
+        get => GetValue(ShowCameraWorkspaceProperty);
+        set => SetValue(ShowCameraWorkspaceProperty, value);
+    }
+
+    public static readonly StyledProperty<bool> ShowEditingPanelProperty =
+        AvaloniaProperty.Register<FaceRecognitionAuthorizer, bool>(nameof(ShowEditingPanel));
+
+    public bool ShowEditingPanel
+    {
+        get => GetValue(ShowEditingPanelProperty);
+        set => SetValue(ShowEditingPanelProperty, value);
+    }
+
     public static readonly StyledProperty<bool> ShowNormalVerificationPanelProperty =
         AvaloniaProperty.Register<FaceRecognitionAuthorizer, bool>(nameof(ShowNormalVerificationPanel));
 
@@ -87,6 +119,60 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
     {
         get => GetValue(ShowSetDefaultCameraButtonProperty);
         set => SetValue(ShowSetDefaultCameraButtonProperty, value);
+    }
+
+    public static readonly StyledProperty<bool> IsRepairingDependenciesProperty =
+        AvaloniaProperty.Register<FaceRecognitionAuthorizer, bool>(nameof(IsRepairingDependencies));
+
+    public bool IsRepairingDependencies
+    {
+        get => GetValue(IsRepairingDependenciesProperty);
+        set => SetValue(IsRepairingDependenciesProperty, value);
+    }
+
+    public static readonly StyledProperty<bool> CanCancelRepairProperty =
+        AvaloniaProperty.Register<FaceRecognitionAuthorizer, bool>(nameof(CanCancelRepair));
+
+    public bool CanCancelRepair
+    {
+        get => GetValue(CanCancelRepairProperty);
+        set => SetValue(CanCancelRepairProperty, value);
+    }
+
+    public static readonly StyledProperty<double> RepairProgressProperty =
+        AvaloniaProperty.Register<FaceRecognitionAuthorizer, double>(nameof(RepairProgress));
+
+    public double RepairProgress
+    {
+        get => GetValue(RepairProgressProperty);
+        set => SetValue(RepairProgressProperty, value);
+    }
+
+    public static readonly StyledProperty<bool> RepairProgressIndeterminateProperty =
+        AvaloniaProperty.Register<FaceRecognitionAuthorizer, bool>(nameof(RepairProgressIndeterminate));
+
+    public bool RepairProgressIndeterminate
+    {
+        get => GetValue(RepairProgressIndeterminateProperty);
+        set => SetValue(RepairProgressIndeterminateProperty, value);
+    }
+
+    public static readonly StyledProperty<string> RepairStatusTextProperty =
+        AvaloniaProperty.Register<FaceRecognitionAuthorizer, string>(nameof(RepairStatusText), string.Empty);
+
+    public string RepairStatusText
+    {
+        get => GetValue(RepairStatusTextProperty);
+        set => SetValue(RepairStatusTextProperty, value);
+    }
+
+    public static readonly StyledProperty<bool> RepairHasErrorProperty =
+        AvaloniaProperty.Register<FaceRecognitionAuthorizer, bool>(nameof(RepairHasError));
+
+    public bool RepairHasError
+    {
+        get => GetValue(RepairHasErrorProperty);
+        set => SetValue(RepairHasErrorProperty, value);
     }
 
     public FaceRecognitionAuthorizer()
@@ -163,6 +249,7 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
         Settings.PropertyChanged -= OnSettingsPropertyChanged;
         _selectionSubscription?.Dispose();
         _selectionSubscription = null;
+        CancelActiveRepair();
         DetachSiblingPasswordWatcher();
         DeactivateSessionAsync();
         base.OnUnloaded(e);
@@ -182,10 +269,13 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
 
     private void UpdateModeVisibility()
     {
-        var showLegacy = !IsEditingMode && Settings.IsLegacyTemplate;
+        var missingDeps = ShowMissingDependenciesCard;
+        var showLegacy = !missingDeps && !IsEditingMode && Settings.IsLegacyTemplate;
         ShowLegacyVerificationCard = showLegacy;
-        ShowNormalVerificationPanel = !IsEditingMode && !showLegacy;
-        ShowSetDefaultCameraButton = IsEditingMode && Settings.CanSetDefaultCamera && _selectedCamera != null;
+        ShowCameraWorkspace = !missingDeps && !showLegacy;
+        ShowEditingPanel = !missingDeps && IsEditingMode;
+        ShowNormalVerificationPanel = !missingDeps && !IsEditingMode && !showLegacy;
+        ShowSetDefaultCameraButton = !missingDeps && IsEditingMode && Settings.CanSetDefaultCamera && _selectedCamera != null;
     }
 
     private void ApplyPreviewMirrorTransform()
@@ -292,15 +382,39 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
         Settings.HasBackupPassword = hasPassword;
     }
 
-    private async Task ActivateSessionAsync()
+    private Task ActivateSessionAsync()
     {
-        UpdateModeVisibility();
         if (!IsEditingMode && Settings.IsLegacyTemplate)
         {
+            ShowMissingDependenciesCard = false;
+            UpdateModeVisibility();
             SetStatus("当前人脸凭据来自旧版 Dlib 引擎，请切换到其他验证方式并重新录入。", true);
-            return;
+            return Task.CompletedTask;
         }
 
+        if (!DependencyPaths.HasFaceRecognitionDependencies())
+        {
+            var missing = DependencyPaths.GetMissingFaceRecognitionDependencies(DependencyPaths.GetDependencyRoot());
+            ShowMissingDependenciesCard = true;
+            UpdateModeVisibility();
+            if (!IsRepairingDependencies)
+            {
+                RepairHasError = true;
+                RepairStatusText = missing.Count > 0
+                    ? $"缺失文件：{string.Join("、", missing)}"
+                    : "未检测到完整的新版人脸识别依赖。";
+            }
+            return Task.CompletedTask;
+        }
+
+        ShowMissingDependenciesCard = false;
+        UpdateModeVisibility();
+        return ActivateOpenCvSessionAsync();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private async Task ActivateOpenCvSessionAsync()
+    {
         int generation;
         lock (_resourceLock)
         {
@@ -413,7 +527,7 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
         CameraCaptureService? cameraToStop;
         FaceRecognitionLease? leaseToRelease;
         CancellationTokenSource? verifyCts;
-        Mat? frameToDispose;
+        IDisposable? frameToDispose;
         WriteableBitmap? bitmapToDispose;
 
         lock (_resourceLock)
@@ -430,8 +544,7 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
 
         if (cameraToStop != null)
         {
-            cameraToStop.FrameCaptured -= OnFrameCaptured;
-            cameraToStop.CaptureFailed -= OnCameraCaptureFailed;
+            DetachCameraEvents(cameraToStop);
         }
 
         verifyCts?.Cancel();
@@ -490,6 +603,222 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
                     leaseToRelease?.Dispose();
                 }
             });
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void DetachCameraEvents(CameraCaptureService camera)
+    {
+        camera.FrameCaptured -= OnFrameCaptured;
+        camera.CaptureFailed -= OnCameraCaptureFailed;
+    }
+
+    private void CancelActiveRepair()
+    {
+        CancellationTokenSource? repairCts;
+        lock (_resourceLock)
+        {
+            repairCts = _repairCts;
+            _repairCts = null;
+        }
+
+        if (repairCts == null)
+        {
+            return;
+        }
+
+        try
+        {
+            repairCts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private void OnRepairCancelClick(object? sender, RoutedEventArgs e)
+    {
+        CancelActiveRepair();
+    }
+
+    private async void OnRepairDownloadClick(object? sender, RoutedEventArgs e)
+    {
+        if (IsRepairingDependencies)
+        {
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        lock (_resourceLock)
+        {
+            _repairCts = cts;
+        }
+
+        IsRepairingDependencies = true;
+        CanCancelRepair = true;
+        RepairHasError = false;
+        RepairProgress = 0;
+        RepairProgressIndeterminate = true;
+        RepairStatusText = "正在准备下载官方模型包…";
+
+        var progress = new Progress<FaceDownloadProgress>(p =>
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!ReferenceEquals(_repairCts, cts))
+                {
+                    return;
+                }
+
+                RepairProgress = p.Percent;
+                RepairProgressIndeterminate = p.IsIndeterminate;
+                RepairStatusText = p.StatusText;
+                if (p.Percent >= 100 && p.IsIndeterminate)
+                {
+                    CanCancelRepair = false;
+                }
+            });
+        });
+
+        try
+        {
+            await FaceDependencyInstaller.DownloadAndInstallAsync(
+                DependencyPaths.GetDependencyRoot(),
+                progress,
+                cts.Token);
+
+            if (Volatile.Read(ref _isLoaded) == 0 || Volatile.Read(ref _isSelected) == 0)
+            {
+                return;
+            }
+
+            ShowMissingDependenciesCard = false;
+            RepairHasError = false;
+            RepairStatusText = string.Empty;
+            UpdateModeVisibility();
+            await ActivateSessionAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            RepairHasError = false;
+            RepairStatusText = "已取消下载，原有认证保护仍然有效。";
+        }
+        catch (Exception ex)
+        {
+            RepairHasError = true;
+            RepairStatusText = $"下载或校验失败：{ex.Message}";
+        }
+        finally
+        {
+            lock (_resourceLock)
+            {
+                if (ReferenceEquals(_repairCts, cts))
+                {
+                    _repairCts = null;
+                }
+            }
+
+            cts.Dispose();
+            IsRepairingDependencies = false;
+            CanCancelRepair = false;
+            RepairProgressIndeterminate = false;
+        }
+    }
+
+    private async void OnRepairImportClick(object? sender, RoutedEventArgs e)
+    {
+        if (IsRepairingDependencies)
+        {
+            return;
+        }
+
+        var topLevel = TopLevel.GetTopLevel(this);
+        if (topLevel == null)
+        {
+            return;
+        }
+
+        IReadOnlyList<IStorageFile> files;
+        try
+        {
+            files = await topLevel.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "选择 FaceModels-v2.zip 人脸识别依赖包",
+                AllowMultiple = false,
+                FileTypeFilter =
+                [
+                    new FilePickerFileType("ZIP 压缩包") { Patterns = ["*.zip"] }
+                ]
+            });
+        }
+        catch (Exception ex)
+        {
+            RepairHasError = true;
+            RepairStatusText = $"打开文件选择器失败：{ex.Message}";
+            return;
+        }
+
+        var path = files.FirstOrDefault()?.Path.LocalPath;
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        lock (_resourceLock)
+        {
+            _repairCts = cts;
+        }
+
+        IsRepairingDependencies = true;
+        CanCancelRepair = false;
+        RepairHasError = false;
+        RepairProgress = 0;
+        RepairProgressIndeterminate = true;
+        RepairStatusText = "正在校验官方白名单与 SHA-256 并导入…";
+
+        try
+        {
+            await FaceDependencyInstaller.ImportArchiveAsync(
+                path,
+                DependencyPaths.GetDependencyRoot(),
+                cts.Token);
+
+            if (Volatile.Read(ref _isLoaded) == 0 || Volatile.Read(ref _isSelected) == 0)
+            {
+                return;
+            }
+
+            ShowMissingDependenciesCard = false;
+            RepairHasError = false;
+            RepairStatusText = string.Empty;
+            UpdateModeVisibility();
+            await ActivateSessionAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            RepairHasError = false;
+            RepairStatusText = "已取消导入，原有认证保护仍然有效。";
+        }
+        catch (Exception ex)
+        {
+            RepairHasError = true;
+            RepairStatusText = $"导入失败：{ex.Message}";
+        }
+        finally
+        {
+            lock (_resourceLock)
+            {
+                if (ReferenceEquals(_repairCts, cts))
+                {
+                    _repairCts = null;
+                }
+            }
+
+            cts.Dispose();
+            IsRepairingDependencies = false;
+            CanCancelRepair = false;
+            RepairProgressIndeterminate = false;
         }
     }
 
@@ -755,7 +1084,7 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
             return;
         }
 
-        Mat? oldFrame;
+        IDisposable? oldFrame;
         lock (_frameLock)
         {
             oldFrame = _currentFrame;
@@ -825,16 +1154,17 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
         });
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private Mat? CloneCurrentFrame()
     {
         lock (_frameLock)
         {
-            if (_currentFrame == null || _currentFrame.Empty())
+            if (_currentFrame is not Mat currentMat || currentMat.Empty())
             {
                 return null;
             }
 
-            return _currentFrame.Clone();
+            return currentMat.Clone();
         }
     }
 
@@ -1426,6 +1756,7 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
         Settings.PropertyChanged -= OnSettingsPropertyChanged;
         _selectionSubscription?.Dispose();
         _selectionSubscription = null;
+        CancelActiveRepair();
         DetachSiblingPasswordWatcher();
         DeactivateSessionAsync();
         GC.SuppressFinalize(this);

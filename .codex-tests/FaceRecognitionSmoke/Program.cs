@@ -36,8 +36,11 @@ internal static class Program
         RunTest("CameraDeviceService.EnumerateDirectShowCameras on Windows", TestDirectShowEnum);
         RunTest("FaceRecognitionService encoding/decoding/validation", TestEncodingAndSimilarity);
         RunTest("FaceRecognitionCredentialCleanup anti-lockout & atomic write", TestCredentialCleanup);
+        RunTest("FaceRecognitionCredentialCleanup server-managed, version distinction & auth levels", TestCredentialCleanupServerManagedAndVersionDistinction);
         RunTest("DependencyPaths.CleanupLegacyDlibDependencies precision", TestLegacyCleanup);
         RunTest("FaceDependencyInstaller ZipSlip guard", TestZipSlipGuard);
+        RunTest("FaceDependencyInstaller whitelist, SHA-256 & zip-bomb guards", TestFaceDependencyInstallerSecurityGuards);
+        RunTest("DependencyPaths managed & native resolver whitelists", TestManagedResolverWhitelist);
 
         if (File.Exists(zipPath))
         {
@@ -135,8 +138,27 @@ internal static class Program
 
             var instance = Activator.CreateInstance(pluginType!);
             Assert(instance != null, "Failed to instantiate SystemTools.Plugin");
-            Assert(!openCvRequested, "OpenCvSharp must NOT be requested during PluginService type discovery or instantiation");
-            Console.WriteLine($"       Loaded {allTypes.Length} types ({exported.Length} exported), instantiated {pluginType!.FullName} with 0 OpenCvSharp loads.");
+
+            // Also verify FaceRecognitionSettings and FaceRecognitionAuthorizer metadata/fields never pull OpenCvSharp.
+            var settingsType = asm.GetType("SystemTools.Settings.FaceRecognitionSettings")
+                ?? throw new TypeLoadException("FaceRecognitionSettings not found");
+            var settingsInstance = Activator.CreateInstance(settingsType);
+            Assert(settingsInstance != null, "Failed to instantiate FaceRecognitionSettings");
+
+            var authorizerType = asm.GetType("SystemTools.Controls.FaceRecognitionAuthorizer")
+                ?? throw new TypeLoadException("FaceRecognitionAuthorizer not found");
+            var fields = authorizerType.GetFields(
+                System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.Public |
+                System.Reflection.BindingFlags.NonPublic);
+            var currentFrameField = fields.FirstOrDefault(f => f.Name == "_currentFrame")
+                ?? throw new MissingFieldException("_currentFrame field not found on FaceRecognitionAuthorizer");
+            Assert(currentFrameField.FieldType == typeof(IDisposable),
+                $"_currentFrame must be IDisposable to isolate OpenCvSharp.Mat, got {currentFrameField.FieldType.FullName}");
+
+            Assert(!openCvRequested, "OpenCvSharp must NOT be requested during PluginService type discovery, Plugin/Settings instantiation, or Authorizer field inspection");
+            Console.WriteLine($"       Loaded {allTypes.Length} types ({exported.Length} exported), instantiated {pluginType!.FullName} & {settingsType.FullName} with 0 OpenCvSharp loads.");
         }
         finally
         {
@@ -446,6 +468,241 @@ internal static class Program
         }
         finally
         {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
+        }
+    }
+
+    private static void TestCredentialCleanupServerManagedAndVersionDistinction()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "ST-CredSecTest-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            static string MakeCred(params object[] items)
+            {
+                var json = JsonSerializer.Serialize(new { Items = items });
+                return Convert.ToBase64String(Encoding.UTF8.GetBytes(json));
+            }
+
+            var legacyFace = new
+            {
+                ProviderId = FaceRecognitionCredentialCleanup.FaceRecognitionProviderId,
+                ProviderSettings = new { FaceTemplate = "legacy-dlib", Threshold = 0.5 }
+            };
+            var newFace = new
+            {
+                ProviderId = FaceRecognitionCredentialCleanup.FaceRecognitionProviderId,
+                ProviderSettings = new { FaceTemplate = "new-sface", ModelId = DependencyPaths.FaceModelVersionId, SimilarityThreshold = 0.38 }
+            };
+            var windowsHello = new
+            {
+                ProviderId = FaceRecognitionCredentialCleanup.WindowsHelloProviderId,
+                ProviderSettings = new { IsConfigured = true }
+            };
+            var password = new
+            {
+                ProviderId = "classisland.authProviders.password",
+                ProviderSettings = new { PasswordHash = "abc" }
+            };
+
+            // 1. Version distinction: legacy Dlib vs current SFace
+            var credPath = Path.Combine(tempDir, "Credentials.json");
+            File.WriteAllText(credPath, new JsonObject
+            {
+                ["UserCredential"] = MakeCred(legacyFace),
+                ["AdminCredential"] = ""
+            }.ToJsonString());
+            Assert(FaceRecognitionCredentialCleanup.HasFaceRecognitionCredentials(credPath), "Legacy face must count as face credential");
+            Assert(!FaceRecognitionCredentialCleanup.HasCurrentFaceRecognitionCredentials(credPath), "Legacy face must NOT count as current SFace credential");
+            Assert(!FaceRecognitionCredentialCleanup.HasWindowsHelloCredentials(credPath), "Windows Hello must be false");
+
+            // 2. Server-managed mode must NEVER touch local Credentials.json
+            var originalContent = File.ReadAllText(credPath);
+            var serverResult = FaceRecognitionCredentialCleanup.RemoveLegacyFaceRecognitionProvidersFromLocalCredentials(
+                overrideLocalCredentialsPath: credPath,
+                overrideIsServerManaged: true);
+            Assert(!serverResult.Changed && serverResult.RemovedProviderCount == 0, "Server-managed mode must skip local credential cleanup");
+            Assert(File.ReadAllText(credPath) == originalContent, "Local Credentials.json was modified in server-managed mode!");
+
+            // 3. Current SFace + Windows Hello detection
+            File.WriteAllText(credPath, new JsonObject
+            {
+                ["UserCredential"] = MakeCred(newFace),
+                ["AdminCredential"] = MakeCred(windowsHello)
+            }.ToJsonString());
+            Assert(FaceRecognitionCredentialCleanup.HasCurrentFaceRecognitionCredentials(credPath), "New SFace must return true");
+            Assert(FaceRecognitionCredentialCleanup.HasWindowsHelloCredentials(credPath), "Windows Hello must return true");
+
+            // 4. Required AuthorizeLevel computation (all 6 combinations)
+            var userFace = MakeCred(newFace);
+            var adminFace = MakeCred(newFace);
+            var onlyPassword = MakeCred(password);
+
+            Assert(FaceRecognitionCredentialCleanup.ComputeRequiredAuthorizeLevel(onlyPassword, onlyPassword, ClassIsland.Shared.Enums.AuthorizeLevel.None, FaceRecognitionCredentialCleanup.FaceRecognitionProviderId) == ClassIsland.Shared.Enums.AuthorizeLevel.None,
+                "Neither containing provider -> None");
+            Assert(FaceRecognitionCredentialCleanup.ComputeRequiredAuthorizeLevel(userFace, onlyPassword, ClassIsland.Shared.Enums.AuthorizeLevel.None, FaceRecognitionCredentialCleanup.FaceRecognitionProviderId) == ClassIsland.Shared.Enums.AuthorizeLevel.User,
+                "Only User containing provider -> User");
+            Assert(FaceRecognitionCredentialCleanup.ComputeRequiredAuthorizeLevel(onlyPassword, adminFace, ClassIsland.Shared.Enums.AuthorizeLevel.None, FaceRecognitionCredentialCleanup.FaceRecognitionProviderId) == ClassIsland.Shared.Enums.AuthorizeLevel.Admin,
+                "Admin containing provider -> Admin");
+            Assert(FaceRecognitionCredentialCleanup.ComputeRequiredAuthorizeLevel(userFace, onlyPassword, ClassIsland.Shared.Enums.AuthorizeLevel.Admin, FaceRecognitionCredentialCleanup.FaceRecognitionProviderId) == ClassIsland.Shared.Enums.AuthorizeLevel.Admin,
+                "User containing provider with EditAuthorizeSettings=Admin -> Admin");
+            Assert(FaceRecognitionCredentialCleanup.ComputeRequiredAuthorizeLevel(onlyPassword, onlyPassword, ClassIsland.Shared.Enums.AuthorizeLevel.Admin, FaceRecognitionCredentialCleanup.FaceRecognitionProviderId) == ClassIsland.Shared.Enums.AuthorizeLevel.None,
+                "Neither containing provider even with EditAuthorizeSettings=Admin -> None");
+            Assert(FaceRecognitionCredentialCleanup.ComputeRequiredAuthorizeLevel(userFace, adminFace, ClassIsland.Shared.Enums.AuthorizeLevel.User, FaceRecognitionCredentialCleanup.FaceRecognitionProviderId) == ClassIsland.Shared.Enums.AuthorizeLevel.Admin,
+                "Both containing provider -> Admin");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    private static void TestFaceDependencyInstallerSecurityGuards()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "ST-InstallerSec-" + Guid.NewGuid().ToString("N"));
+        var destDir = Path.Combine(tempRoot, "dest");
+        Directory.CreateDirectory(destDir);
+        var sentinelFfmpeg = Path.Combine(destDir, "ffmpeg.exe");
+        File.WriteAllText(sentinelFfmpeg, "keep-original-ffmpeg");
+
+        try
+        {
+            static void AddBytesEntry(System.IO.Compression.ZipArchive zip, string name, byte[] data)
+            {
+                var entry = zip.CreateEntry(name, System.IO.Compression.CompressionLevel.Optimal);
+                using var stream = entry.Open();
+                stream.Write(data, 0, data.Length);
+            }
+
+            static void AddValidSizedDummyBundle(System.IO.Compression.ZipArchive zip, string prefix = "")
+            {
+                AddBytesEntry(zip, prefix + $"Models/{DependencyPaths.FaceDetectionModelFileName}", new byte[60 * 1024]);
+                AddBytesEntry(zip, prefix + $"Models/{DependencyPaths.FaceRecognitionModelFileName}", new byte[1100 * 1024]);
+                AddBytesEntry(zip, prefix + "OpenCvSharp.dll", new byte[1024]);
+                AddBytesEntry(zip, prefix + "runtimes/win-x64/native/OpenCvSharpExtern.dll", new byte[1024]);
+            }
+
+            static void ExpectInvalidData(string zipPath, string dest, string expectedSubstr, string caseName)
+            {
+                try
+                {
+                    InvokeInstallArchive(zipPath, dest);
+                }
+                catch (InvalidDataException ex) when (ex.Message.Contains(expectedSubstr, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+                catch (InvalidDataException ex)
+                {
+                    throw new InvalidOperationException($"[{caseName}] Got InvalidDataException but unexpected message: {ex.Message}");
+                }
+
+                throw new InvalidOperationException($"[{caseName}] Expected InvalidDataException containing '{expectedSubstr}'");
+            }
+
+            // Case A: Extra unauthorized file inside sourceRoot (e.g. ffmpeg.exe)
+            var extraInRootZip = Path.Combine(tempRoot, "extra-in-root.zip");
+            using (var zip = System.IO.Compression.ZipFile.Open(extraInRootZip, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                AddValidSizedDummyBundle(zip);
+                AddBytesEntry(zip, "ffmpeg.exe", Encoding.UTF8.GetBytes("evil-overwrite"));
+            }
+            ExpectInvalidData(extraInRootZip, destDir, "未授权", "ExtraFileInsideRoot");
+            Assert(File.ReadAllText(sentinelFfmpeg) == "keep-original-ffmpeg", "Original ffmpeg.exe was modified!");
+
+            // Case B: Extra unauthorized file outside nested sourceRoot
+            var extraOutsideZip = Path.Combine(tempRoot, "extra-outside.zip");
+            using (var zip = System.IO.Compression.ZipFile.Open(extraOutsideZip, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                AddValidSizedDummyBundle(zip, "FaceModels-v2/");
+                AddBytesEntry(zip, "evil.dll", Encoding.UTF8.GetBytes("hijack"));
+            }
+            ExpectInvalidData(extraOutsideZip, destDir, "未授权", "ExtraFileOutsideNestedRoot");
+
+            // Case C: Tampered whitelisted file fails SHA-256 verification
+            var tamperedZip = Path.Combine(tempRoot, "tampered.zip");
+            using (var zip = System.IO.Compression.ZipFile.Open(tamperedZip, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                AddValidSizedDummyBundle(zip);
+            }
+            ExpectInvalidData(tamperedZip, destDir, "SHA-256", "TamperedSha256");
+
+            // Case D: Too many entries (> 64)
+            var tooManyZip = Path.Combine(tempRoot, "too-many.zip");
+            using (var zip = System.IO.Compression.ZipFile.Open(tooManyZip, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                for (var i = 0; i < 65; i++)
+                {
+                    AddBytesEntry(zip, $"f{i}.txt", [1]);
+                }
+            }
+            ExpectInvalidData(tooManyZip, destDir, "条目数量", "TooManyEntries");
+
+            // Case E: Zip Bomb (105 MB of zeros compressed to tiny zip)
+            var zipBombPath = Path.Combine(tempRoot, "bomb.zip");
+            using (var zip = System.IO.Compression.ZipFile.Open(zipBombPath, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                var entry = zip.CreateEntry("bomb.bin", System.IO.Compression.CompressionLevel.Fastest);
+                using var stream = entry.Open();
+                var zeros = new byte[1024 * 1024];
+                for (var i = 0; i < 105; i++)
+                {
+                    stream.Write(zeros, 0, zeros.Length);
+                }
+            }
+            ExpectInvalidData(zipBombPath, destDir, "解压体积", "ZipBomb");
+
+            // Case F: Duplicate entry path
+            var dupZip = Path.Combine(tempRoot, "dup.zip");
+            using (var zip = System.IO.Compression.ZipFile.Open(dupZip, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                AddBytesEntry(zip, "OpenCvSharp.dll", [1, 2, 3]);
+                AddBytesEntry(zip, "OpenCvSharp.dll", [4, 5, 6]);
+            }
+            ExpectInvalidData(dupZip, destDir, "重复", "DuplicateEntry");
+
+            // Ensure no leftover .FaceModels.* staging/backup directories or corrupted target files
+            Assert(!Directory.EnumerateDirectories(destDir, ".FaceModels.*").Any(), "Leftover staging/backup dir found");
+            Assert(!File.Exists(Path.Combine(destDir, "OpenCvSharp.dll")), "Rejected archive leaked OpenCvSharp.dll");
+            Assert(File.ReadAllText(sentinelFfmpeg) == "keep-original-ffmpeg", "Original ffmpeg.exe was corrupted!");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
+        }
+    }
+
+    private static void TestManagedResolverWhitelist()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "ST-ResolverSec-" + Guid.NewGuid().ToString("N"));
+        var fakePluginDir = Path.Combine(tempRoot, "Plugins", "SystemTools");
+        var fakeCacheDir = Path.Combine(tempRoot, "Cache", "SystemTools");
+        Directory.CreateDirectory(fakePluginDir);
+        Directory.CreateDirectory(fakeCacheDir);
+        var originalPluginFolder = GlobalConstants.Information.PluginFolder;
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(fakeCacheDir, "ArbitraryEvil.dll"), [0x4D, 0x5A, 0x00, 0x00]);
+            GlobalConstants.Information.PluginFolder = fakePluginDir;
+
+            var resolveManaged = typeof(DependencyPaths).GetMethod(
+                "ResolveManagedAssembly",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+                ?? throw new MissingMethodException("ResolveManagedAssembly not found");
+            var resolved = resolveManaged.Invoke(null, [null, new ResolveEventArgs("ArbitraryEvil, Version=1.0.0.0")]);
+            Assert(resolved == null, "ResolveManagedAssembly must reject non-OpenCvSharp assembly names!");
+
+            var resolveNative = typeof(DependencyPaths).GetMethod(
+                "ResolveNativeLibrary",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+                ?? throw new MissingMethodException("ResolveNativeLibrary not found");
+            var nativeHandle = (IntPtr)resolveNative.Invoke(null, ["ArbitraryEvil.dll", typeof(DependencyPaths).Assembly, null])!;
+            Assert(nativeHandle == IntPtr.Zero, "ResolveNativeLibrary must reject non-OpenCvSharpExtern native libraries!");
+        }
+        finally
+        {
+            GlobalConstants.Information.PluginFolder = originalPluginFolder;
             if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
         }
     }

@@ -16,28 +16,29 @@ public class ProcessRunningRuleSettingsControl : RuleSettingsControlBase<Process
 
     public ProcessRunningRuleSettingsControl()
     {
-        var panel = new StackPanel { Spacing = 10, Margin = new(10) };
+        var panel = new StackPanel { Spacing = 6 };
 
         panel.Children.Add(new TextBlock
         {
             Text = "进程名:",
-            FontWeight = FontWeight.Bold,
-            Margin = new(0, 5, 0, 0)
+            FontWeight = FontWeight.Bold
         });
 
         _processNameBox = new TextBox
         {
             PlaceholderText = "输入进程名（如: notepad）"
         };
-        _processNameBox.TextChanged += (_, _) => Settings.ProcessName = _processNameBox.Text ?? string.Empty;
+        _processNameBox.TextChanged += (_, _) =>
+        {
+            if (Settings == null) return;
+            Settings.ProcessName = _processNameBox.Text ?? string.Empty;
+        };
         panel.Children.Add(_processNameBox);
 
         var viewProcessesButton = new Button
         {
             Content = "查看正在运行的进程",
-            Width = 200,
-            HorizontalAlignment = HorizontalAlignment.Left,
-            Margin = new(0, 10, 0, 0)
+            HorizontalAlignment = HorizontalAlignment.Left
         };
         viewProcessesButton.Click += async (_, _) => await ShowProcessList();
         panel.Children.Add(viewProcessesButton);
@@ -48,6 +49,7 @@ public class ProcessRunningRuleSettingsControl : RuleSettingsControlBase<Process
     protected override void OnInitialized()
     {
         base.OnInitialized();
+        if (Settings == null) return;
         _processNameBox.Text = Settings.ProcessName;
     }
 

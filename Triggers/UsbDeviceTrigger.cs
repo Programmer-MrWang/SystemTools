@@ -4,10 +4,12 @@ using System.ComponentModel;
 using System.IO;
 using System.Management;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Attributes;
+using Microsoft.Extensions.Logging;
 using SystemTools.Helpers;
 
 namespace SystemTools.Triggers;
@@ -15,29 +17,40 @@ namespace SystemTools.Triggers;
 [TriggerInfo("SystemTools.UsbDeviceTrigger", "USB设备插入时", "\uF3A3")]
 public class UsbDeviceTrigger : TriggerBase<UsbDeviceTriggerConfig>
 {
+    private readonly ILogger<UsbDeviceTrigger> _logger;
     private readonly DeviceNotificationWindow _notificationWindow;
     private ManagementEventWatcher? _volumeInsertWatcher;
+    private EventArrivedEventHandler? _volumeInsertHandler;
     private readonly object _triggerSyncRoot = new();
     private readonly Dictionary<string, DateTime> _recentTriggerTime = new(StringComparer.OrdinalIgnoreCase);
+    private int _isLoaded;
+    private int _detectionVersion;
 
-    public UsbDeviceTrigger()
+    public UsbDeviceTrigger(ILogger<UsbDeviceTrigger> logger)
     {
+        _logger = logger;
         _notificationWindow = new DeviceNotificationWindow();
         _notificationWindow.DeviceArrived += OnDeviceArrived;
     }
 
     public override void Loaded()
     {
+        Interlocked.Exchange(ref _isLoaded, 1);
         Settings.PropertyChanged += OnSettingsPropertyChanged;
         UpdateDetectionMode();
     }
 
     public override void UnLoaded()
     {
+        Interlocked.Exchange(ref _isLoaded, 0);
+        Interlocked.Increment(ref _detectionVersion);
         Settings.PropertyChanged -= OnSettingsPropertyChanged;
         StopVolumeWatcher();
         _notificationWindow.Unregister();
     }
+
+    private bool IsDetectionActive(int version) =>
+        Volatile.Read(ref _isLoaded) != 0 && Volatile.Read(ref _detectionVersion) == version;
 
     private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
@@ -49,14 +62,20 @@ public class UsbDeviceTrigger : TriggerBase<UsbDeviceTriggerConfig>
 
     private void UpdateDetectionMode()
     {
+        var version = Interlocked.Increment(ref _detectionVersion);
         StopVolumeWatcher();
         _notificationWindow.Unregister();
+
+        if (Volatile.Read(ref _isLoaded) == 0)
+        {
+            return;
+        }
 
         if (Settings.OnlyUsbStorage)
         {
             try
             {
-                StartVolumeWatcher();
+                StartVolumeWatcher(version);
             }
             catch
             {
@@ -70,12 +89,13 @@ public class UsbDeviceTrigger : TriggerBase<UsbDeviceTriggerConfig>
         }
     }
 
-    private void StartVolumeWatcher()
+    private void StartVolumeWatcher(int version)
     {
         // EventType = 2 => 配置变更事件里的“设备到达（卷插入）”。
         const string query = "SELECT * FROM Win32_VolumeChangeEvent WHERE EventType = 2";
         _volumeInsertWatcher = new ManagementEventWatcher(new WqlEventQuery(query));
-        _volumeInsertWatcher.EventArrived += OnVolumeInserted;
+        _volumeInsertHandler = (sender, e) => OnVolumeInserted(sender, e, version);
+        _volumeInsertWatcher.EventArrived += _volumeInsertHandler;
         _volumeInsertWatcher.Start();
     }
 
@@ -86,7 +106,12 @@ public class UsbDeviceTrigger : TriggerBase<UsbDeviceTriggerConfig>
             return;
         }
 
-        _volumeInsertWatcher.EventArrived -= OnVolumeInserted;
+        if (_volumeInsertHandler != null)
+        {
+            _volumeInsertWatcher.EventArrived -= _volumeInsertHandler;
+            _volumeInsertHandler = null;
+        }
+
         try
         {
             _volumeInsertWatcher.Stop();
@@ -100,10 +125,15 @@ public class UsbDeviceTrigger : TriggerBase<UsbDeviceTriggerConfig>
         _volumeInsertWatcher = null;
     }
 
-    private async void OnVolumeInserted(object sender, EventArrivedEventArgs e)
+    private async void OnVolumeInserted(object sender, EventArrivedEventArgs e, int version)
     {
         try
         {
+            if (!IsDetectionActive(version))
+            {
+                return;
+            }
+
             var driveName = e.NewEvent.Properties["DriveName"]?.Value?.ToString();
             if (string.IsNullOrWhiteSpace(driveName))
             {
@@ -117,17 +147,16 @@ public class UsbDeviceTrigger : TriggerBase<UsbDeviceTriggerConfig>
 
             // 判定与就绪等待涉及 WMI/IO，放到线程池执行，避免占用 WMI 回调线程。
             var key = await Task.Run(() => ResolveUsbVolumeKeyAsync(driveRoot)).ConfigureAwait(false);
-            if (key is null)
+            if (key is null || !IsDetectionActive(version))
             {
                 return;
             }
 
-            if (!TryMarkTriggered(key))
-            {
-                return;
-            }
-
-            Trigger();
+            TriggerUiThreadHelper.RunOnUiThread(
+                () => IsDetectionActive(version),
+                () => TryTriggerOnUiThread(key),
+                _logger,
+                "在 UI 线程触发 USB 存储设备插入触发器时发生错误");
         }
         catch
         {
@@ -161,7 +190,17 @@ public class UsbDeviceTrigger : TriggerBase<UsbDeviceTriggerConfig>
 
     private void OnDeviceArrived(object? sender, EventArgs e)
     {
-        if (!TryMarkTriggered("device-arrived"))
+        var version = Volatile.Read(ref _detectionVersion);
+        TriggerUiThreadHelper.RunOnUiThread(
+            () => IsDetectionActive(version),
+            () => TryTriggerOnUiThread("device-arrived"),
+            _logger,
+            "在 UI 线程触发 USB 设备到达触发器时发生错误");
+    }
+
+    private void TryTriggerOnUiThread(string key)
+    {
+        if (!TryMarkTriggered(key))
         {
             return;
         }

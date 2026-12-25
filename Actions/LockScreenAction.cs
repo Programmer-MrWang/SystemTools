@@ -1,7 +1,6 @@
 using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Attributes;
 using Microsoft.Extensions.Logging;
-using ClassIsland.Core.Models.Notification;
 using SystemTools.Services;
 using SystemTools.Settings;
 using ClassIsland.Shared;
@@ -42,11 +41,8 @@ public class LockScreenAction(ILogger<LockScreenAction> logger) : ActionBase<Sho
             _logger.LogError(ex, "锁定屏幕失败");
             throw;
         }
-        if (Settings.NotifyOnExecute)
-            IAppHost.GetService<SystemToolsNotificationProvider>()?.ShowNotification(new NotificationRequest
-            {
-                MaskContent = NotificationContent.CreateTwoIconsMask("已锁定屏幕", "\uE9FB", "")
-            });
+        if (Settings?.NotifyOnExecute == true)
+            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已锁定屏幕");
 
 
         await base.OnInvoke();

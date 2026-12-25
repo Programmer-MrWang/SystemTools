@@ -5,7 +5,6 @@ using System;
 using System.Management;
 using System.Threading.Tasks;
 using SystemTools.Settings;
-using ClassIsland.Core.Models.Notification;
 using SystemTools.Services;
 using ClassIsland.Shared;
 using SystemTools.Shared;
@@ -54,11 +53,8 @@ public class AdjustScreenBrightnessAction(ILogger<AdjustScreenBrightnessAction> 
                 throw;
             }
         });
-        if (Settings.NotifyOnExecute)
-            IAppHost.GetService<SystemToolsNotificationProvider>()?.ShowNotification(new NotificationRequest
-            {
-                MaskContent = NotificationContent.CreateTwoIconsMask("已执行调整屏幕亮度操作", "\uE9FB", "")
-            });
+        if (Settings?.NotifyOnExecute == true)
+            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已执行调整屏幕亮度操作");
 
 
         await base.OnInvoke();

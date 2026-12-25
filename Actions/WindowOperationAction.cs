@@ -5,7 +5,6 @@ using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Attributes;
 using Microsoft.Extensions.Logging;
 using SystemTools.Settings;
-using ClassIsland.Core.Models.Notification;
 using SystemTools.Services;
 using ClassIsland.Shared;
 using Windows.Win32;
@@ -55,11 +54,8 @@ public class WindowOperationAction(ILogger<WindowOperationAction> logger) : Acti
             _logger.LogError(ex, "窗口操作失败");
             throw;
         }
-        if (Settings.NotifyOnExecute)
-            IAppHost.GetService<SystemToolsNotificationProvider>()?.ShowNotification(new NotificationRequest
-            {
-                MaskContent = NotificationContent.CreateTwoIconsMask("已自动切换窗口样式", "\uE9FB", "")
-            });
+        if (Settings?.NotifyOnExecute == true)
+            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已自动切换窗口样式");
 
 
         await base.OnInvoke();

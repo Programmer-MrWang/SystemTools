@@ -7,7 +7,6 @@ using ClassIsland.Shared;
 using Microsoft.Extensions.Logging;
 using SystemTools.Services;
 using SystemTools.Settings;
-using ClassIsland.Core.Models.Notification;
 using SystemTools.Shared;
 
 namespace SystemTools.Actions;
@@ -53,11 +52,8 @@ public class SwitchFloatingWindowThemeAction(ILogger<SwitchFloatingWindowThemeAc
             _logger.LogError(ex, "切换悬浮窗主题失败");
             throw;
         }
-        if (Settings.NotifyOnExecute)
-            IAppHost.GetService<SystemToolsNotificationProvider>()?.ShowNotification(new NotificationRequest
-            {
-                MaskContent = NotificationContent.CreateTwoIconsMask("已自动切换悬浮窗主题", "\uE9FB", "")
-            });
+        if (Settings?.NotifyOnExecute == true)
+            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已自动切换悬浮窗主题");
 
 
         await base.OnInvoke();

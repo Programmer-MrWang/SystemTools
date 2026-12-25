@@ -3,7 +3,6 @@ using System.Collections.Concurrent;
 using System.Threading.Tasks;
 using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Attributes;
-using ClassIsland.Core.Models.Notification;
 using ClassIsland.Shared;
 using Microsoft.Extensions.Logging;
 using SystemTools.Helpers;
@@ -52,12 +51,9 @@ public class SwitchSystemAccentColorAction(ILogger<SwitchSystemAccentColorAction
             throw;
         }
 
-        if (Settings.NotifyOnExecute)
+        if (Settings?.NotifyOnExecute == true)
         {
-            IAppHost.GetService<SystemToolsNotificationProvider>()?.ShowNotification(new NotificationRequest
-            {
-                MaskContent = NotificationContent.CreateTwoIconsMask("已切换系统强调色", "\uE523", "")
-            });
+            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已切换系统强调色", "\uE523");
         }
 
         await base.OnInvoke();

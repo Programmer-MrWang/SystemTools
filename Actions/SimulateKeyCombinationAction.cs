@@ -1,6 +1,5 @@
 using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Attributes;
-using ClassIsland.Core.Models.Notification;
 using ClassIsland.Shared;
 using Microsoft.Extensions.Logging;
 using System;
@@ -68,10 +67,7 @@ public class SimulateKeyCombinationAction(ILogger<SimulateKeyCombinationAction> 
 
         if (Settings?.NotifyOnExecute == true)
         {
-            IAppHost.GetService<SystemToolsNotificationProvider>()?.ShowNotification(new NotificationRequest
-            {
-                MaskContent = NotificationContent.CreateTwoIconsMask("已完成模拟组合键", "\uE9FB", "")
-            });
+            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已完成模拟组合键");
         }
 
         await base.OnInvoke();

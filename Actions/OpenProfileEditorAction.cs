@@ -2,7 +2,6 @@ using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Abstractions.Services;
 using ClassIsland.Core.Attributes;
 using Microsoft.Extensions.Logging;
-using ClassIsland.Core.Models.Notification;
 using SystemTools.Services;
 using SystemTools.Settings;
 using ClassIsland.Shared;
@@ -23,11 +22,8 @@ public class OpenProfileEditorAction(
     {
         _logger.LogInformation("正在打开 ClassIsland 档案编辑窗口");
         _uriNavigationService.NavigateWrapped(new Uri("classisland://app/profile"));
-        if (Settings.NotifyOnExecute)
-            IAppHost.GetService<SystemToolsNotificationProvider>()?.ShowNotification(new NotificationRequest
-            {
-                MaskContent = NotificationContent.CreateTwoIconsMask("已自动打开档案编辑", "\uE9FB", "")
-            });
+        if (Settings?.NotifyOnExecute == true)
+            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已自动打开档案编辑");
 
         return base.OnInvoke();
     }

@@ -2,7 +2,6 @@ using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Abstractions.Services;
 using ClassIsland.Core.Attributes;
 using Microsoft.Extensions.Logging;
-using ClassIsland.Core.Models.Notification;
 using SystemTools.Services;
 using SystemTools.Settings;
 using ClassIsland.Shared;
@@ -23,11 +22,8 @@ public class OpenClassSwapWindowAction(
     {
         _logger.LogInformation("正在打开 ClassIsland 换课窗口");
         _uriNavigationService.NavigateWrapped(new Uri("classisland://app/class-swap"));
-        if (Settings.NotifyOnExecute)
-            IAppHost.GetService<SystemToolsNotificationProvider>()?.ShowNotification(new NotificationRequest
-            {
-                MaskContent = NotificationContent.CreateTwoIconsMask("已自动打开换课窗口", "\uE9FB", "")
-            });
+        if (Settings?.NotifyOnExecute == true)
+            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已自动打开换课窗口");
 
         return base.OnInvoke();
     }

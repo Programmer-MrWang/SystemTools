@@ -190,12 +190,8 @@ public sealed class WallpaperAccentColorService(
 
         _logger.LogInformation("检测到手动修改主题色，已自动关闭“将桌面壁纸设置为主题色来源”。");
 
-        IAppHost.TryGetService<SystemToolsNotificationProvider>()?.ShowNotification(
-            new ClassIsland.Core.Models.Notification.NotificationRequest
-            {
-                MaskContent = ClassIsland.Core.Models.Notification.NotificationContent.CreateTwoIconsMask(
-                    "检测到手动修改主题色，已关闭“将桌面壁纸设置为主题色来源”", "\uE9BC", "")
-            });
+        SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification(
+            "检测到手动修改主题色，已关闭“将桌面壁纸设置为主题色来源”", "\uE9BC");
     }
 
     private void OnTimerTick(object? sender, EventArgs e) => _ = RefreshAsync(ignoreTimestamp: false);

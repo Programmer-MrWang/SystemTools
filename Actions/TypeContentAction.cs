@@ -5,7 +5,6 @@ using System;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using SystemTools.Settings;
-using ClassIsland.Core.Models.Notification;
 using SystemTools.Services;
 using ClassIsland.Shared;
 using Windows.Win32;
@@ -87,11 +86,8 @@ public class TypeContentAction(ILogger<TypeContentAction> logger) : ActionBase<T
                 }
             }
         }
-        if (Settings.NotifyOnExecute)
-            IAppHost.GetService<SystemToolsNotificationProvider>()?.ShowNotification(new NotificationRequest
-            {
-                MaskContent = NotificationContent.CreateTwoIconsMask("已自动键入内容", "\uE9FB", "")
-            });
+        if (Settings?.NotifyOnExecute == true)
+            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已自动键入内容");
 
 
         await base.OnInvoke();

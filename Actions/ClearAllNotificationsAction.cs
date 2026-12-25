@@ -2,7 +2,6 @@ using ClassIsland.Core;
 using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Attributes;
 using Microsoft.Extensions.Logging;
-using ClassIsland.Core.Models.Notification;
 using SystemTools.Services;
 using SystemTools.Settings;
 using ClassIsland.Shared;
@@ -32,11 +31,8 @@ public class ClearAllNotificationsAction(ILogger<ClearAllNotificationsAction> lo
 
         method.Invoke(notificationHostService, null);
         _logger.LogInformation("已调用 ClassIsland 提醒系统的清除全部提醒");
-        if (Settings.NotifyOnExecute)
-            IAppHost.GetService<SystemToolsNotificationProvider>()?.ShowNotification(new NotificationRequest
-            {
-                MaskContent = NotificationContent.CreateTwoIconsMask("已自动清除全部提醒", "\uE9FB", "")
-            });
+        if (Settings?.NotifyOnExecute == true)
+            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已自动清除全部提醒");
 
 
         await base.OnInvoke();

@@ -6,7 +6,6 @@ using ClassIsland.Core.Attributes;
 using Microsoft.Extensions.Logging;
 using SystemTools.Services;
 using SystemTools.Settings;
-using ClassIsland.Core.Models.Notification;
 using ClassIsland.Shared;
 using SystemTools.Shared;
 
@@ -57,11 +56,8 @@ public class ShowFloatingWindowAction(
             _logger.LogError(ex, "更新悬浮窗状态失败");
             throw;
         }
-        if (Settings.NotifyOnExecute)
-            IAppHost.GetService<SystemToolsNotificationProvider>()?.ShowNotification(new NotificationRequest
-            {
-                MaskContent = NotificationContent.CreateTwoIconsMask("已自动显示悬浮窗", "\uE9FB", "")
-            });
+        if (Settings?.NotifyOnExecute == true)
+            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已自动显示悬浮窗");
 
 
         await base.OnInvoke();

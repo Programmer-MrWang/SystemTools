@@ -1,7 +1,6 @@
 using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Attributes;
 using Microsoft.Extensions.Logging;
-using ClassIsland.Core.Models.Notification;
 using SystemTools.Services;
 using SystemTools.Settings;
 using ClassIsland.Shared;
@@ -42,11 +41,8 @@ public class CancelShutdownAction(ILogger<CancelShutdownAction> logger) : Action
             _logger.LogError(ex, "取消关机失败");
             throw;
         }
-        if (Settings.NotifyOnExecute)
-            IAppHost.GetService<SystemToolsNotificationProvider>()?.ShowNotification(new NotificationRequest
-            {
-                MaskContent = NotificationContent.CreateTwoIconsMask("已取消关机计划", "\uE9FB", "")
-            });
+        if (Settings?.NotifyOnExecute == true)
+            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已取消关机计划");
 
 
         await base.OnInvoke();

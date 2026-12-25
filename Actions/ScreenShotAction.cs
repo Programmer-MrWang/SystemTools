@@ -8,7 +8,6 @@ using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Attributes;
 using Microsoft.Extensions.Logging;
 using SystemTools.Settings;
-using ClassIsland.Core.Models.Notification;
 using SystemTools.Services;
 using ClassIsland.Shared;
 
@@ -61,11 +60,8 @@ public class ScreenShotAction(ILogger<ScreenShotAction> logger) : ActionBase<Scr
             _logger.LogError(ex, "屏幕截图失败");
             throw;
         }
-        if (Settings.NotifyOnExecute)
-            IAppHost.GetService<SystemToolsNotificationProvider>()?.ShowNotification(new NotificationRequest
-            {
-                MaskContent = NotificationContent.CreateTwoIconsMask("已自动执行屏幕截图", "\uE9FB", "")
-            });
+        if (Settings?.NotifyOnExecute == true)
+            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已自动执行屏幕截图");
 
 
         await base.OnInvoke();

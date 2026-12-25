@@ -7,7 +7,6 @@ using ClassIsland.Shared;
 using Microsoft.Extensions.Logging;
 using SystemTools.Services;
 using SystemTools.Settings;
-using ClassIsland.Core.Models.Notification;
 
 namespace SystemTools.Actions;
 
@@ -57,11 +56,8 @@ public class ToggleFloatingWindowProfileAction(ILogger<ToggleFloatingWindowProfi
             _logger.LogError(ex, "切换悬浮窗配置方案失败");
             throw;
         }
-        if (Settings.NotifyOnExecute)
-            IAppHost.GetService<SystemToolsNotificationProvider>()?.ShowNotification(new NotificationRequest
-            {
-                MaskContent = NotificationContent.CreateTwoIconsMask("已自动切换悬浮窗配置方案", "\uE9FB", "")
-            });
+        if (Settings?.NotifyOnExecute == true)
+            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已自动切换悬浮窗配置方案");
 
 
         await base.OnInvoke();

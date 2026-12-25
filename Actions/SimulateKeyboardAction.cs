@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using SystemTools.Settings;
-using ClassIsland.Core.Models.Notification;
 using SystemTools.Services;
 using ClassIsland.Shared;
 using Windows.Win32;
@@ -96,11 +95,8 @@ public class SimulateKeyboardAction(ILogger<SimulateKeyboardAction> logger) : Ac
 
             pressedKeys.Clear();
         }
-        if (Settings.NotifyOnExecute)
-            IAppHost.GetService<SystemToolsNotificationProvider>()?.ShowNotification(new NotificationRequest
-            {
-                MaskContent = NotificationContent.CreateTwoIconsMask("已完成模拟键盘输入", "\uE9FB", "")
-            });
+        if (Settings?.NotifyOnExecute == true)
+            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已完成模拟键盘输入");
 
 
         await base.OnInvoke();

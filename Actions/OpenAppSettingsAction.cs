@@ -2,7 +2,6 @@ using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Abstractions.Services;
 using ClassIsland.Core.Attributes;
 using Microsoft.Extensions.Logging;
-using ClassIsland.Core.Models.Notification;
 using SystemTools.Services;
 using SystemTools.Settings;
 using ClassIsland.Shared;
@@ -23,11 +22,8 @@ public class OpenAppSettingsAction(
     {
         _logger.LogInformation("正在打开 ClassIsland 应用设置窗口");
         _uriNavigationService.NavigateWrapped(new Uri("classisland://app/settings"));
-        if (Settings.NotifyOnExecute)
-            IAppHost.GetService<SystemToolsNotificationProvider>()?.ShowNotification(new NotificationRequest
-            {
-                MaskContent = NotificationContent.CreateTwoIconsMask("已自动打开应用设置", "\uE9FB", "")
-            });
+        if (Settings?.NotifyOnExecute == true)
+            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已自动打开应用设置");
 
         return base.OnInvoke();
     }

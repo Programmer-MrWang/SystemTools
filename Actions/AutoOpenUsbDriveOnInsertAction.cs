@@ -2,7 +2,6 @@ using System;
 using System.Threading.Tasks;
 using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Attributes;
-using ClassIsland.Core.Models.Notification;
 using ClassIsland.Shared;
 using Microsoft.Extensions.Logging;
 using SystemTools.Services;
@@ -38,13 +37,10 @@ public class AutoOpenUsbDriveOnInsertAction(ILogger<AutoOpenUsbDriveOnInsertActi
             throw;
         }
 
-        if (Settings.NotifyOnExecute)
+        if (Settings?.NotifyOnExecute == true)
         {
-            IAppHost.GetService<SystemToolsNotificationProvider>()?.ShowNotification(new NotificationRequest
-            {
-                MaskContent = NotificationContent.CreateTwoIconsMask(
-                    (Settings.Enable ? "已开启功能 " : "已关闭功能 ") + "自动播放", "\uEE81", "")
-            });
+            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification(
+                (Settings.Enable ? "已开启功能 " : "已关闭功能 ") + "自动播放", "\uEE81");
         }
 
         await base.OnInvoke();

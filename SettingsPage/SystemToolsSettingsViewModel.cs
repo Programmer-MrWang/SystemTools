@@ -164,10 +164,8 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
     private const string TempFileName = "f94fcfa40c9de41d6df09566a51e3130.exe";
     private const string TargetFileName = "ffmpeg.exe";
 
-    // 新版 YuNet + SFace ONNX 依赖包（由 scripts/Build-FaceModelsPackage.ps1 构建）。
-    private const string FaceModelsUrl = "https://livefile.xesimg.com/programme/python_assets/3831b5e7dc9c00ef3cfe3fe3764579ae.zip";
-    private const string FaceModelsMd5 = "3831b5e7dc9c00ef3cfe3fe3764579ae";
-    private const string FaceZipFileName = "FaceModels-v2.zip";
+    // 新版 YuNet + SFace ONNX 依赖包统一定义在 FaceDependencyInstaller 中，确保主设置页与修复卡片一致。
+    private const string FaceModelsUrl = FaceDependencyInstaller.FaceModelsUrl;
 
     private const string VoskWorkerUrl =
         "https://livefile.xesimg.com/programme/python_assets/5f382436a14e07bc59186b61b02735a0.zip";
@@ -1233,20 +1231,13 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"[SystemTools] VoskWorker 下载失败: {ex.Message}");
-            if (zipPath is not null && File.Exists(zipPath))
-            {
-                File.Delete(zipPath);
-            }
-
-            if (stagingPath is not null && Directory.Exists(stagingPath))
-            {
-                Directory.Delete(stagingPath, true);
-            }
+            FaceDependencyInstaller.TryDeleteFile(zipPath);
+            FaceDependencyInstaller.TryDeleteDirectory(stagingPath);
 
             if (workerPath is not null && Directory.Exists(workerPath) &&
                 !DependencyPaths.HasDownloadedSpeechRecognitionWorker())
             {
-                Directory.Delete(workerPath, true);
+                FaceDependencyInstaller.TryDeleteDirectory(workerPath);
             }
 
             await onError();
@@ -1384,20 +1375,13 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"[SystemTools] 语音模型下载失败: {ex.Message}");
-            if (zipPath is not null && File.Exists(zipPath))
-            {
-                File.Delete(zipPath);
-            }
-
-            if (stagingPath is not null && Directory.Exists(stagingPath))
-            {
-                Directory.Delete(stagingPath, true);
-            }
+            FaceDependencyInstaller.TryDeleteFile(zipPath);
+            FaceDependencyInstaller.TryDeleteDirectory(stagingPath);
 
             if (modelPath is not null && Directory.Exists(modelPath) &&
                 !DependencyPaths.IsSpeechRecognitionModelInstalled(model.ModelName))
             {
-                Directory.Delete(modelPath, true);
+                FaceDependencyInstaller.TryDeleteDirectory(modelPath);
             }
 
             await onError();
@@ -1549,7 +1533,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
             if (tempPath != null && File.Exists(tempPath))
             {
                 await Task.Delay(2000);
-                File.Delete(tempPath);
+                FaceDependencyInstaller.TryDeleteFile(tempPath);
             }
 
             await onError();
@@ -1578,7 +1562,6 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
 
         if (!IsFaceModelsDownloadEnabled || !await TryBeginDownloadAsync()) return false;
 
-        string? zipPath = null;
         var cts = new CancellationTokenSource();
         _activeDownloadCts = cts;
         CanCancelDownload = true;
@@ -1591,96 +1574,42 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
 
             DependencyPaths.EnsureDependencyDirectories();
             var dependencyRoot = DependencyPaths.GetDependencyRoot();
-            var archivePath = Path.Combine(dependencyRoot, FaceZipFileName);
-            zipPath = archivePath;
-
-            if (File.Exists(archivePath))
+            var progress = new Progress<FaceDownloadProgress>(p =>
             {
-                File.Delete(archivePath);
-            }
-
-            using var httpClient = new HttpClient
-            {
-                Timeout = TimeSpan.FromHours(1)
-            };
-            using var response = await httpClient.GetAsync(
-                FaceModelsUrl,
-                HttpCompletionOption.ResponseHeadersRead,
-                cts.Token);
-            response.EnsureSuccessStatusCode();
-
-            var totalBytes = response.Content.Headers.ContentLength ?? -1L;
-            var downloadedBytes = 0L;
-            var lastUiTick = 0L;
-            var lastReportedPercent = -1;
-
-            await using (var contentStream = await response.Content.ReadAsStreamAsync(cts.Token))
-            await using (var fileStream = new FileStream(archivePath, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                var buffer = new byte[256 * 1024];
-                int bytesRead;
-                while ((bytesRead = await contentStream.ReadAsync(buffer, cts.Token)) > 0)
+                Dispatcher.UIThread.Post(() =>
                 {
-                    await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), cts.Token);
-                    downloadedBytes += bytesRead;
-
-                    var now = Environment.TickCount64;
-                    var percent = totalBytes > 0
-                        ? (int)Math.Clamp(downloadedBytes * 100L / totalBytes, 0, 100)
-                        : -1;
-                    if (now - lastUiTick >= 100 || (percent >= 0 && percent != lastReportedPercent && percent == 100))
+                    if (!ReferenceEquals(_activeDownloadCts, cts))
                     {
-                        lastUiTick = now;
-                        lastReportedPercent = percent;
-                        var downloadedMb = downloadedBytes / (1024.0 * 1024.0);
-                        var status = totalBytes > 0
-                            ? $"正在下载人脸识别模型 - {percent}%（{downloadedMb:F1} / {totalBytes / (1024.0 * 1024.0):F1} MB）"
-                            : $"正在下载人脸识别模型 - {downloadedMb:F1} MB";
-                        var progressValue = totalBytes > 0 ? (double)downloadedBytes / totalBytes * 100 : 0;
-                        Dispatcher.UIThread.Post(() =>
-                        {
-                            DownloadProgress = progressValue;
-                            DownloadStatusText = status;
-                        });
+                        return;
                     }
-                }
-            }
 
-            CanCancelDownload = false;
-            if (!string.IsNullOrWhiteSpace(FaceModelsMd5))
-            {
-                await UpdateStatusAsync("正在校验模型包 MD5…");
-                var actualMd5 = await CalculateMd5Async(archivePath);
-                if (!string.Equals(actualMd5, FaceModelsMd5, StringComparison.OrdinalIgnoreCase))
-                {
-                    File.Delete(archivePath);
-                    await onMd5Error();
-                    return false;
-                }
-            }
+                    DownloadProgress = p.Percent;
+                    DownloadStatusText = p.StatusText;
+                    if (p.Percent >= 100 && p.IsIndeterminate)
+                    {
+                        CanCancelDownload = false;
+                    }
+                });
+            });
 
-            await UpdateStatusAsync("正在解压并安装 YuNet + SFace 模型…");
-            await Task.Run(() => FaceDependencyInstaller.InstallArchive(archivePath, dependencyRoot));
-
-            if (File.Exists(archivePath)) File.Delete(archivePath);
+            await FaceDependencyInstaller.DownloadAndInstallAsync(dependencyRoot, progress, cts.Token);
 
             await UpdateStatusAsync("安装完成！");
             await Task.Delay(800);
             return true;
         }
+        catch (FacePackageChecksumException)
+        {
+            await onMd5Error();
+            return false;
+        }
         catch (OperationCanceledException)
         {
-            if (zipPath != null && File.Exists(zipPath)) File.Delete(zipPath);
             return false;
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"[SystemTools] 下载人脸模型失败: {ex.Message}");
-            if (zipPath != null && File.Exists(zipPath))
-            {
-                try { File.Delete(zipPath); } catch { }
-            }
-
             await onError($"下载或安装人脸识别模型失败：{ex.Message}");
             return false;
         }
@@ -1718,11 +1647,11 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
             ShowDownloadProgress = true;
             DownloadProgress = 0;
             CanCancelDownload = false;
-            await UpdateStatusAsync("正在校验并导入本地人脸识别依赖包…");
+            await UpdateStatusAsync("正在校验白名单与 SHA-256 并导入本地人脸识别依赖包…");
 
             DependencyPaths.EnsureDependencyDirectories();
             var dependencyRoot = DependencyPaths.GetDependencyRoot();
-            await Task.Run(() => FaceDependencyInstaller.InstallArchive(archivePath, dependencyRoot));
+            await FaceDependencyInstaller.ImportArchiveAsync(archivePath, dependencyRoot);
 
             DownloadProgress = 100;
             await UpdateStatusAsync("本地导入完成！");

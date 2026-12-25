@@ -67,15 +67,21 @@ try {
 
     $zipInfo = Get-Item -LiteralPath $OutputPath
     $md5 = (Get-FileHash -LiteralPath $OutputPath -Algorithm MD5).Hash
+    $zipSha = (Get-FileHash -LiteralPath $OutputPath -Algorithm SHA256).Hash
     $yuNetSha = (Get-FileHash -LiteralPath $yuNetPath -Algorithm SHA256).Hash
     $sFaceSha = (Get-FileHash -LiteralPath $sFacePath -Algorithm SHA256).Hash
+    $managedDllSha = (Get-FileHash -LiteralPath $managedDll -Algorithm SHA256).Hash
+    $nativeDllSha = (Get-FileHash -LiteralPath $nativeDll -Algorithm SHA256).Hash
 
     Write-Host ""
     Write-Host "已生成新版人脸识别依赖包：$($zipInfo.FullName)"
     Write-Host ("压缩包大小：{0:F2} MB ({1} bytes)" -f ($zipInfo.Length / 1MB), $zipInfo.Length)
     Write-Host "压缩包 MD5：$md5"
+    Write-Host "压缩包 SHA256：$zipSha"
     Write-Host "YuNet SHA256：$yuNetSha"
     Write-Host "SFace SHA256：$sFaceSha"
+    Write-Host "OpenCvSharp.dll SHA256：$managedDllSha"
+    Write-Host "OpenCvSharpExtern.dll ($RuntimeIdentifier) SHA256：$nativeDllSha"
 
     if (-not [string]::IsNullOrWhiteSpace($InstallTo)) {
         $installModelsDir = Join-Path $InstallTo "Models"

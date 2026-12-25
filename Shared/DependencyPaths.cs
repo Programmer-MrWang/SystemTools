@@ -857,7 +857,7 @@ public static class DependencyPaths
         }
     }
 
-    private static string GetCurrentRuntimeIdentifier() => RuntimeInformation.ProcessArchitecture switch
+    internal static string GetCurrentRuntimeIdentifier() => RuntimeInformation.ProcessArchitecture switch
     {
         Architecture.X86 => "win-x86",
         Architecture.Arm64 => "win-arm64",
@@ -921,7 +921,6 @@ public static class DependencyPaths
             .ToArray();
 
         _activeNativeSearchDirectories = searchDirectories;
-        PrependPathEnvironment(searchDirectories);
         PreloadManagedAssemblies(dependencyRoot);
         RegisterNativeResolversForLoadedAssemblies();
     }
@@ -929,19 +928,13 @@ public static class DependencyPaths
     private static Assembly? ResolveManagedAssembly(object? sender, ResolveEventArgs args)
     {
         var assemblyName = new AssemblyName(args.Name).Name;
-        if (string.IsNullOrWhiteSpace(assemblyName))
+        // 严格白名单：仅允许从缓存目录加载 OpenCvSharp，防止任意托管 DLL 劫持。
+        if (!string.Equals(assemblyName, "OpenCvSharp", StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }
 
-        // 不再从缓存目录加载已废弃的旧版程序集。
-        if (string.Equals(assemblyName, "DlibDotNet", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(assemblyName, "OpenCvSharp.Extensions", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
-        var candidate = Path.Combine(GetDependencyRoot(), assemblyName + ".dll");
+        var candidate = Path.Combine(GetDependencyRoot(), "OpenCvSharp.dll");
         if (!File.Exists(candidate))
         {
             return null;
@@ -996,12 +989,21 @@ public static class DependencyPaths
         }
         catch (InvalidOperationException)
         {
-            // 若宿主或其他模块已注册过解析器，忽略重复注册异常并依赖 PATH 兜底。
+            // 若宿主或其他模块已注册过解析器，仅将原生运行库子目录追加到 PATH 末尾兜底，
+            // 绝不将缓存根目录前置写入 PATH。
+            AppendNativeFallbackPath(GetDependencyRoot());
         }
     }
 
     private static IntPtr ResolveNativeLibrary(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
     {
+        // 严格白名单：仅解析 OpenCvSharpExtern 原生库。
+        if (!string.Equals(libraryName, "OpenCvSharpExtern", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(libraryName, "OpenCvSharpExtern.dll", StringComparison.OrdinalIgnoreCase))
+        {
+            return IntPtr.Zero;
+        }
+
         var dirs = _activeNativeSearchDirectories;
         if (dirs.Length == 0)
         {
@@ -1030,27 +1032,27 @@ public static class DependencyPaths
     private static Assembly LoadAssembly(string path)
     {
         var fullPath = Path.GetFullPath(path);
-        return AssemblyLoadContext.Default.Assemblies.FirstOrDefault(a =>
+        var targetContext = AssemblyLoadContext.GetLoadContext(typeof(DependencyPaths).Assembly)
+                            ?? AssemblyLoadContext.Default;
+        return targetContext.Assemblies.FirstOrDefault(a =>
                    string.Equals(a.Location, fullPath, StringComparison.OrdinalIgnoreCase))
-               ?? AssemblyLoadContext.Default.LoadFromAssemblyPath(fullPath);
+               ?? targetContext.LoadFromAssemblyPath(fullPath);
     }
 
-    private static void PrependPathEnvironment(string[] directories)
+    private static void AppendNativeFallbackPath(string dependencyRoot)
     {
-        if (directories.Length == 0)
+        var nativeDir = Path.Combine(dependencyRoot, "runtimes", GetCurrentRuntimeIdentifier(), "native");
+        if (!Directory.Exists(nativeDir))
         {
             return;
         }
 
         var current = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
         var pathEntries = current.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries).ToList();
-
-        foreach (var directory in Enumerable.Reverse(directories))
+        if (!pathEntries.Any(x => string.Equals(x, nativeDir, StringComparison.OrdinalIgnoreCase)))
         {
-            pathEntries.RemoveAll(x => string.Equals(x, directory, StringComparison.OrdinalIgnoreCase));
-            pathEntries.Insert(0, directory);
+            pathEntries.Add(nativeDir);
+            Environment.SetEnvironmentVariable("PATH", string.Join(Path.PathSeparator, pathEntries));
         }
-
-        Environment.SetEnvironmentVariable("PATH", string.Join(Path.PathSeparator, pathEntries));
     }
 }

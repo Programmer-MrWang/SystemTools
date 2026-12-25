@@ -53,10 +53,15 @@
                                                  Description="使用 ClassIsland 软件时间，包括精确时间同步与软件时间偏移。">
                     <controls:FASettingsExpanderItem.Footer>
                         <TimePicker Width="165"
+                                    MinWidth="165"
                                     UseSeconds="True"
                                     ClockIdentifier="24HourClock"
                                     IsEnabled="{Binding Config.VirtualAfterSchoolEnabled}"
-                                    SelectedTime="{Binding Config.VirtualAfterSchoolTriggerTime, Mode=TwoWay}" />
+                                    SelectedTime="{Binding Config.VirtualAfterSchoolTriggerTime, Mode=TwoWay}">
+                            <TimePicker.Resources>
+                                <x:Double x:Key="TimePickerThemeMinWidth">165</x:Double>
+                            </TimePicker.Resources>
+                        </TimePicker>
                     </controls:FASettingsExpanderItem.Footer>
                 </controls:FASettingsExpanderItem>
 

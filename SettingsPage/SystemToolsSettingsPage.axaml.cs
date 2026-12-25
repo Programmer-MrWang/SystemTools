@@ -21,6 +21,8 @@ using SystemTools.Services;
 using ClassIsland.Core.Abstractions;
 using ClassIsland.Shared;
 using ClassIsland.Core.Abstractions.Services;
+using ClassIsland.Core.Abstractions.Services.Management;
+using ClassIsland.Shared.Enums;
 
 namespace SystemTools;
 
@@ -61,6 +63,8 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
             AvailableAiModels.Add(Config.AiModel);
         }
     }
+
+    private bool _isAuthProviderMutationInProgress;
 
     public SystemToolsSettingsViewModel ViewModel { get; }
 
@@ -369,9 +373,42 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
         await dialog.ShowAsync();
     }
 
+    private async Task<bool> AuthorizeBeforeAuthProviderMutationAsync(string providerId, string actionDescription)
+    {
+        var requiredLevel = FaceRecognitionCredentialCleanup.GetRequiredAuthorizeLevelForProvider(
+            providerId,
+            out _);
+        if (requiredLevel == AuthorizeLevel.None)
+        {
+            return true;
+        }
+
+        var managementService = IAppHost.TryGetService<IManagementService>();
+        if (managementService == null)
+        {
+            await ShowErrorDetailDialogAsync($"无法验证权限，已取消{actionDescription}。");
+            return false;
+        }
+
+        var authorized = await managementService.AuthorizeByLevel(requiredLevel);
+        if (!authorized)
+        {
+            await ShowAiMessageAsync("权限验证未通过", $"未通过 ClassIsland 身份验证，已取消{actionDescription}。");
+            return false;
+        }
+
+        return true;
+    }
+
     private async void OnFaceRecognitionToggleClick(object? sender, RoutedEventArgs e)
     {
         if (sender is not ToggleSwitch toggle) return;
+
+        if (_isAuthProviderMutationInProgress)
+        {
+            toggle.IsChecked = Config.EnableFaceRecognition;
+            return;
+        }
 
         if (toggle.IsChecked == true)
         {
@@ -396,33 +433,55 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
         }
         else
         {
-            if (FaceRecognitionCredentialCleanup.HasFaceRecognitionCredentials())
+            _isAuthProviderMutationInProgress = true;
+            toggle.IsEnabled = false;
+            try
             {
-                var confirmDialog = new FAContentDialog
+                var isServerManaged = IAppHost.TryGetService<IManagementService>()?.IsManagementEnabled == true;
+                if (FaceRecognitionCredentialCleanup.HasFaceRecognitionCredentials())
                 {
-                    Title = "确认关闭人脸识别验证？",
-                    Content = new TextBlock
+                    var confirmText = isServerManaged
+                        ? "当前处于集控模式。关闭本机开关不会修改服务器下发的凭据，且需要通过管理员身份验证。确定继续吗？"
+                        : "关闭后将移除已保存的本地人脸识别凭据。如果人脸识别是某项凭据的唯一验证方式，该凭据将被清空以避免无法进入设置。确定继续吗？";
+                    var confirmDialog = new FAContentDialog
                     {
-                        Text = "关闭后将移除已保存的本地人脸识别凭据。如果人脸识别是某项凭据的唯一验证方式，该凭据将被清空以避免无法进入设置。确定继续吗？",
-                        TextWrapping = Avalonia.Media.TextWrapping.Wrap,
-                        MaxWidth = 520
-                    },
-                    PrimaryButtonText = "确认关闭并清理",
-                    CloseButtonText = "取消",
-                    DefaultButton = FAContentDialogButton.Close
-                };
+                        Title = "确认关闭人脸识别验证？",
+                        Content = new TextBlock
+                        {
+                            Text = confirmText,
+                            TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                            MaxWidth = 520
+                        },
+                        PrimaryButtonText = isServerManaged ? "确认关闭" : "确认关闭并清理",
+                        CloseButtonText = "取消",
+                        DefaultButton = FAContentDialogButton.Close
+                    };
 
-                var result = await confirmDialog.ShowAsync(TopLevel.GetTopLevel(this));
-                if (result != FAContentDialogResult.Primary)
+                    var result = await confirmDialog.ShowAsync(TopLevel.GetTopLevel(this));
+                    if (result != FAContentDialogResult.Primary)
+                    {
+                        toggle.IsChecked = true;
+                        return;
+                    }
+                }
+
+                if (!await AuthorizeBeforeAuthProviderMutationAsync(
+                        FaceRecognitionCredentialCleanup.FaceRecognitionProviderId,
+                        "关闭人脸识别验证"))
                 {
                     toggle.IsChecked = true;
                     return;
                 }
-            }
 
-            SetFaceRecognitionEnabledWithoutRestart(false);
-            FaceRecognitionCredentialCleanup.RemoveFaceRecognitionProviderFromManagementCredentials();
-            RequestRestart();
+                SetFaceRecognitionEnabledWithoutRestart(false);
+                FaceRecognitionCredentialCleanup.RemoveFaceRecognitionProviderFromManagementCredentials();
+                RequestRestart();
+            }
+            finally
+            {
+                _isAuthProviderMutationInProgress = false;
+                toggle.IsEnabled = true;
+            }
         }
     }
 
@@ -484,50 +543,74 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
 
     private async void OnDeleteFaceModelsClick(object? sender, RoutedEventArgs e)
     {
-        var confirmDialog = new FAContentDialog
+        if (_isAuthProviderMutationInProgress)
         {
-            Title = "确认删除人脸识别依赖？",
-            Content = new TextBlock
+            return;
+        }
+
+        _isAuthProviderMutationInProgress = true;
+        try
+        {
+            var isServerManaged = IAppHost.TryGetService<IManagementService>()?.IsManagementEnabled == true;
+            var confirmText = isServerManaged
+                ? "将仅删除人脸识别模型与 OpenCvSharp 运行时（不会影响 FFmpeg、语音识别或主题缓存，也不会修改集控服务器凭据）。若当前凭据包含人脸识别，需通过身份验证。确定继续吗？"
+                : "将仅删除人脸识别模型与 OpenCvSharp 运行时（不会影响 FFmpeg、语音识别或主题缓存）。若人脸识别功能当前已开启，也将同步关闭并清理本地人脸凭据。";
+            var confirmDialog = new FAContentDialog
             {
-                Text = "将仅删除人脸识别模型与 OpenCvSharp 运行时（不会影响 FFmpeg、语音识别或主题缓存）。若人脸识别功能当前已开启，也将同步关闭并清理本地人脸凭据。",
-                TextWrapping = Avalonia.Media.TextWrapping.Wrap,
-                MaxWidth = 520
-            },
-            PrimaryButtonText = "确认删除",
-            CloseButtonText = "取消",
-            DefaultButton = FAContentDialogButton.Close
-        };
+                Title = "确认删除人脸识别依赖？",
+                Content = new TextBlock
+                {
+                    Text = confirmText,
+                    TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                    MaxWidth = 520
+                },
+                PrimaryButtonText = "确认删除",
+                CloseButtonText = "取消",
+                DefaultButton = FAContentDialogButton.Close
+            };
 
-        if (await confirmDialog.ShowAsync(TopLevel.GetTopLevel(this)) != FAContentDialogResult.Primary)
-        {
-            return;
+            if (await confirmDialog.ShowAsync(TopLevel.GetTopLevel(this)) != FAContentDialogResult.Primary)
+            {
+                return;
+            }
+
+            if (!await AuthorizeBeforeAuthProviderMutationAsync(
+                    FaceRecognitionCredentialCleanup.FaceRecognitionProviderId,
+                    "删除人脸识别依赖"))
+            {
+                return;
+            }
+
+            var (success, requiresRestart) = await ViewModel.DeleteFaceModelsAsync(ShowErrorDetailDialogAsync);
+            UpdateDownloadButtonStates();
+            if (!success)
+            {
+                return;
+            }
+
+            var needRestart = requiresRestart;
+            if (Config.EnableFaceRecognition)
+            {
+                SetFaceRecognitionEnabledWithoutRestart(false);
+                FaceRecognitionCredentialCleanup.RemoveFaceRecognitionProviderFromManagementCredentials();
+                needRestart = true;
+            }
+
+            if (requiresRestart)
+            {
+                await ShowAiMessageAsync(
+                    "部分运行库将在重启后清理",
+                    "模型文件已删除；由于部分原生 DLL 已被当前进程加载，已标记在下次启动 ClassIsland 时自动清理。");
+            }
+
+            if (needRestart)
+            {
+                RequestRestart();
+            }
         }
-
-        var (success, requiresRestart) = await ViewModel.DeleteFaceModelsAsync(ShowErrorDetailDialogAsync);
-        UpdateDownloadButtonStates();
-        if (!success)
+        finally
         {
-            return;
-        }
-
-        var needRestart = requiresRestart;
-        if (Config.EnableFaceRecognition)
-        {
-            SetFaceRecognitionEnabledWithoutRestart(false);
-            FaceRecognitionCredentialCleanup.RemoveFaceRecognitionProviderFromManagementCredentials();
-            needRestart = true;
-        }
-
-        if (requiresRestart)
-        {
-            await ShowAiMessageAsync(
-                "部分运行库将在重启后清理",
-                "模型文件已删除；由于部分原生 DLL 已被当前进程加载，已标记在下次启动 ClassIsland 时自动清理。");
-        }
-
-        if (needRestart)
-        {
-            RequestRestart();
+            _isAuthProviderMutationInProgress = false;
         }
     }
 
@@ -565,10 +648,54 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
             return;
         }
 
+        if (_isAuthProviderMutationInProgress)
+        {
+            toggle.IsChecked = Config.EnableWindowsHello;
+            return;
+        }
+
+        _isAuthProviderMutationInProgress = true;
         try
         {
             if (toggle.IsChecked != true)
             {
+                toggle.IsEnabled = false;
+                var isServerManaged = IAppHost.TryGetService<IManagementService>()?.IsManagementEnabled == true;
+                if (FaceRecognitionCredentialCleanup.HasWindowsHelloCredentials())
+                {
+                    var confirmText = isServerManaged
+                        ? "当前处于集控模式。关闭本机开关不会修改服务器下发的凭据，且需要通过管理员身份验证。确定继续吗？"
+                        : "关闭后将移除已保存的本地 Windows Hello 凭据。如果 Windows Hello 是某项凭据的唯一验证方式，该凭据将被清空以避免无法进入设置。确定继续吗？";
+                    var confirmDialog = new FAContentDialog
+                    {
+                        Title = "确认关闭 Windows Hello 验证器？",
+                        Content = new TextBlock
+                        {
+                            Text = confirmText,
+                            TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                            MaxWidth = 520
+                        },
+                        PrimaryButtonText = isServerManaged ? "确认关闭" : "确认关闭并清理",
+                        CloseButtonText = "取消",
+                        DefaultButton = FAContentDialogButton.Close
+                    };
+
+                    var confirmResult = await confirmDialog.ShowAsync(TopLevel.GetTopLevel(this));
+                    if (confirmResult != FAContentDialogResult.Primary)
+                    {
+                        toggle.IsChecked = true;
+                        return;
+                    }
+                }
+
+                if (!await AuthorizeBeforeAuthProviderMutationAsync(
+                        FaceRecognitionCredentialCleanup.WindowsHelloProviderId,
+                        "关闭 Windows Hello 验证器"))
+                {
+                    toggle.IsChecked = true;
+                    return;
+                }
+
                 SetWindowsHelloEnabledWithoutRestart(false);
                 FaceRecognitionCredentialCleanup.RemoveWindowsHelloProviderFromManagementCredentials();
                 RequestRestart();
@@ -617,6 +744,7 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
         }
         finally
         {
+            _isAuthProviderMutationInProgress = false;
             toggle.IsEnabled = true;
         }
     }

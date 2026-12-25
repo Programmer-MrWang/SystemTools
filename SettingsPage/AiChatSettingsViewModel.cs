@@ -585,11 +585,17 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
                 _confirmActionExecutionAsync,
                 cancellationToken);
             var status = TryGetToolStatus(result);
+            var message = TryGetToolMessage(result);
             reply = status switch
             {
                 "completed" => $"已执行：{route.ActionName}。",
                 "partially_completed" => $"已执行“{route.ActionName}”，但行动未完全完成。",
-                "denied" => $"已取消执行：{route.ActionName}。",
+                "denied" => string.IsNullOrWhiteSpace(message)
+                    ? $"已取消执行：{route.ActionName}。"
+                    : message,
+                "error" => string.IsNullOrWhiteSpace(message)
+                    ? $"未能执行：{route.ActionName}。"
+                    : message,
                 _ => $"未能执行：{route.ActionName}。"
             };
             hasCompleted = status is "completed" or "partially_completed";
@@ -1314,6 +1320,21 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
             using var document = JsonDocument.Parse(toolResult);
             return document.RootElement.TryGetProperty("status", out var status)
                 ? status.GetString()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static string? TryGetToolMessage(string toolResult)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(toolResult);
+            return document.RootElement.TryGetProperty("message", out var message)
+                ? message.GetString()
                 : null;
         }
         catch (JsonException)

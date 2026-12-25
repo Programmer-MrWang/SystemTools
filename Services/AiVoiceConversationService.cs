@@ -1185,11 +1185,16 @@ public sealed class AiVoiceConversationService(
                     "remove" => $"REMOVE {operation.Path}\n  原值：{operation.Before}",
                     _ => $"REPLACE {operation.Path}\n  原值：{operation.Before}\n  新值：{operation.After}"
                 }));
+        var warning = "AI 可能误解指令；课表、时间表或教师信息的错误修改可能立即影响显示、提醒和自动化。请确认上方路径和值准确后再允许。";
+        if (preview.RequiresHostAuthorization)
+        {
+            warning += $"\n注意：点击允许后还将弹出 ClassIsland {AiActionSecurityPolicy.GetAuthorizeLevelDisplayName(preview.RequiredAuthorizeLevel)}身份验证。";
+        }
         return ShowToolConfirmationAsync(
             "允许 AI 修改 ClassIsland 档案？",
             $"档案文件：{preview.ProfileFilePath}\n修改说明：{preview.Summary}",
             operationText,
-            "AI 可能误解指令；课表、时间表或教师信息的错误修改可能立即影响显示、提醒和自动化。请确认上方路径和值准确后再允许。");
+            warning);
     }
 
     private Task<bool> ConfirmActionExecutionAsync(ActionExecutionPreview preview)
@@ -1198,13 +1203,18 @@ public sealed class AiVoiceConversationService(
             Environment.NewLine + Environment.NewLine,
             preview.Items.Select(item =>
                 $"{item.Index}. {item.Name}\nID: {item.Id}\n参数: {item.SettingsJson}"));
+        var warning = "这些行动可能启动程序、模拟输入、修改文件或系统状态。允许后将按上方顺序立即执行，请确认行动 ID 和参数符合要求。";
+        if (preview.RequiresHostAuthorization)
+        {
+            warning += $"\n注意：点击允许后还将弹出 ClassIsland {AiActionSecurityPolicy.GetAuthorizeLevelDisplayName(preview.RequiredAuthorizeLevel)}身份验证。";
+        }
         return ShowToolConfirmationAsync(
             preview.Items.Count == 1
                 ? "允许 AI 执行此行动？"
                 : $"允许 AI 执行这 {preview.Items.Count} 项行动？",
             $"执行说明：{preview.Summary}",
             actionText,
-            "这些行动可能启动程序、模拟输入、修改文件或系统状态。允许后将按上方顺序立即执行，请确认行动 ID 和参数符合要求。");
+            warning);
     }
 
     private Task<bool> ShowToolConfirmationAsync(

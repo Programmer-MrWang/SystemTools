@@ -789,6 +789,12 @@ public partial class AiChatFloatingWindow : Window
                     "remove" => $"REMOVE {operation.Path}\n  原值：{operation.Before}",
                     _ => $"REPLACE {operation.Path}\n  原值：{operation.Before}\n  新值：{operation.After}"
                 }));
+        var warningText = "风险：AI 可能误解指令；课表、时间表或教师信息的错误修改可能立即影响显示、提醒和自动化。保存过程并非事务性，也不保证本次修改可由 .bak 完整撤销。请确认上方路径和值准确后再允许。";
+        if (preview.RequiresHostAuthorization)
+        {
+            warningText += $"\n注意：点击允许后还将弹出 ClassIsland {AiActionSecurityPolicy.GetAuthorizeLevelDisplayName(preview.RequiredAuthorizeLevel)}身份验证。";
+        }
+
         var dialog = new FAContentDialog
         {
             Title = "允许 AI 修改 ClassIsland 档案？",
@@ -817,7 +823,7 @@ public partial class AiChatFloatingWindow : Window
                     },
                     new TextBlock
                     {
-                        Text = "风险：AI 可能误解指令；课表、时间表或教师信息的错误修改可能立即影响显示、提醒和自动化。保存过程并非事务性，也不保证本次修改可由 .bak 完整撤销。请确认上方路径和值准确后再允许。",
+                        Text = warningText,
                         TextWrapping = Avalonia.Media.TextWrapping.Wrap
                     }
                 }
@@ -864,6 +870,12 @@ public partial class AiChatFloatingWindow : Window
             Environment.NewLine + Environment.NewLine,
             preview.Items.Select(item =>
                 $"{item.Index}. {item.Name}\nID: {item.Id}\n参数: {item.SettingsJson}"));
+        var warningText = "这些行动可能启动程序、模拟输入、修改文件或系统状态。允许后将按上方顺序立即执行；请确认行动 ID 和参数符合你的要求。";
+        if (preview.RequiresHostAuthorization)
+        {
+            warningText += $"\n注意：点击允许后还将弹出 ClassIsland {AiActionSecurityPolicy.GetAuthorizeLevelDisplayName(preview.RequiredAuthorizeLevel)}身份验证。";
+        }
+
         var dialog = new FAContentDialog
         {
             Title = preview.Items.Count == 1
@@ -894,7 +906,7 @@ public partial class AiChatFloatingWindow : Window
                     },
                     new TextBlock
                     {
-                        Text = "这些行动可能启动程序、模拟输入、修改文件或系统状态。允许后将按上方顺序立即执行；请确认行动 ID 和参数符合你的要求。",
+                        Text = warningText,
                         TextWrapping = Avalonia.Media.TextWrapping.Wrap
                     }
                 }

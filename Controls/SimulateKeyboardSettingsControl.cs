@@ -1,12 +1,18 @@
-﻿using Avalonia.Controls;
+﻿using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
+using ClassIsland.Core;
 using ClassIsland.Core.Abstractions.Controls;
+using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading;
+using SystemTools.Helpers;
 using SystemTools.Settings;
-using Windows.Win32;
+using SystemTools.Shared;
 using Windows.Win32.Foundation;
 using Windows.Win32.UI.WindowsAndMessaging;
 
@@ -14,6 +20,8 @@ namespace SystemTools.Controls;
 
 public class SimulateKeyboardSettingsControl : ActionSettingsControlBase<KeyboardInputSettings>
 {
+    private const uint WmKeyDown = 0x0100;
+
     private CheckBox _notifyCheckBox;
     private readonly Button _startButton;
     private readonly Button _stopButton;
@@ -23,11 +31,12 @@ public class SimulateKeyboardSettingsControl : ActionSettingsControlBase<Keyboar
     private readonly TextBox _keyNameBox;
     private readonly TextBox _intervalBox;
     private bool _isRecording;
-    private HHOOK _hookId = HHOOK.Null;
+    private LowLevelInputHook? _keyboardHook;
+    private int _recordingSessionId;
+    private AppBase? _subscribedApp;
     private readonly List<KeyboardAction> _recordedActions = [];
     private readonly Stopwatch _stopwatch = new();
     private long _lastActionTime;
-    private HOOKPROC? _hookProc;
 
     public SimulateKeyboardSettingsControl()
     {
@@ -106,48 +115,127 @@ public class SimulateKeyboardSettingsControl : ActionSettingsControlBase<Keyboar
         panel.Children.Add(button);
     }
 
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        StopRecording();
+        base.OnDetachedFromVisualTree(e);
+    }
+
     private void StartRecording()
     {
+        StopRecording(saveActions: false);
+        if (!this.IsAttachedToVisualTree())
+        {
+            return;
+        }
+
+        var sessionId = Interlocked.Increment(ref _recordingSessionId);
+        var hook = LowLevelInputHook.TryInstall(
+            WINDOWS_HOOK_ID.WH_KEYBOARD_LL,
+            (wParam, lParam) => OnKeyboardHookEvent(sessionId, wParam, lParam),
+            out var win32Error);
+        if (hook == null)
+        {
+            GlobalConstants.HostInterfaces.PluginLogger?.LogWarning(
+                "安装模拟键盘录制钩子失败，Win32 错误码：{ErrorCode}", win32Error);
+            return;
+        }
+
+        _keyboardHook = hook;
         _isRecording = true;
         _recordedActions.Clear();
         _lastActionTime = 0;
         _stopwatch.Restart();
+        SubscribeAppStopping();
         UpdateListBox();
         _startButton.IsVisible = false;
         _stopButton.IsVisible = true;
-        _hookProc = HookCallback;
-        _hookId = (HHOOK)PInvoke.SetWindowsHookEx(WINDOWS_HOOK_ID.WH_KEYBOARD_LL, _hookProc,
-            PInvoke.GetModuleHandle(Process.GetCurrentProcess().MainModule?.ModuleName), 0).DangerousGetHandle();
     }
 
-    private void StopRecording()
+    private void StopRecording(bool saveActions = true)
     {
+        if (!_isRecording && _keyboardHook == null)
+        {
+            return;
+        }
+
+        Interlocked.Increment(ref _recordingSessionId);
         _isRecording = false;
         _stopwatch.Stop();
+        UnsubscribeAppStopping();
+        Interlocked.Exchange(ref _keyboardHook, null)?.Dispose();
         _startButton.IsVisible = true;
         _stopButton.IsVisible = false;
-        if (_hookId != IntPtr.Zero)
+        if (saveActions)
         {
-            PInvoke.UnhookWindowsHookEx(_hookId);
-            _hookId = HHOOK.Null;
+            SaveActions();
+            if (this.IsAttachedToVisualTree())
+            {
+                UpdateListBox();
+            }
         }
-        _hookProc = null;
-        SaveActions();
     }
 
-    private LRESULT HookCallback(int nCode, WPARAM wParam, LPARAM lParam)
+    private void OnKeyboardHookEvent(int sessionId, WPARAM wParam, LPARAM lParam)
     {
-        if (nCode >= 0 && _isRecording && wParam == 0x100)
+        if (!_isRecording || sessionId != Volatile.Read(ref _recordingSessionId) || wParam != WmKeyDown || lParam == IntPtr.Zero)
         {
-            var hookStruct = Marshal.PtrToStructure<Kbdllhookstruct>(lParam);
-            var currentTime = _stopwatch.ElapsedMilliseconds;
-            var interval = _lastActionTime == 0 ? 0 : currentTime - _lastActionTime;
-            _lastActionTime = currentTime;
-            var keyName = ((System.Windows.Forms.Keys)hookStruct.VkCode).ToString();
-            _recordedActions.Add(new KeyboardAction { Type = KeyboardAction.ActionType.Press, KeyCode = (byte)hookStruct.VkCode, KeyName = keyName, Interval = interval });
-            Dispatcher.UIThread.Post(() => { SaveActions(); UpdateListBox(); });
+            return;
         }
-        return PInvoke.CallNextHookEx(_hookId, nCode, wParam, lParam);
+
+        var hookStruct = Marshal.PtrToStructure<Kbdllhookstruct>(lParam);
+        var currentTime = _stopwatch.ElapsedMilliseconds;
+        var interval = _lastActionTime == 0 ? 0 : currentTime - _lastActionTime;
+        _lastActionTime = currentTime;
+        var keyName = ((System.Windows.Forms.Keys)hookStruct.VkCode).ToString();
+        _recordedActions.Add(new KeyboardAction { Type = KeyboardAction.ActionType.Press, KeyCode = (byte)hookStruct.VkCode, KeyName = keyName, Interval = interval });
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (sessionId != Volatile.Read(ref _recordingSessionId) || !this.IsAttachedToVisualTree())
+            {
+                return;
+            }
+
+            SaveActions();
+            UpdateListBox();
+        });
+    }
+
+    private void SubscribeAppStopping()
+    {
+        if (_subscribedApp != null)
+        {
+            return;
+        }
+
+        if (Avalonia.Application.Current is AppBase app)
+        {
+            _subscribedApp = app;
+            app.AppStopping += OnAppStopping;
+        }
+    }
+
+    private void UnsubscribeAppStopping()
+    {
+        var app = Interlocked.Exchange(ref _subscribedApp, null);
+        if (app != null)
+        {
+            app.AppStopping -= OnAppStopping;
+        }
+    }
+
+    private void OnAppStopping(object? sender, EventArgs e)
+    {
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            StopRecording(saveActions: false);
+            return;
+        }
+
+        UnsubscribeAppStopping();
+        Interlocked.Increment(ref _recordingSessionId);
+        _isRecording = false;
+        Interlocked.Exchange(ref _keyboardHook, null)?.Dispose();
     }
 
     private void LoadSelectedAction()

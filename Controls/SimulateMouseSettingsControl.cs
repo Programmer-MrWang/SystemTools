@@ -1,12 +1,18 @@
-﻿using Avalonia.Controls;
+﻿using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
+using ClassIsland.Core;
 using ClassIsland.Core.Abstractions.Controls;
+using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading;
+using SystemTools.Helpers;
 using SystemTools.Settings;
-using Windows.Win32;
+using SystemTools.Shared;
 using Windows.Win32.Foundation;
 using Windows.Win32.UI.WindowsAndMessaging;
 
@@ -25,8 +31,10 @@ public class SimulateMouseSettingsControl : ActionSettingsControlBase<MouseInput
     private Avalonia.Controls.TextBox _intervalBox;
     private Avalonia.Controls.CheckBox _dragEndBox;
     private bool _isRecording;
-    private HHOOK _mouseHookId = HHOOK.Null;
-    private HHOOK _keyboardHookId = HHOOK.Null;
+    private LowLevelInputHook? _mouseHook;
+    private LowLevelInputHook? _keyboardHook;
+    private int _recordingSessionId;
+    private AppBase? _subscribedApp;
     private readonly List<MouseAction> _recordedActions = [];
     private readonly Stopwatch _stopwatch = new();
     private long _lastActionTime = 0;
@@ -34,11 +42,6 @@ public class SimulateMouseSettingsControl : ActionSettingsControlBase<MouseInput
     private int _dragStartX = 0;
     private int _dragStartY = 0;
     private MouseAction? _lastDragAction = null;
-
-    private HOOKPROC? _mouseHookProc;
-    private HOOKPROC? _keyboardHookProc;
-
-    //private delegate IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam);
 
     public SimulateMouseSettingsControl()
     {
@@ -142,142 +145,225 @@ public class SimulateMouseSettingsControl : ActionSettingsControlBase<MouseInput
         }
     }
 
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        StopRecording();
+        base.OnDetachedFromVisualTree(e);
+    }
+
     private void StartRecording()
     {
+        StopRecording(saveActions: false);
+        if (!this.IsAttachedToVisualTree())
+        {
+            return;
+        }
+
+        var sessionId = Interlocked.Increment(ref _recordingSessionId);
+        var mouseHook = LowLevelInputHook.TryInstall(
+            WINDOWS_HOOK_ID.WH_MOUSE_LL,
+            (wParam, lParam) => OnMouseHookEvent(sessionId, wParam, lParam),
+            out var mouseError);
+        if (mouseHook == null)
+        {
+            GlobalConstants.HostInterfaces.PluginLogger?.LogWarning(
+                "安装模拟鼠标录制钩子失败，Win32 错误码：{ErrorCode}", mouseError);
+            return;
+        }
+
+        var keyboardHook = LowLevelInputHook.TryInstall(
+            WINDOWS_HOOK_ID.WH_KEYBOARD_LL,
+            (wParam, lParam) => OnKeyboardHookEvent(sessionId, wParam, lParam),
+            out var keyboardError);
+        if (keyboardHook == null)
+        {
+            mouseHook.Dispose();
+            GlobalConstants.HostInterfaces.PluginLogger?.LogWarning(
+                "安装模拟鼠标录制键盘（Esc）钩子失败，已回滚鼠标钩子，Win32 错误码：{ErrorCode}", keyboardError);
+            return;
+        }
+
+        _mouseHook = mouseHook;
+        _keyboardHook = keyboardHook;
         _isRecording = true;
+        _isDragging = false;
         _recordedActions.Clear();
         _lastActionTime = 0;
         _lastDragAction = null;
         _stopwatch.Restart();
+        SubscribeAppStopping();
         UpdateListBox();
 
         _startButton.Content = "正在录制...按下 Esc 停止";
         _startButton.IsEnabled = false;
-
-        _mouseHookProc = MouseHookCallback;
-        _keyboardHookProc = KeyboardHookCallback;
-
-        var moduleHandle = PInvoke.GetModuleHandle(Process.GetCurrentProcess().MainModule?.ModuleName ?? "");
-        _mouseHookId = PInvoke.SetWindowsHookEx(WINDOWS_HOOK_ID.WH_MOUSE_LL, _mouseHookProc,
-            (HINSTANCE)moduleHandle.DangerousGetHandle(), 0);
-        _keyboardHookId = PInvoke.SetWindowsHookEx(WINDOWS_HOOK_ID.WH_KEYBOARD_LL, _keyboardHookProc,
-            (HINSTANCE)moduleHandle.DangerousGetHandle(), 0);
     }
 
-    private void StopRecording()
+    private void StopRecording(bool saveActions = true)
     {
+        if (!_isRecording && _mouseHook == null && _keyboardHook == null)
+        {
+            return;
+        }
+
+        Interlocked.Increment(ref _recordingSessionId);
         _isRecording = false;
+        _isDragging = false;
         _stopwatch.Stop();
-        _lastDragAction?.IsDragEnd = true;
-        _lastDragAction = null;
+        if (_lastDragAction != null)
+        {
+            _lastDragAction.IsDragEnd = true;
+            _lastDragAction = null;
+        }
+
+        UnsubscribeAppStopping();
+        Interlocked.Exchange(ref _mouseHook, null)?.Dispose();
+        Interlocked.Exchange(ref _keyboardHook, null)?.Dispose();
 
         _startButton.Content = "开始录制鼠标行为";
         _startButton.IsEnabled = true;
 
-        if (_mouseHookId != IntPtr.Zero)
+        if (saveActions)
         {
-            PInvoke.UnhookWindowsHookEx(_mouseHookId);
-            _mouseHookId = HHOOK.Null;
+            SaveActions();
+            if (this.IsAttachedToVisualTree())
+            {
+                UpdateListBox();
+            }
         }
-
-        if (_keyboardHookId != IntPtr.Zero)
-        {
-            PInvoke.UnhookWindowsHookEx(_keyboardHookId);
-            _keyboardHookId = HHOOK.Null;
-        }
-
-        _mouseHookProc = null;
-        _keyboardHookProc = null;
-
-        SaveActions();
     }
 
-    private LRESULT MouseHookCallback(int nCode, WPARAM wParam, LPARAM lParam)
+    private void OnMouseHookEvent(int sessionId, WPARAM wParam, LPARAM lParam)
     {
-        if (nCode >= 0 && _isRecording)
+        if (!_isRecording || sessionId != Volatile.Read(ref _recordingSessionId) || lParam == IntPtr.Zero)
         {
-            var hookStruct = Marshal.PtrToStructure<Msllhookstruct>(lParam);
-            var currentTime = _stopwatch.ElapsedMilliseconds;
-            var interval = _lastActionTime == 0 ? 0 : currentTime - _lastActionTime;
+            return;
+        }
 
-            switch ((uint)wParam)
-            {
-                case WM_LBUTTONDOWN:
-                    _isDragging = true;
-                    _dragStartX = hookStruct.Pt.X;
-                    _dragStartY = hookStruct.Pt.Y;
-                    _lastDragAction?.IsDragEnd = true;
+        var hookStruct = Marshal.PtrToStructure<Msllhookstruct>(lParam);
+        var currentTime = _stopwatch.ElapsedMilliseconds;
+        var interval = _lastActionTime == 0 ? 0 : currentTime - _lastActionTime;
+
+        switch ((uint)wParam)
+        {
+            case WM_LBUTTONDOWN:
+                _isDragging = true;
+                _dragStartX = hookStruct.Pt.X;
+                _dragStartY = hookStruct.Pt.Y;
+                _lastDragAction?.IsDragEnd = true;
+                _lastDragAction = null;
+                break;
+
+            case WM_LBUTTONUP:
+                if (_isDragging && (Math.Abs(hookStruct.Pt.X - _dragStartX) > 5 ||
+                                    Math.Abs(hookStruct.Pt.Y - _dragStartY) > 5))
+                {
+                    AddAction(sessionId, MouseAction.ActionType.DragMove, hookStruct.Pt.X, hookStruct.Pt.Y, 0, interval, true);
                     _lastDragAction = null;
-                    break;
+                }
+                else
+                {
+                    AddAction(sessionId, MouseAction.ActionType.LeftClick, hookStruct.Pt.X, hookStruct.Pt.Y, 0, interval);
+                }
 
-                case WM_LBUTTONUP:
-                    if (_isDragging && (Math.Abs(hookStruct.Pt.X - _dragStartX) > 5 ||
-                                        Math.Abs(hookStruct.Pt.Y - _dragStartY) > 5))
-                    {
-                        AddAction(MouseAction.ActionType.DragMove, hookStruct.Pt.X, hookStruct.Pt.Y, 0, interval, true);
-                        _lastDragAction = null;
-                    }
-                    else
-                    {
-                        AddAction(MouseAction.ActionType.LeftClick, hookStruct.Pt.X, hookStruct.Pt.Y, 0, interval);
-                    }
+                _isDragging = false;
+                _lastActionTime = currentTime;
+                break;
 
-                    _isDragging = false;
+            case WM_RBUTTONDOWN:
+                AddAction(sessionId, MouseAction.ActionType.RightClick, hookStruct.Pt.X, hookStruct.Pt.Y, 0, interval);
+                _lastActionTime = currentTime;
+                break;
+
+            case WM_MBUTTONDOWN:
+                AddAction(sessionId, MouseAction.ActionType.MiddleClick, hookStruct.Pt.X, hookStruct.Pt.Y, 0, interval);
+                _lastActionTime = currentTime;
+                break;
+
+            case WM_MOUSEWHEEL:
+                int delta = (short)((hookStruct.MouseData >> 16) & 0xFFFF);
+                AddAction(sessionId, MouseAction.ActionType.Scroll, hookStruct.Pt.X, hookStruct.Pt.Y, delta, interval);
+                _lastActionTime = currentTime;
+                break;
+
+            case WM_MOUSEMOVE:
+                if (_isDragging && interval > 50)
+                {
+                    var action = AddAction(sessionId, MouseAction.ActionType.DragMove, hookStruct.Pt.X, hookStruct.Pt.Y, 0,
+                        interval);
+                    _lastDragAction = action;
                     _lastActionTime = currentTime;
-                    break;
+                }
 
-                case WM_RBUTTONDOWN:
-                    AddAction(MouseAction.ActionType.RightClick, hookStruct.Pt.X, hookStruct.Pt.Y, 0, interval);
-                    _lastActionTime = currentTime;
-                    break;
-
-                case WM_MBUTTONDOWN:
-                    AddAction(MouseAction.ActionType.MiddleClick, hookStruct.Pt.X, hookStruct.Pt.Y, 0, interval);
-                    _lastActionTime = currentTime;
-                    break;
-
-                case WM_MOUSEWHEEL:
-                    int delta = (short)((hookStruct.MouseData >> 16) & 0xFFFF);
-                    AddAction(MouseAction.ActionType.Scroll, hookStruct.Pt.X, hookStruct.Pt.Y, delta, interval);
-                    _lastActionTime = currentTime;
-                    break;
-
-                case WM_MOUSEMOVE:
-                    if (_isDragging && interval > 50)
-                    {
-                        var action = AddAction(MouseAction.ActionType.DragMove, hookStruct.Pt.X, hookStruct.Pt.Y, 0,
-                            interval);
-                        _lastDragAction = action;
-                        _lastActionTime = currentTime;
-                    }
-
-                    break;
-            }
+                break;
         }
-
-        return PInvoke.CallNextHookEx(_mouseHookId, nCode, wParam, lParam);
     }
 
-    private LRESULT KeyboardHookCallback(int nCode, WPARAM wParam, LPARAM lParam)
+    private void OnKeyboardHookEvent(int sessionId, WPARAM wParam, LPARAM lParam)
     {
-        if (nCode >= 0 && _isRecording)
+        if (!_isRecording || sessionId != Volatile.Read(ref _recordingSessionId) || lParam == IntPtr.Zero)
         {
-            var hookStruct = Marshal.PtrToStructure<Kbdllhookstruct>(lParam);
-            if (hookStruct.VkCode == 27 && wParam == 0x100)
-            {
-                Dispatcher.UIThread.Post(() => StopRecording());
-            }
+            return;
         }
 
-        return PInvoke.CallNextHookEx(_keyboardHookId, nCode, wParam, lParam);
+        var hookStruct = Marshal.PtrToStructure<Kbdllhookstruct>(lParam);
+        if (hookStruct.VkCode == VkEscape && wParam == WmKeyDown)
+        {
+            _isRecording = false;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (sessionId == Volatile.Read(ref _recordingSessionId))
+                {
+                    StopRecording();
+                }
+            });
+        }
     }
 
-    private MouseAction AddAction(MouseAction.ActionType type, int x, int y, int scrollDelta, long interval)
+    private void SubscribeAppStopping()
     {
-        return AddAction(type, x, y, scrollDelta, interval, false);
+        if (_subscribedApp != null)
+        {
+            return;
+        }
+
+        if (Avalonia.Application.Current is AppBase app)
+        {
+            _subscribedApp = app;
+            app.AppStopping += OnAppStopping;
+        }
     }
 
-    private MouseAction AddAction(MouseAction.ActionType type, int x, int y, int scrollDelta, long interval,
+    private void UnsubscribeAppStopping()
+    {
+        var app = Interlocked.Exchange(ref _subscribedApp, null);
+        if (app != null)
+        {
+            app.AppStopping -= OnAppStopping;
+        }
+    }
+
+    private void OnAppStopping(object? sender, EventArgs e)
+    {
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            StopRecording(saveActions: false);
+            return;
+        }
+
+        UnsubscribeAppStopping();
+        Interlocked.Increment(ref _recordingSessionId);
+        _isRecording = false;
+        _isDragging = false;
+        Interlocked.Exchange(ref _mouseHook, null)?.Dispose();
+        Interlocked.Exchange(ref _keyboardHook, null)?.Dispose();
+    }
+
+    private MouseAction AddAction(int sessionId, MouseAction.ActionType type, int x, int y, int scrollDelta, long interval)
+    {
+        return AddAction(sessionId, type, x, y, scrollDelta, interval, false);
+    }
+
+    private MouseAction AddAction(int sessionId, MouseAction.ActionType type, int x, int y, int scrollDelta, long interval,
         bool isDragEnd)
     {
         var action = new MouseAction
@@ -293,7 +379,13 @@ public class SimulateMouseSettingsControl : ActionSettingsControlBase<MouseInput
         _recordedActions.Add(action);
         _lastDragAction = isDragEnd ? null : _lastDragAction;
 
-        Dispatcher.UIThread.Post(() => { UpdateListBox(); });
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (sessionId == Volatile.Read(ref _recordingSessionId) && this.IsAttachedToVisualTree())
+            {
+                UpdateListBox();
+            }
+        });
 
         return action;
     }
@@ -392,20 +484,8 @@ public class SimulateMouseSettingsControl : ActionSettingsControlBase<MouseInput
         _actionsListBox.ItemsSource = items;
     }
 
-    //[DllImport("user32.dll", SetLastError = true)]
-    //private static extern IntPtr SetWindowsHookEx(int idHook, HookProc lpfn, IntPtr hMod, uint dwThreadId);
-    //
-    //[DllImport("user32.dll", SetLastError = true)]
-    //private static extern bool UnhookWindowsHookEx(IntPtr hHook);
-    //
-    //[DllImport("user32.dll")]
-    //private static extern IntPtr CallNextHookEx(IntPtr hHook, int nCode, IntPtr wParam, IntPtr lParam);
-    //
-    //[DllImport("kernel32.dll")]
-    //private static extern IntPtr GetModuleHandle(string lpModuleName);
-
-    private const int WH_MOUSE_LL = 14;
-    private const int WH_KEYBOARD_LL = 13;
+    private const uint WmKeyDown = 0x0100;
+    private const uint VkEscape = 27;
     private const uint WM_LBUTTONDOWN = 0x0201;
     private const uint WM_LBUTTONUP = 0x0202;
     private const uint WM_RBUTTONDOWN = 0x0204;

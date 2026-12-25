@@ -1,12 +1,17 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
+using ClassIsland.Core;
 using ClassIsland.Core.Abstractions.Controls;
+using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading;
+using SystemTools.Helpers;
 using SystemTools.Settings;
-using Windows.Win32;
+using SystemTools.Shared;
 using Windows.Win32.Foundation;
 using Windows.Win32.UI.WindowsAndMessaging;
 
@@ -25,8 +30,9 @@ public class SimulateKeyCombinationSettingsControl : ActionSettingsControlBase<K
     private readonly List<KeyCombinationKey> _keySlots = [];
     private bool _isRecording;
     private int? _recordingIndex;
-    private HHOOK _hookId = HHOOK.Null;
-    private HOOKPROC? _hookProc;
+    private LowLevelInputHook? _keyboardHook;
+    private int _recordingSessionId;
+    private AppBase? _subscribedApp;
 
     public SimulateKeyCombinationSettingsControl()
     {
@@ -91,65 +97,85 @@ public class SimulateKeyCombinationSettingsControl : ActionSettingsControlBase<K
         RenderRows();
     }
 
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        StopRecording(renderRows: false);
+        base.OnDetachedFromVisualTree(e);
+    }
+
     private void StartRecording(int index)
     {
-        if (index < 0 || index >= _keySlots.Count)
+        if (index < 0 || index >= _keySlots.Count || !this.IsAttachedToVisualTree())
         {
             return;
         }
 
-        StopRecording(false);
-        _isRecording = true;
-        _recordingIndex = index;
-        _hookProc = HookCallback;
-        _hookId = (HHOOK)PInvoke.SetWindowsHookEx(WINDOWS_HOOK_ID.WH_KEYBOARD_LL, _hookProc,
-            PInvoke.GetModuleHandle(Process.GetCurrentProcess().MainModule?.ModuleName), 0).DangerousGetHandle();
-        if (_hookId == IntPtr.Zero)
+        StopRecording(renderRows: false);
+        var sessionId = Interlocked.Increment(ref _recordingSessionId);
+        var hook = LowLevelInputHook.TryInstall(
+            WINDOWS_HOOK_ID.WH_KEYBOARD_LL,
+            (wParam, lParam) => OnKeyboardHookEvent(sessionId, wParam, lParam),
+            out var win32Error);
+        if (hook == null)
         {
+            GlobalConstants.HostInterfaces.PluginLogger?.LogWarning(
+                "安装模拟组合键录制钩子失败，Win32 错误码：{ErrorCode}", win32Error);
             _isRecording = false;
             _recordingIndex = null;
-            _hookProc = null;
+            RenderRows();
+            return;
         }
 
+        _keyboardHook = hook;
+        _isRecording = true;
+        _recordingIndex = index;
+        SubscribeAppStopping();
         RenderRows();
     }
 
     private void StopRecording(bool renderRows = true)
     {
-        _isRecording = false;
-        _recordingIndex = null;
-        if (_hookId != IntPtr.Zero)
+        if (!_isRecording && _recordingIndex == null && _keyboardHook == null)
         {
-            PInvoke.UnhookWindowsHookEx(_hookId);
-            _hookId = HHOOK.Null;
+            return;
         }
 
-        _hookProc = null;
-        if (renderRows)
+        Interlocked.Increment(ref _recordingSessionId);
+        _isRecording = false;
+        _recordingIndex = null;
+        UnsubscribeAppStopping();
+        Interlocked.Exchange(ref _keyboardHook, null)?.Dispose();
+        if (renderRows && this.IsAttachedToVisualTree())
         {
             RenderRows();
         }
     }
 
-    private LRESULT HookCallback(int nCode, WPARAM wParam, LPARAM lParam)
+    private void OnKeyboardHookEvent(int sessionId, WPARAM wParam, LPARAM lParam)
     {
-        if (nCode >= 0 && _isRecording && (wParam == WmKeyDown || wParam == WmSysKeyDown) && _recordingIndex is { } index)
+        if (!_isRecording || sessionId != Volatile.Read(ref _recordingSessionId) || lParam == IntPtr.Zero ||
+            (wParam != WmKeyDown && wParam != WmSysKeyDown) || _recordingIndex is not { } index)
         {
-            var hookStruct = Marshal.PtrToStructure<Kbdllhookstruct>(lParam);
-            if (hookStruct.VkCode <= byte.MaxValue)
-            {
-                _isRecording = false;
-                var keyCode = (byte)hookStruct.VkCode;
-                var keyName = GetKeyName(hookStruct.VkCode);
-                Dispatcher.UIThread.Post(() => CompleteRecording(index, keyCode, keyName));
-            }
+            return;
         }
 
-        return PInvoke.CallNextHookEx(_hookId, nCode, wParam, lParam);
+        var hookStruct = Marshal.PtrToStructure<Kbdllhookstruct>(lParam);
+        if (hookStruct.VkCode <= byte.MaxValue)
+        {
+            _isRecording = false;
+            var keyCode = (byte)hookStruct.VkCode;
+            var keyName = GetKeyName(hookStruct.VkCode);
+            Dispatcher.UIThread.Post(() => CompleteRecording(sessionId, index, keyCode, keyName));
+        }
     }
 
-    private void CompleteRecording(int index, byte keyCode, string keyName)
+    private void CompleteRecording(int sessionId, int index, byte keyCode, string keyName)
     {
+        if (sessionId != Volatile.Read(ref _recordingSessionId))
+        {
+            return;
+        }
+
         if (index >= 0 && index < _keySlots.Count)
         {
             _keySlots[index] = new KeyCombinationKey
@@ -160,7 +186,45 @@ public class SimulateKeyCombinationSettingsControl : ActionSettingsControlBase<K
             SaveKeys();
         }
 
-        StopRecording();
+        StopRecording(renderRows: this.IsAttachedToVisualTree());
+    }
+
+    private void SubscribeAppStopping()
+    {
+        if (_subscribedApp != null)
+        {
+            return;
+        }
+
+        if (Avalonia.Application.Current is AppBase app)
+        {
+            _subscribedApp = app;
+            app.AppStopping += OnAppStopping;
+        }
+    }
+
+    private void UnsubscribeAppStopping()
+    {
+        var app = Interlocked.Exchange(ref _subscribedApp, null);
+        if (app != null)
+        {
+            app.AppStopping -= OnAppStopping;
+        }
+    }
+
+    private void OnAppStopping(object? sender, EventArgs e)
+    {
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            StopRecording(renderRows: false);
+            return;
+        }
+
+        UnsubscribeAppStopping();
+        Interlocked.Increment(ref _recordingSessionId);
+        _isRecording = false;
+        _recordingIndex = null;
+        Interlocked.Exchange(ref _keyboardHook, null)?.Dispose();
     }
 
     private void NormalizeKeySlots()

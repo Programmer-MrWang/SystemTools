@@ -14,32 +14,63 @@ public partial class LongIdleTrigger(ILogger<LongIdleTrigger> logger) : TriggerB
 {
     private readonly ILogger<LongIdleTrigger> _logger = logger;
     private System.Timers.Timer? _timer;
+    private ElapsedEventHandler? _timerElapsedHandler;
     private int _hasTriggered;
+    private int _isLoaded;
+    private int _lifecycleVersion;
 
     public override void Loaded()
     {
-        _timer = new System.Timers.Timer(1000);
-        _timer.Elapsed += OnTimerElapsed;
-        _timer.Start();
+        StopAndDisposeTimer();
+        Interlocked.Exchange(ref _hasTriggered, 0);
+        var version = Interlocked.Increment(ref _lifecycleVersion);
+        Interlocked.Exchange(ref _isLoaded, 1);
+
+        var timer = new System.Timers.Timer(1000);
+        ElapsedEventHandler handler = (_, _) => OnTimerElapsed(version);
+        timer.Elapsed += handler;
+        _timer = timer;
+        _timerElapsedHandler = handler;
+        timer.Start();
     }
 
     public override void UnLoaded()
     {
-        if (_timer == null)
+        Interlocked.Exchange(ref _isLoaded, 0);
+        Interlocked.Increment(ref _lifecycleVersion);
+        StopAndDisposeTimer();
+    }
+
+    private bool IsActive(int version) =>
+        Volatile.Read(ref _isLoaded) != 0 && Volatile.Read(ref _lifecycleVersion) == version;
+
+    private void StopAndDisposeTimer()
+    {
+        var timer = Interlocked.Exchange(ref _timer, null);
+        var handler = Interlocked.Exchange(ref _timerElapsedHandler, null);
+        if (timer == null)
         {
             return;
         }
 
-        _timer.Elapsed -= OnTimerElapsed;
-        _timer.Stop();
-        _timer.Dispose();
-        _timer = null;
+        if (handler != null)
+        {
+            timer.Elapsed -= handler;
+        }
+
+        timer.Stop();
+        timer.Dispose();
     }
 
-    private void OnTimerElapsed(object? sender, ElapsedEventArgs e)
+    private void OnTimerElapsed(int version)
     {
         try
         {
+            if (!IsActive(version))
+            {
+                return;
+            }
+
             var idle = GetIdleTime();
             var threshold = TimeSpan.FromMinutes(Math.Max(1, Settings.IdleMinutes));
 
@@ -50,8 +81,15 @@ public partial class LongIdleTrigger(ILogger<LongIdleTrigger> logger) : TriggerB
                     return;
                 }
 
-                _logger.LogInformation("超过未操作阈值，触发自动化。Idle={Idle}, Threshold={Threshold}", idle, threshold);
-                Trigger();
+                TriggerUiThreadHelper.RunOnUiThread(
+                    () => IsActive(version) && Volatile.Read(ref _hasTriggered) == 1,
+                    () =>
+                    {
+                        _logger.LogInformation("超过未操作阈值，触发自动化。Idle={Idle}, Threshold={Threshold}", idle, threshold);
+                        Trigger();
+                    },
+                    _logger,
+                    "在 UI 线程触发长时间未操作触发器时发生错误");
                 return;
             }
 
@@ -60,12 +98,19 @@ public partial class LongIdleTrigger(ILogger<LongIdleTrigger> logger) : TriggerB
                 return;
             }
 
-            if (AssociatedWorkflow?.ActionSet?.IsRevertEnabled == true &&
-                AssociatedWorkflow.ActionSet.Status == ActionSetStatus.IsOn)
-            {
-                _logger.LogInformation("检测到用户恢复操作，触发恢复。Idle={Idle}", idle);
-                TriggerRevert();
-            }
+            TriggerUiThreadHelper.RunOnUiThread(
+                () => IsActive(version),
+                () =>
+                {
+                    if (AssociatedWorkflow?.ActionSet?.IsRevertEnabled == true &&
+                        AssociatedWorkflow.ActionSet.Status == ActionSetStatus.IsOn)
+                    {
+                        _logger.LogInformation("检测到用户恢复操作，触发恢复。Idle={Idle}", idle);
+                        TriggerRevert();
+                    }
+                },
+                _logger,
+                "在 UI 线程恢复长时间未操作触发器时发生错误");
         }
         catch (Exception ex)
         {

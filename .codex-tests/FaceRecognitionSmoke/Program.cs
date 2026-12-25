@@ -41,6 +41,9 @@ internal static class Program
         RunTest("FaceDependencyInstaller ZipSlip guard", TestZipSlipGuard);
         RunTest("FaceDependencyInstaller whitelist, SHA-256 & zip-bomb guards", TestFaceDependencyInstallerSecurityGuards);
         RunTest("DependencyPaths managed & native resolver whitelists", TestManagedResolverWhitelist);
+        RunTest("AiActionSecurityPolicy permission & management policy matrix", TestAiActionSecurityPolicyMatrix);
+        RunTest("AiActionSecurityPolicy local route & profile patch auth", TestAiLocalRouteAndProfileAuthPolicy);
+        RunTest("AiActionSecurityPolicy 2B settings whitelist vs host Settings.cs", TestAiAppSettings2BWhitelistAgainstHostSettings);
 
         if (File.Exists(zipPath))
         {
@@ -704,6 +707,234 @@ internal static class Program
         {
             GlobalConstants.Information.PluginFolder = originalPluginFolder;
             if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
+        }
+    }
+
+    private static void TestAiActionSecurityPolicyMatrix()
+    {
+        var noLock = new ClassIsland.Shared.Models.Management.ManagementCredentialConfig
+        {
+            EditSettingsAuthorizeLevel = ClassIsland.Shared.Enums.AuthorizeLevel.User,
+            ChangeLessonsAuthorizeLevel = ClassIsland.Shared.Enums.AuthorizeLevel.User,
+            ExitApplicationAuthorizeLevel = ClassIsland.Shared.Enums.AuthorizeLevel.Admin,
+            EditProfileAuthorizeLevel = ClassIsland.Shared.Enums.AuthorizeLevel.User
+        };
+        var withLock = new ClassIsland.Shared.Models.Management.ManagementCredentialConfig
+        {
+            AdminCredential = "admin-cred",
+            UserCredential = "user-cred",
+            EditSettingsAuthorizeLevel = ClassIsland.Shared.Enums.AuthorizeLevel.User,
+            ChangeLessonsAuthorizeLevel = ClassIsland.Shared.Enums.AuthorizeLevel.User,
+            ExitApplicationAuthorizeLevel = ClassIsland.Shared.Enums.AuthorizeLevel.Admin,
+            EditProfileAuthorizeLevel = ClassIsland.Shared.Enums.AuthorizeLevel.User
+        };
+        var openPolicy = new ClassIsland.Shared.Models.Management.ManagementPolicy();
+        var lockSettingsPolicy = new ClassIsland.Shared.Models.Management.ManagementPolicy { DisableSettingsEditing = true };
+        var lockProfilePolicy = new ClassIsland.Shared.Models.Management.ManagementPolicy { DisableProfileEditing = true };
+        var lockClassPlanPolicy = new ClassIsland.Shared.Models.Management.ManagementPolicy { DisableProfileClassPlanEditing = true };
+
+        // 1. classisland.settings & ToggleWorkflow
+        Assert(AiActionSecurityPolicy.EvaluateAction("classisland.settings", false, lockSettingsPolicy, withLock).IsBlocked, "DisableSettingsEditing must block classisland.settings");
+        Assert(AiActionSecurityPolicy.EvaluateAction("SystemTools.ToggleWorkflow", false, lockSettingsPolicy, withLock).IsBlocked, "DisableSettingsEditing must block ToggleWorkflow");
+        var settingsDec = AiActionSecurityPolicy.EvaluateAction("classisland.settings", false, openPolicy, withLock);
+        Assert(!settingsDec.IsBlocked && settingsDec.RequiredAuthorizeLevel == ClassIsland.Shared.Enums.AuthorizeLevel.User && settingsDec.RequiresHostAuthorization, "classisland.settings must follow EditSettingsAuthorizeLevel");
+
+        // 2. LoadTemporaryClassPlan
+        Assert(AiActionSecurityPolicy.EvaluateAction("SystemTools.LoadTemporaryClassPlan", true, openPolicy, withLock).IsBlocked, "Server-managed mode must block LoadTemporaryClassPlan");
+        Assert(AiActionSecurityPolicy.EvaluateAction("SystemTools.LoadTemporaryClassPlan", false, lockProfilePolicy, withLock).IsBlocked, "DisableProfileEditing must block LoadTemporaryClassPlan");
+        Assert(AiActionSecurityPolicy.EvaluateAction("SystemTools.LoadTemporaryClassPlan", false, lockClassPlanPolicy, withLock).IsBlocked, "DisableProfileClassPlanEditing must block LoadTemporaryClassPlan");
+        var tempCpDec = AiActionSecurityPolicy.EvaluateAction("SystemTools.LoadTemporaryClassPlan", false, openPolicy, withLock);
+        Assert(!tempCpDec.IsBlocked && tempCpDec.RequiredAuthorizeLevel == ClassIsland.Shared.Enums.AuthorizeLevel.User && tempCpDec.RequiresHostAuthorization, "LoadTemporaryClassPlan must follow ChangeLessonsAuthorizeLevel");
+
+        // 3. app.quit / app.restart
+        var quitDec = AiActionSecurityPolicy.EvaluateAction("classisland.app.quit", false, openPolicy, withLock);
+        Assert(!quitDec.IsBlocked && quitDec.RequiredAuthorizeLevel == ClassIsland.Shared.Enums.AuthorizeLevel.Admin && quitDec.RequiresHostAuthorization, "app.quit must follow ExitApplicationAuthorizeLevel");
+        var restartNoLock = AiActionSecurityPolicy.EvaluateAction("classisland.app.restart", false, openPolicy, noLock);
+        Assert(!restartNoLock.IsBlocked && !restartNoLock.RequiresHostAuthorization, "No credentials configured -> RequiresHostAuthorization must be false");
+
+        // 4. High-risk system actions (Plan Option 1)
+        string[] highRisk =
+        [
+            "classisland.os.run",
+            "SystemTools.Delete",
+            "SystemTools.KillProcess",
+            "SystemTools.DisableDevice",
+            "SystemTools.RestartAsAdmin",
+            "SystemTools.ImmediateShutdown",
+            "SystemTools.CameraCapture"
+        ];
+        foreach (var id in highRisk)
+        {
+            var unlockedDec = AiActionSecurityPolicy.EvaluateAction(id, false, openPolicy, noLock);
+            Assert(!unlockedDec.IsBlocked && unlockedDec.RequiredAuthorizeLevel == ClassIsland.Shared.Enums.AuthorizeLevel.Admin && !unlockedDec.RequiresHostAuthorization,
+                $"[{id}] unlocked PC must allow with RequiresHostAuthorization=false");
+            var lockedDec = AiActionSecurityPolicy.EvaluateAction(id, false, openPolicy, withLock);
+            Assert(!lockedDec.IsBlocked && lockedDec.RequiredAuthorizeLevel == ClassIsland.Shared.Enums.AuthorizeLevel.Admin && lockedDec.RequiresHostAuthorization,
+                $"[{id}] locked PC must require Admin auth");
+            var managedBlocked = AiActionSecurityPolicy.EvaluateAction(id, true, lockSettingsPolicy, withLock);
+            Assert(managedBlocked.IsBlocked, $"[{id}] managed+DisableSettingsEditing must block");
+        }
+
+        // 5. Low-risk daily actions
+        string[] lowRisk = ["classisland.showNotification", "SystemTools.SetVolume", "SystemTools.FullscreenClock", "SystemTools.OpenAppSettings"];
+        foreach (var id in lowRisk)
+        {
+            var dec = AiActionSecurityPolicy.EvaluateAction(id, true, lockSettingsPolicy, withLock);
+            Assert(!dec.IsBlocked && dec.RequiredAuthorizeLevel == ClassIsland.Shared.Enums.AuthorizeLevel.None && !dec.RequiresHostAuthorization,
+                $"[{id}] low-risk action must not require auth or be blocked by DisableSettingsEditing");
+        }
+
+        // 6. Simulate/AltF4/unknown third-party actions
+        string[] otherIds = ["SystemTools.SimulateKeyCombination", "SystemTools.AltF4", "thirdparty.danger"];
+        foreach (var id in otherIds)
+        {
+            var dec = AiActionSecurityPolicy.EvaluateAction(id, false, openPolicy, withLock);
+            Assert(!dec.IsBlocked && dec.RequiredAuthorizeLevel == ClassIsland.Shared.Enums.AuthorizeLevel.User, $"[{id}] must follow EditSettingsAuthorizeLevel");
+            Assert(AiActionSecurityPolicy.EvaluateAction(id, true, lockSettingsPolicy, withLock).IsBlocked, $"[{id}] managed+DisableSettingsEditing must block");
+        }
+
+        // 7. Batch evaluation: max level and short-circuit block
+        var b1 = AiActionSecurityPolicy.EvaluateBatch(["SystemTools.SetVolume", "classisland.settings"], false, openPolicy, withLock);
+        Assert(!b1.IsBlocked && b1.RequiredAuthorizeLevel == ClassIsland.Shared.Enums.AuthorizeLevel.User, "Low + User -> User");
+        var b2 = AiActionSecurityPolicy.EvaluateBatch(["classisland.settings", "classisland.os.run"], false, openPolicy, withLock);
+        Assert(!b2.IsBlocked && b2.RequiredAuthorizeLevel == ClassIsland.Shared.Enums.AuthorizeLevel.Admin, "User + Admin -> Admin");
+        var b3 = AiActionSecurityPolicy.EvaluateBatch(["SystemTools.SetVolume", "classisland.os.run"], true, lockSettingsPolicy, withLock);
+        Assert(b3.IsBlocked, "Batch containing any blocked action must be blocked");
+    }
+
+    private static void TestAiLocalRouteAndProfileAuthPolicy()
+    {
+        // High-risk or unknown parameterless actions must NOT bypass LLM safety rules.
+        string[] disallowedDirect =
+        [
+            "classisland.app.quit",
+            "SystemTools.ImmediateShutdown",
+            "SystemTools.ImmediateRestart",
+            "SystemTools.Sleep",
+            "SystemTools.RestartAsAdmin",
+            "thirdparty.unknown"
+        ];
+        foreach (var id in disallowedDirect)
+        {
+            Assert(!AiActionSecurityPolicy.IsDirectLocalRouteAllowed(id), $"Direct local route must block {id}");
+        }
+
+        string[] allowedDirect =
+        [
+            "SystemTools.ShowDesktop",
+            "SystemTools.FullscreenClock",
+            "SystemTools.ClearAllNotifications",
+            "SystemTools.ShowAiChatDialog",
+            "SystemTools.WakeUpVoiceConversationAi",
+            "SystemTools.EnableMouse"
+        ];
+        foreach (var id in allowedDirect)
+        {
+            Assert(AiActionSecurityPolicy.IsDirectLocalRouteAllowed(id), $"Direct local route should allow {id}");
+        }
+
+        var openPolicy = new ClassIsland.Shared.Models.Management.ManagementPolicy();
+        var lockProfilePolicy = new ClassIsland.Shared.Models.Management.ManagementPolicy { DisableProfileEditing = true };
+        var noLock = new ClassIsland.Shared.Models.Management.ManagementCredentialConfig { EditProfileAuthorizeLevel = ClassIsland.Shared.Enums.AuthorizeLevel.Admin };
+        var withLockUser = new ClassIsland.Shared.Models.Management.ManagementCredentialConfig { UserCredential = "u", EditProfileAuthorizeLevel = ClassIsland.Shared.Enums.AuthorizeLevel.User };
+        var withLockAdmin = new ClassIsland.Shared.Models.Management.ManagementCredentialConfig { AdminCredential = "a", EditProfileAuthorizeLevel = ClassIsland.Shared.Enums.AuthorizeLevel.Admin };
+
+        Assert(AiActionSecurityPolicy.EvaluateProfilePatch(true, openPolicy, withLockAdmin).IsBlocked, "Server-managed must block profile patch");
+        Assert(AiActionSecurityPolicy.EvaluateProfilePatch(false, lockProfilePolicy, withLockAdmin).IsBlocked, "DisableProfileEditing must block profile patch");
+        Assert(!AiActionSecurityPolicy.EvaluateProfilePatch(false, openPolicy, noLock).RequiresHostAuthorization, "No credentials -> no host auth prompt");
+        var pUser = AiActionSecurityPolicy.EvaluateProfilePatch(false, openPolicy, withLockUser);
+        Assert(!pUser.IsBlocked && pUser.RequiredAuthorizeLevel == ClassIsland.Shared.Enums.AuthorizeLevel.User && pUser.RequiresHostAuthorization, "Local lock User expected");
+        var pAdmin = AiActionSecurityPolicy.EvaluateProfilePatch(false, openPolicy, withLockAdmin);
+        Assert(!pAdmin.IsBlocked && pAdmin.RequiredAuthorizeLevel == ClassIsland.Shared.Enums.AuthorizeLevel.Admin && pAdmin.RequiresHostAuthorization, "Local lock Admin expected");
+    }
+
+    private static void TestAiAppSettings2BWhitelistAgainstHostSettings()
+    {
+        const string hostDir = @"E:\ClassIsland-git-misha\ClassIsland.Desktop\bin\Debug\net10.0-windows10.0.19041.0";
+        var hostDll = Path.Combine(hostDir, "ClassIsland.dll");
+        Assert(File.Exists(hostDll), $"ClassIsland.dll not found: {hostDll}");
+
+        var extraDictField = typeof(AiActionSecurityPolicy).GetField(
+            "ExtraAllowedAppSettingDisplayNames",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+            ?? throw new MissingFieldException("ExtraAllowedAppSettingDisplayNames not found");
+        var extraDict = (IReadOnlyDictionary<string, string>)extraDictField.GetValue(null)!;
+
+        var alc = new System.Runtime.Loader.AssemblyLoadContext("ClassIslandSettingsCheck", isCollectible: true);
+        try
+        {
+            alc.Resolving += (ctx, name) =>
+            {
+                var candidate = Path.Combine(hostDir, name.Name + ".dll");
+                return File.Exists(candidate) ? ctx.LoadFromAssemblyPath(candidate) : null;
+            };
+            var hostAsm = alc.LoadFromAssemblyPath(hostDll);
+            var settingsType = hostAsm.GetType("ClassIsland.Models.Settings")
+                ?? throw new TypeLoadException("ClassIsland.Models.Settings not found");
+            var props = settingsType.GetProperties(
+                    System.Reflection.BindingFlags.Public |
+                    System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.DeclaredOnly)
+                .ToDictionary(p => p.Name, StringComparer.Ordinal);
+
+            // 1. Every extra 2B property name must exist, be writable, and not be [Obsolete].
+            foreach (var name in extraDict.Keys)
+            {
+                Assert(props.TryGetValue(name, out var prop), $"2B whitelist property '{name}' does NOT exist on ClassIsland.Models.Settings!");
+                Assert(prop!.SetMethod != null && prop.SetMethod.IsPublic, $"2B whitelist property '{name}' does NOT have a public setter!");
+                var isObsolete = prop.GetCustomAttributes(inherit: false).Any(a => a.GetType().Name == "ObsoleteAttribute");
+                Assert(!isObsolete, $"2B whitelist property '{name}' is marked [Obsolete]!");
+                Assert(AiActionSecurityPolicy.IsAllowedAppSettingProperty(name, hasSettingsInfoAttribute: false), $"2B whitelist property '{name}' should be allowed!");
+            }
+
+            // 2. All official [SettingsInfo] properties must be allowed (expected 14).
+            var attributedProps = props.Values
+                .Where(p => p.SetMethod != null &&
+                            !p.GetCustomAttributes(inherit: false).Any(a => a.GetType().Name == "ObsoleteAttribute") &&
+                            p.GetCustomAttributes(inherit: false).Any(a => a.GetType().Name == "SettingsInfo"))
+                .ToArray();
+            Assert(attributedProps.Length == 14, $"Expected 14 [SettingsInfo] properties, found {attributedProps.Length}");
+            foreach (var p in attributedProps)
+            {
+                Assert(AiActionSecurityPolicy.IsAllowedAppSettingProperty(p.Name, hasSettingsInfoAttribute: true),
+                    $"Official [SettingsInfo] property '{p.Name}' must be allowed!");
+            }
+
+            // 3. Sensitive/internal properties must be strictly rejected (even if attributed).
+            string[] mustBlock =
+            [
+                "IsDebugOptionsEnabled",
+                "DebugPublicKeyOverride",
+                "DebugPhainonRootUrlOverride",
+                "SelectedProfile",
+                "TrustedProfileIds",
+                "IsAutomationEnabled",
+                "CurrentAutomationConfig",
+                "IgnoreSslForPluginMirrors",
+                "PluginIndexes",
+                "SettingsOverlays",
+                "SplashCustomText",
+                "NotificationSpeechCustomSmgTokenSource",
+                "DiagnosticStartupCount",
+                "LastWeatherInfo",
+                "IsWindowCaptureBlockingEnabled"
+            ];
+            foreach (var name in mustBlock)
+            {
+                Assert(!AiActionSecurityPolicy.IsAllowedAppSettingProperty(name, hasSettingsInfoAttribute: false),
+                    $"Sensitive/internal property '{name}' MUST be blocked!");
+                if (name is not "DiagnosticStartupCount" and not "LastWeatherInfo")
+                {
+                    Assert(!AiActionSecurityPolicy.IsAllowedAppSettingProperty(name, hasSettingsInfoAttribute: true),
+                        $"Sensitive property '{name}' MUST be blocked even if attributed!");
+                }
+            }
+
+            Console.WriteLine($"       Verified {attributedProps.Length} official [SettingsInfo] + {extraDict.Count} curated 2B properties against host ClassIsland.Models.Settings ({props.Count} declared).");
+        }
+        finally
+        {
+            alc.Unload();
         }
     }
 

@@ -1,8 +1,8 @@
-$mouse = Get-PnpDevice | Where-Object {$_.Class -eq "Mouse" -and $_.FriendlyName -ne $null}
+ï»¿$mouse = Get-PnpDevice | Where-Object {$_.Class -eq "Mouse" -and $_.FriendlyName -ne $null}
 
 if ($mouse) {
     Disable-PnpDevice -InstanceId $mouse.InstanceId -Confirm:$false
-    Write-Host "? ÒÑ½ûÓÃÊó±ê: $($mouse.FriendlyName)"
+    Write-Host "? å·²ç¦ç”¨é¼ æ ‡: $($mouse.FriendlyName)"
 } else {
-    Write-Host "? Î´ÕÒµ½Êó±êÉè±¸"
+    Write-Host "? æœªæ‰¾åˆ°é¼ æ ‡è®¾å¤‡"
 }

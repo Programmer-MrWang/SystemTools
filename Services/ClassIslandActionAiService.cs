@@ -14,9 +14,11 @@ using System.Threading.Tasks;
 using Avalonia.Media;
 using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Abstractions.Services;
+using ClassIsland.Core.Abstractions.Services.Management;
 using ClassIsland.Core.Attributes;
 using ClassIsland.Core.Models.Automation;
 using ClassIsland.Shared;
+using ClassIsland.Shared.Enums;
 using ClassIsland.Shared.Models.Automation;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -34,6 +36,10 @@ public sealed class ActionExecutionPreview
     public required string Summary { get; init; }
 
     public required IReadOnlyList<ActionExecutionItemPreview> Items { get; init; }
+
+    public AuthorizeLevel RequiredAuthorizeLevel { get; init; } = AuthorizeLevel.None;
+
+    public bool RequiresHostAuthorization { get; init; }
 }
 
 public sealed record LocalActionRoute(
@@ -217,6 +223,7 @@ public sealed class ClassIslandActionAiService
     ];
 
     private readonly IActionService _actionService;
+    private readonly IManagementService _managementService;
     private readonly ILogger<ClassIslandActionAiService> _logger;
     private readonly object _cacheGate = new();
     private ActionCatalogSnapshot? _actionCatalogSnapshot;
@@ -225,9 +232,11 @@ public sealed class ClassIslandActionAiService
 
     public ClassIslandActionAiService(
         IActionService actionService,
+        IManagementService managementService,
         ILogger<ClassIslandActionAiService> logger)
     {
         _actionService = actionService;
+        _managementService = managementService;
         _logger = logger;
     }
 
@@ -345,6 +354,11 @@ public sealed class ClassIslandActionAiService
         var query = request.Query?.Trim();
         var catalog = GetActionCatalogSnapshot();
         var allActions = catalog.Actions
+            .Where(action => !AiActionSecurityPolicy.EvaluateAction(
+                action.Id,
+                _managementService.IsManagementEnabled,
+                _managementService.Policy,
+                _managementService.CredentialConfig).IsBlocked)
             .Select(action => new
             {
                 id = action.Id,
@@ -404,9 +418,22 @@ public sealed class ClassIslandActionAiService
         var contracts = request.ActionIds
             .Select(id => id.Trim())
             .Distinct(StringComparer.Ordinal)
-            .Select(id => catalog.ById.TryGetValue(id, out var action)
-                ? action.Description.Value
-                : throw new InvalidOperationException($"行动未注册或已不可用：{id}"))
+            .Select(id =>
+            {
+                var decision = AiActionSecurityPolicy.EvaluateAction(
+                    id,
+                    _managementService.IsManagementEnabled,
+                    _managementService.Policy,
+                    _managementService.CredentialConfig);
+                if (decision.IsBlocked)
+                {
+                    throw new InvalidOperationException(decision.BlockReason);
+                }
+
+                return catalog.ById.TryGetValue(id, out var action)
+                    ? action.Description.Value
+                    : throw new InvalidOperationException($"行动未注册或已不可用：{id}");
+            })
             .ToArray();
 
         return JsonSerializer.Serialize(new
@@ -425,6 +452,16 @@ public sealed class ClassIslandActionAiService
         {
             throw new InvalidOperationException(
                 $"查询应用设置前必须先读取行动 {AppSettingsActionId} 的参数契约。");
+        }
+
+        var settingsDecision = AiActionSecurityPolicy.EvaluateAction(
+            AppSettingsActionId,
+            _managementService.IsManagementEnabled,
+            _managementService.Policy,
+            _managementService.CredentialConfig);
+        if (settingsDecision.IsBlocked)
+        {
+            return SerializeToolResult("error", settingsDecision.BlockReason!);
         }
 
         var request = DeserializeArguments<ListAppSettingsRequest>(arguments);
@@ -500,6 +537,16 @@ public sealed class ClassIslandActionAiService
                 index,
                 listedAppSettingNames))
             .ToArray();
+        var securityDecision = AiActionSecurityPolicy.EvaluateBatch(
+            preparedActions.Select(action => action.Id),
+            _managementService.IsManagementEnabled,
+            _managementService.Policy,
+            _managementService.CredentialConfig);
+        if (securityDecision.IsBlocked)
+        {
+            return SerializeToolResult("error", securityDecision.BlockReason!);
+        }
+
         var preview = new ActionExecutionPreview
         {
             Summary = request.Summary,
@@ -507,13 +554,32 @@ public sealed class ClassIslandActionAiService
                 action.Index + 1,
                 action.Id,
                 action.Name,
-                FormatJson(action.Settings))).ToArray()
+                FormatJson(action.Settings))).ToArray(),
+            RequiredAuthorizeLevel = securityDecision.RequiredAuthorizeLevel,
+            RequiresHostAuthorization = securityDecision.RequiresHostAuthorization
         };
 
         cancellationToken.ThrowIfCancellationRequested();
         if (!await confirmExecutionAsync(preview))
         {
             return SerializeToolResult("denied", "用户未允许执行，所有行动均未运行。");
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (securityDecision.RequiredAuthorizeLevel != AuthorizeLevel.None)
+        {
+            var hostAuthorized = await AiActionSecurityPolicy.AuthorizeOnUiThreadAsync(
+                _managementService,
+                securityDecision.RequiredAuthorizeLevel,
+                cancellationToken);
+            if (!hostAuthorized)
+            {
+                _logger.LogWarning(
+                    "用户未通过 ClassIsland {Level} 身份验证，已拒绝 AI 执行 {ActionCount} 项行动。",
+                    securityDecision.RequiredAuthorizeLevel,
+                    preparedActions.Length);
+                return SerializeToolResult("denied", "未通过 ClassIsland 身份验证，所有行动均未运行。");
+            }
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -614,12 +680,24 @@ public sealed class ClassIslandActionAiService
         var bestMatch = matchedActions[0]
             .OrderByDescending(match => match.Keyword.Normalized.Length)
             .First();
+        var routeDecision = AiActionSecurityPolicy.EvaluateAction(
+            bestMatch.Action.Id,
+            _managementService.IsManagementEnabled,
+            _managementService.Policy,
+            _managementService.CredentialConfig);
+        if (routeDecision.IsBlocked)
+        {
+            return null;
+        }
+
         var appSettingNames = GetPreloadedAppSettingNames(
             bestMatch.Action,
             bestMatch.Keyword);
         var requiresAppSettingsLookup = bestMatch.Action.Id == AppSettingsActionId &&
                                         appSettingNames.Count == 0;
-        var canExecuteDirectly = bestMatch.IsExact && bestMatch.Action.SettingsType is null;
+        var canExecuteDirectly = bestMatch.IsExact &&
+                                 bestMatch.Action.SettingsType is null &&
+                                 AiActionSecurityPolicy.IsDirectLocalRouteAllowed(bestMatch.Action.Id);
 
         string contextMessage;
         try
@@ -654,6 +732,11 @@ public sealed class ClassIslandActionAiService
         if (!route.CanExecuteDirectly)
         {
             throw new InvalidOperationException("该本地路由仍需要 AI 补全参数，不能直接执行。");
+        }
+
+        if (!AiActionSecurityPolicy.IsDirectLocalRouteAllowed(route.ActionId))
+        {
+            throw new InvalidOperationException("该行动不允许通过本地直达路由直接执行。");
         }
 
         var arguments = JsonSerializer.Serialize(new
@@ -857,7 +940,12 @@ public sealed class ClassIslandActionAiService
         if (!snapshot.ByPropertyName.TryGetValue(propertyName, out var contract))
         {
             throw new InvalidOperationException(
-                $"ClassIsland ‘选择应用设置…’中不存在属性 {propertyName}。");
+                $"ClassIsland 应用设置 {propertyName} 不存在或不在允许由 AI 修改的安全白名单内。");
+        }
+        if (!AiActionSecurityPolicy.IsAllowedAppSettingProperty(contract.Property.Name, contract.IsAttributed))
+        {
+            throw new InvalidOperationException(
+                $"应用设置 {contract.Property.Name} 不在允许由 AI 修改的安全白名单内。");
         }
         var rawValue = valueProperty.GetValue(typedSettings);
         if (rawValue is null)
@@ -1046,6 +1134,9 @@ public sealed class ClassIslandActionAiService
             .GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
             .Where(property => property.SetMethod is not null)
             .Where(property => property.GetCustomAttribute<ObsoleteAttribute>() is null)
+            .Where(property => AiActionSecurityPolicy.IsAllowedAppSettingProperty(
+                property.Name,
+                property.GetCustomAttribute<SettingsInfo>() is not null))
             .Select(CreateAppSettingContract)
             .OrderBy(setting => setting.Order)
             .ThenByDescending(setting => setting.IsAttributed)
@@ -1096,16 +1187,15 @@ public sealed class ClassIslandActionAiService
         var info = property.GetCustomAttribute<SettingsInfo>();
         var type = Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
         var valueOptions = CreateAppSettingValueOptions(type, info?.Enums);
-        var isNormallyVisible = property.Name == "CurrentComponentConfig" ||
-                                type.IsEnum || type == typeof(string) ||
-                                type == typeof(bool) || type == typeof(int) ||
-                                type == typeof(double) || type == typeof(Color);
+        var displayName = info?.Name
+                          ?? AiActionSecurityPolicy.GetFallbackAppSettingDisplayName(property.Name)
+                          ?? property.Name;
         return new AppSettingContract(
             property,
-            info?.Name ?? property.Name,
+            displayName,
             info?.Order ?? 10,
             info is not null,
-            isNormallyVisible,
+            IsNormallyVisible: true,
             valueOptions);
     }
 

@@ -8,6 +8,8 @@ namespace SystemTools.Controls;
 
 public partial class InTimePeriodRuleSettingsControl : RuleSettingsControlBase<InTimePeriodRuleSettings>
 {
+    private bool _isSyncingFromSettings;
+
     public InTimePeriodRuleSettingsControl()
     {
         InitializeComponent();
@@ -15,23 +17,43 @@ public partial class InTimePeriodRuleSettingsControl : RuleSettingsControlBase<I
 
     private void StartTimePicker_OnLoaded(object? sender, RoutedEventArgs e)
     {
-        if (sender is TimePicker picker && TimeSpan.TryParse(Settings.StartTime, out var start))
+        if (Settings == null || sender is not TimePicker picker || !TimeSpan.TryParse(Settings.StartTime, out var start))
+        {
+            return;
+        }
+
+        _isSyncingFromSettings = true;
+        try
         {
             picker.SelectedTime = start;
+        }
+        finally
+        {
+            _isSyncingFromSettings = false;
         }
     }
 
     private void EndTimePicker_OnLoaded(object? sender, RoutedEventArgs e)
     {
-        if (sender is TimePicker picker && TimeSpan.TryParse(Settings.EndTime, out var end))
+        if (Settings == null || sender is not TimePicker picker || !TimeSpan.TryParse(Settings.EndTime, out var end))
+        {
+            return;
+        }
+
+        _isSyncingFromSettings = true;
+        try
         {
             picker.SelectedTime = end;
+        }
+        finally
+        {
+            _isSyncingFromSettings = false;
         }
     }
 
     private void StartTimePicker_OnSelectedTimeChanged(object? sender, TimePickerSelectedValueChangedEventArgs e)
     {
-        if (sender is TimePicker { SelectedTime: { } selectedTime })
+        if (!_isSyncingFromSettings && Settings != null && sender is TimePicker { SelectedTime: { } selectedTime })
         {
             Settings.StartTime = selectedTime.ToString(@"hh\:mm\:ss");
         }
@@ -39,7 +61,7 @@ public partial class InTimePeriodRuleSettingsControl : RuleSettingsControlBase<I
 
     private void EndTimePicker_OnSelectedTimeChanged(object? sender, TimePickerSelectedValueChangedEventArgs e)
     {
-        if (sender is TimePicker { SelectedTime: { } selectedTime })
+        if (!_isSyncingFromSettings && Settings != null && sender is TimePicker { SelectedTime: { } selectedTime })
         {
             Settings.EndTime = selectedTime.ToString(@"hh\:mm\:ss");
         }

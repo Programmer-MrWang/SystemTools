@@ -19,17 +19,41 @@ public partial class FloatingWindowProfile : ObservableObject
     [JsonPropertyName("floatingWindowHorizontal")]
     private bool _floatingWindowHorizontal;
 
+    private List<string> _floatingWindowButtonOrder = new();
+
     [JsonPropertyName("floatingWindowButtonOrder")]
-    public List<string> FloatingWindowButtonOrder { get; set; } = new();
+    public List<string> FloatingWindowButtonOrder
+    {
+        get => _floatingWindowButtonOrder;
+        set => _floatingWindowButtonOrder = value ?? new();
+    }
+
+    private List<List<string>> _floatingWindowButtonRows = new();
 
     [JsonPropertyName("floatingWindowButtonRows")]
-    public List<List<string>> FloatingWindowButtonRows { get; set; } = new();
+    public List<List<string>> FloatingWindowButtonRows
+    {
+        get => _floatingWindowButtonRows;
+        set => _floatingWindowButtonRows = value ?? new();
+    }
+
+    private Dictionary<string, ButtonRulesetConfig> _floatingWindowButtonRulesets = new();
 
     [JsonPropertyName("floatingWindowButtonRulesets")]
-    public Dictionary<string, ButtonRulesetConfig> FloatingWindowButtonRulesets { get; set; } = new();
+    public Dictionary<string, ButtonRulesetConfig> FloatingWindowButtonRulesets
+    {
+        get => _floatingWindowButtonRulesets;
+        set => _floatingWindowButtonRulesets = value ?? new();
+    }
+
+    private List<RowRulesetConfig> _floatingWindowRowRulesets = new();
 
     [JsonPropertyName("floatingWindowRowRulesets")]
-    public List<RowRulesetConfig> FloatingWindowRowRulesets { get; set; } = new();
+    public List<RowRulesetConfig> FloatingWindowRowRulesets
+    {
+        get => _floatingWindowRowRulesets;
+        set => _floatingWindowRowRulesets = value ?? new();
+    }
 
     /// <summary>
     /// 清理不存在的按钮ID，返回是否有变更

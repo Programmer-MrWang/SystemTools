@@ -381,7 +381,6 @@ public class FloatingWindowService
         }
 
         _configHandler.Data.FloatingWindowTheme = normalized;
-        _configHandler.Save();
         Dispatcher.UIThread.Post(RefreshWindowButtons);
     }
 
@@ -2119,9 +2118,9 @@ public class FloatingWindowService
             changed = true;
         }
 
-        if (forceSave || changed)
+        if (forceSave && !changed)
         {
-            _configHandler.Save();
+            _configHandler.ScheduleSave();
         }
     }
 
@@ -2339,7 +2338,6 @@ public class FloatingWindowService
     public void SetWindowLayer(int layer)
     {
         _configHandler.Data.FloatingWindowLayer = layer == 1 ? 1 : 0;
-        _configHandler.Save();
         Dispatcher.UIThread.Post(() =>
         {
             if (_window != null)
@@ -2381,25 +2379,12 @@ public class FloatingWindowService
 
     public void SwitchToProfile(string profileName)
     {
-        if (string.IsNullOrWhiteSpace(profileName))
+        if (!_profileManager.SwitchProfile(profileName))
         {
             return;
         }
 
-        var names = _profileManager.GetProfileNames();
-        if (!names.Contains(profileName))
-        {
-            return;
-        }
-
-        // 只在当前方案文件还存在时才保存，避免刚被删除的方案被重新写回磁盘
-        if (_profileManager.ProfileFileExists(_profileManager.CurrentProfileName))
-        {
-            _profileManager.SaveProfile();
-        }
-        _profileManager.LoadProfile(profileName);
         _configHandler.Data.CurrentFloatingWindowProfile = profileName;
-        _configHandler.Save();
 
         Dispatcher.UIThread.Post(() =>
         {

@@ -154,13 +154,11 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
             or nameof(MainConfigData.FloatingWindowLayer)
             or nameof(MainConfigData.FloatingWindowLayerRecheckMode))
         {
-            GlobalConstants.MainConfig?.Save();
             IAppHost.GetService<FloatingWindowService>().UpdateWindowState();
         }
         else if (e.PropertyName is nameof(MainConfigData.ShowFloatingWindow)
             or nameof(MainConfigData.FloatingWindowRulesetEnabled))
         {
-            GlobalConstants.MainConfig?.Save();
             IAppHost.GetService<FloatingWindowService>().UpdateWindowState();
             IAppHost.TryGetService<IRulesetService>()?.NotifyStatusChanged();
         }
@@ -168,7 +166,7 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
         {
             UnregisterHidingRulesEvents();
             RegisterHidingRulesEvents();
-            GlobalConstants.MainConfig?.Save();
+            GlobalConstants.MainConfig?.ScheduleSave();
             IAppHost.TryGetService<IRulesetService>()?.NotifyStatusChanged();
         }
     }
@@ -198,7 +196,7 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
             return;
         }
 
-        GlobalConstants.MainConfig?.Save();
+        GlobalConstants.MainConfig?.ScheduleSave();
         IAppHost.TryGetService<IRulesetService>()?.NotifyStatusChanged();
     }
 
@@ -220,7 +218,6 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
             toggle.IsChecked = shouldShow;
         }
 
-        GlobalConstants.MainConfig?.Save();
         service.UpdateWindowState();
     }
 
@@ -452,7 +449,6 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
                 break;
             case RulesetTargetType.Window:
                 ViewModel.Settings.FloatingWindowRulesetEnabled = value;
-                GlobalConstants.MainConfig?.Save();
                 break;
         }
 
@@ -470,7 +466,7 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
     {
         if (_currentRulesetTarget == RulesetTargetType.Window)
         {
-            GlobalConstants.MainConfig?.Save();
+            GlobalConstants.MainConfig?.ScheduleSave();
             return;
         }
 

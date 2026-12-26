@@ -186,7 +186,6 @@ public sealed class WallpaperAccentColorService(
         // 丢弃接管前记录的快照，避免之后把用户刚选的颜色又“还原”掉。
         ClearStoredSnapshot();
         Config.WallpaperAsAccentColorSource = false;
-        _configHandler.Save();
 
         _logger.LogInformation("检测到手动修改主题色，已自动关闭“将桌面壁纸设置为主题色来源”。");
 
@@ -348,7 +347,6 @@ public sealed class WallpaperAccentColorService(
 
         Config.WallpaperAccentOriginalPrimaryColor = primaryColor?.ToString();
         Config.WallpaperAccentOriginalColorSource = colorSource;
-        _configHandler.Save();
         return true;
     }
 
@@ -404,7 +402,6 @@ public sealed class WallpaperAccentColorService(
     {
         Config.WallpaperAccentOriginalPrimaryColor = null;
         Config.WallpaperAccentOriginalColorSource = null;
-        _configHandler.Save();
     }
 
     /// <summary>一次提取尝试的结果。</summary>

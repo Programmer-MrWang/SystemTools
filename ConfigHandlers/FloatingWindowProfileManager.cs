@@ -12,6 +12,7 @@ namespace SystemTools.ConfigHandlers;
 /// </summary>
 public class FloatingWindowProfileManager
 {
+    private readonly object _syncRoot = new();
     private readonly string _profilesDirectory;
     private FloatingWindowProfile _currentProfile = new();
     private string _currentProfileName = "Default";
@@ -26,8 +27,18 @@ public class FloatingWindowProfileManager
     };
 
     public FloatingWindowProfileManager()
+        : this(Path.Combine(DependencyPaths.GetDependencyRoot(), "FloatingWindowProfiles"))
     {
-        _profilesDirectory = Path.Combine(DependencyPaths.GetDependencyRoot(), "FloatingWindowProfiles");
+    }
+
+    internal FloatingWindowProfileManager(string profilesDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(profilesDirectory))
+        {
+            throw new ArgumentException("配置方案目录不能为空。", nameof(profilesDirectory));
+        }
+
+        _profilesDirectory = profilesDirectory;
         if (!Directory.Exists(_profilesDirectory))
         {
             Directory.CreateDirectory(_profilesDirectory);
@@ -39,23 +50,26 @@ public class FloatingWindowProfileManager
     /// </summary>
     public void MigrateFromLegacyConfig(MainConfigData legacyData)
     {
-        var defaultPath = GetProfilePath("Default");
-        if (File.Exists(defaultPath))
+        lock (_syncRoot)
         {
-            return;
+            var defaultPath = GetProfilePath("Default");
+            if (File.Exists(defaultPath))
+            {
+                return;
+            }
+
+            var profile = new FloatingWindowProfile
+            {
+                Name = "Default",
+                FloatingWindowHorizontal = legacyData.FloatingWindowHorizontal,
+                FloatingWindowButtonOrder = new List<string>(legacyData.FloatingWindowButtonOrder ?? []),
+                FloatingWindowButtonRows = (legacyData.FloatingWindowButtonRows ?? []).Select(r => new List<string>(r)).ToList(),
+                FloatingWindowButtonRulesets = new Dictionary<string, ButtonRulesetConfig>(legacyData.FloatingWindowButtonRulesets ?? []),
+                FloatingWindowRowRulesets = new List<RowRulesetConfig>(legacyData.FloatingWindowRowRulesets ?? [])
+            };
+
+            AtomicConfigFile.WriteJsonAtomically(defaultPath, profile);
         }
-
-        var profile = new FloatingWindowProfile
-        {
-            Name = "Default",
-            FloatingWindowHorizontal = legacyData.FloatingWindowHorizontal,
-            FloatingWindowButtonOrder = new List<string>(legacyData.FloatingWindowButtonOrder ?? []),
-            FloatingWindowButtonRows = (legacyData.FloatingWindowButtonRows ?? []).Select(r => new List<string>(r)).ToList(),
-            FloatingWindowButtonRulesets = new Dictionary<string, ButtonRulesetConfig>(legacyData.FloatingWindowButtonRulesets ?? []),
-            FloatingWindowRowRulesets = new List<RowRulesetConfig>(legacyData.FloatingWindowRowRulesets ?? [])
-        };
-
-        ConfigureFileHelper.SaveConfig(defaultPath, profile);
     }
 
     public string ProfilesDirectory => _profilesDirectory;
@@ -65,6 +79,208 @@ public class FloatingWindowProfileManager
     /// </summary>
     public bool ProfileFileExists(string profileName)
     {
+        lock (_syncRoot)
+        {
+            return ProfileFileExistsUnsafe(profileName);
+        }
+    }
+
+    public FloatingWindowProfile CurrentProfile
+    {
+        get
+        {
+            lock (_syncRoot)
+            {
+                return _currentProfile;
+            }
+        }
+    }
+
+    public string CurrentProfileName
+    {
+        get
+        {
+            lock (_syncRoot)
+            {
+                return _currentProfileName;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 获取所有可用的方案名称列表
+    /// </summary>
+    public IReadOnlyList<string> GetProfileNames()
+    {
+        lock (_syncRoot)
+        {
+            return GetProfileNamesUnsafe();
+        }
+    }
+
+    /// <summary>
+    /// 加载指定名称的方案
+    /// </summary>
+    public void LoadProfile(string profileName)
+    {
+        lock (_syncRoot)
+        {
+            LoadProfileUnsafe(profileName);
+        }
+    }
+
+    /// <summary>
+    /// 原子校验并切换方案，避免检查存在、保存旧方案与加载新方案之间的竞态。
+    /// </summary>
+    public bool SwitchProfile(string profileName, bool saveCurrentIfExists = true)
+    {
+        if (string.IsNullOrWhiteSpace(profileName))
+        {
+            return false;
+        }
+
+        lock (_syncRoot)
+        {
+            var names = GetProfileNamesUnsafe();
+            if (!names.Contains(profileName))
+            {
+                return false;
+            }
+
+            if (saveCurrentIfExists && ProfileFileExistsUnsafe(_currentProfileName))
+            {
+                SaveProfileUnsafe();
+            }
+
+            LoadProfileUnsafe(profileName);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// 保存当前方案
+    /// </summary>
+    public void SaveProfile()
+    {
+        lock (_syncRoot)
+        {
+            SaveProfileUnsafe();
+        }
+    }
+
+    /// <summary>
+    /// 创建新方案，基于当前方案或默认方案
+    /// </summary>
+    public string CreateProfile(string? name = null)
+    {
+        lock (_syncRoot)
+        {
+            var baseName = name?.Trim();
+            if (string.IsNullOrWhiteSpace(baseName))
+            {
+                baseName = $"Profile {GetProfileNamesUnsafe().Count + 1}";
+            }
+
+            var profileName = baseName;
+            var counter = 1;
+            while (File.Exists(GetProfilePath(profileName)))
+            {
+                profileName = $"{baseName} ({counter})";
+                counter++;
+            }
+
+            var newProfile = ConfigureFileHelper.CopyObject(_currentProfile);
+            newProfile.Name = profileName;
+
+            var path = GetProfilePath(profileName);
+            AtomicConfigFile.WriteJsonAtomically(path, newProfile);
+
+            return profileName;
+        }
+    }
+
+    /// <summary>
+    /// 删除指定方案
+    /// </summary>
+    public bool RemoveProfile(string profileName)
+    {
+        lock (_syncRoot)
+        {
+            if (!IsValidProfileName(profileName) || string.Equals(profileName, "Default", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var path = GetProfilePath(profileName);
+            if (!File.Exists(path))
+            {
+                return false;
+            }
+
+            try
+            {
+                File.Delete(path);
+                TryDeleteFile(path + ".bak");
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 重命名方案
+    /// </summary>
+    public bool RenameProfile(string oldName, string newName)
+    {
+        lock (_syncRoot)
+        {
+            if (!IsValidProfileName(oldName) || !IsValidProfileName(newName) ||
+                string.Equals(oldName, newName, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var oldPath = GetProfilePath(oldName);
+            var newPath = GetProfilePath(newName);
+
+            if (!File.Exists(oldPath) || File.Exists(newPath))
+            {
+                return false;
+            }
+
+            try
+            {
+                File.Move(oldPath, newPath);
+                var oldBackupPath = oldPath + ".bak";
+                var newBackupPath = newPath + ".bak";
+                if (File.Exists(oldBackupPath))
+                {
+                    TryMoveFile(oldBackupPath, newBackupPath);
+                }
+                else
+                {
+                    TryDeleteFile(newBackupPath);
+                }
+
+                if (string.Equals(_currentProfileName, oldName, StringComparison.OrdinalIgnoreCase))
+                {
+                    _currentProfileName = newName;
+                    _currentProfile.Name = newName;
+                }
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    private bool ProfileFileExistsUnsafe(string profileName)
+    {
         if (!IsValidProfileName(profileName))
         {
             return false;
@@ -73,23 +289,7 @@ public class FloatingWindowProfileManager
         return File.Exists(GetProfilePath(profileName));
     }
 
-    public FloatingWindowProfile CurrentProfile => _currentProfile;
-
-    public string CurrentProfileName
-    {
-        get => _currentProfileName;
-        private set
-        {
-            if (_currentProfileName == value) return;
-            _currentProfileName = value;
-            CurrentProfile.Name = value;
-        }
-    }
-
-    /// <summary>
-    /// 获取所有可用的方案名称列表
-    /// </summary>
-    public IReadOnlyList<string> GetProfileNames()
+    private List<string> GetProfileNamesUnsafe()
     {
         if (!Directory.Exists(_profilesDirectory))
         {
@@ -110,10 +310,7 @@ public class FloatingWindowProfileManager
         return names;
     }
 
-    /// <summary>
-    /// 加载指定名称的方案
-    /// </summary>
-    public void LoadProfile(string profileName)
+    private void LoadProfileUnsafe(string profileName)
     {
         if (!IsValidProfileName(profileName))
         {
@@ -121,118 +318,57 @@ public class FloatingWindowProfileManager
         }
 
         var path = GetProfilePath(profileName);
+        FloatingWindowProfile loaded;
         if (!File.Exists(path))
         {
             // 文件不存在时只在内存中加载默认模板，不写回磁盘，
             // 避免被显式删除的方案被自动重建。
-            _currentProfile = ConfigureFileHelper.CopyObject(DefaultProfile);
-            _currentProfile.Name = profileName;
+            loaded = ConfigureFileHelper.CopyObject(DefaultProfile);
+            loaded.Name = profileName;
         }
         else
         {
-            _currentProfile = ConfigureFileHelper.LoadConfig<FloatingWindowProfile>(path);
-            _currentProfile.Name = profileName;
+            loaded = ConfigureFileHelper.LoadConfig<FloatingWindowProfile>(path);
+            loaded.Name = profileName;
         }
 
+        // Assign profile and name together under _syncRoot so SaveProfile can never
+        // serialize the newly loaded profile into the previous profile's filename.
+        _currentProfile = loaded;
         _currentProfileName = profileName;
     }
 
-    /// <summary>
-    /// 保存当前方案
-    /// </summary>
-    public void SaveProfile()
+    private void SaveProfileUnsafe()
     {
         var path = GetProfilePath(_currentProfileName);
-        ConfigureFileHelper.SaveConfig(path, _currentProfile);
+        _currentProfile.Name = _currentProfileName;
+        AtomicConfigFile.WriteJsonAtomically(path, _currentProfile);
     }
 
-    /// <summary>
-    /// 创建新方案，基于当前方案或默认方案
-    /// </summary>
-    public string CreateProfile(string? name = null)
+    private static void TryDeleteFile(string path)
     {
-        var baseName = name?.Trim();
-        if (string.IsNullOrWhiteSpace(baseName))
-        {
-            baseName = $"Profile {GetProfileNames().Count + 1}";
-        }
-
-        var profileName = baseName;
-        var counter = 1;
-        while (File.Exists(GetProfilePath(profileName)))
-        {
-            profileName = $"{baseName} ({counter})";
-            counter++;
-        }
-
-        var newProfile = ConfigureFileHelper.CopyObject(_currentProfile);
-        newProfile.Name = profileName;
-
-        var path = GetProfilePath(profileName);
-        ConfigureFileHelper.SaveConfig(path, newProfile);
-
-        return profileName;
-    }
-
-    /// <summary>
-    /// 删除指定方案
-    /// </summary>
-    public bool RemoveProfile(string profileName)
-    {
-        if (!IsValidProfileName(profileName) || string.Equals(profileName, "Default", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        var path = GetProfilePath(profileName);
-        if (!File.Exists(path))
-        {
-            return false;
-        }
-
         try
         {
-            File.Delete(path);
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    /// <summary>
-    /// 重命名方案
-    /// </summary>
-    public bool RenameProfile(string oldName, string newName)
-    {
-        if (!IsValidProfileName(oldName) || !IsValidProfileName(newName) ||
-            string.Equals(oldName, newName, StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        var oldPath = GetProfilePath(oldName);
-        var newPath = GetProfilePath(newName);
-
-        if (!File.Exists(oldPath) || File.Exists(newPath))
-        {
-            return false;
-        }
-
-        try
-        {
-            File.Move(oldPath, newPath);
-            if (string.Equals(_currentProfileName, oldName, StringComparison.OrdinalIgnoreCase))
+            if (File.Exists(path))
             {
-                _currentProfileName = newName;
-                _currentProfile.Name = newName;
+                File.Delete(path);
             }
-            return true;
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return false;
+            // Ignore backup cleanup failure after primary operation already succeeded.
+        }
+    }
+
+    private static void TryMoveFile(string sourcePath, string destinationPath)
+    {
+        try
+        {
+            File.Move(sourcePath, destinationPath, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Ignore backup migration failure after primary operation already succeeded.
         }
     }
 

@@ -1120,6 +1120,7 @@ public partial class Plugin : PluginBase
         _logger?.LogInformation("[SystemTools]关闭插件SystemTools，保存配置...");
         UnregisterFloatingWindowTrayMenu();
         GlobalConstants.MainConfig?.Save();
+        GlobalConstants.MainConfig?.Dispose();
     }
 
     private void RegisterShutdownRequestedHandler()

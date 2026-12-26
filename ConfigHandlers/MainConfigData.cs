@@ -424,25 +424,54 @@ public class MainConfigData : INotifyPropertyChanged
         }
     }
 
+    private readonly object _credentialLock = new();
     string _aiApiKey = string.Empty;
     string? _storedAiApiKey = string.Empty;
+    bool _isAiApiKeyUnavailable;
 
     [JsonIgnore]
-    public bool IsAiApiKeyUnavailable { get; private set; }
+    public bool IsAiApiKeyUnavailable
+    {
+        get
+        {
+            lock (_credentialLock)
+            {
+                return _isAiApiKeyUnavailable;
+            }
+        }
+        private set
+        {
+            lock (_credentialLock)
+            {
+                _isAiApiKeyUnavailable = value;
+            }
+        }
+    }
 
     [JsonIgnore]
     public string AiApiKey
     {
-        get => _aiApiKey;
+        get
+        {
+            lock (_credentialLock)
+            {
+                return _aiApiKey;
+            }
+        }
         set
         {
             value ??= string.Empty;
-            if (string.Equals(value, _aiApiKey, StringComparison.Ordinal)) return;
-            _aiApiKey = value;
-            _storedAiApiKey = null;
-            if (IsAiApiKeyUnavailable)
+            bool unavailableCleared;
+            lock (_credentialLock)
             {
-                IsAiApiKeyUnavailable = false;
+                if (string.Equals(value, _aiApiKey, StringComparison.Ordinal)) return;
+                _aiApiKey = value;
+                _storedAiApiKey = null;
+                unavailableCleared = _isAiApiKeyUnavailable;
+                _isAiApiKeyUnavailable = false;
+            }
+            if (unavailableCleared)
+            {
                 OnPropertyChanged(nameof(IsAiApiKeyUnavailable));
             }
             OnPropertyChanged();
@@ -456,23 +485,32 @@ public class MainConfigData : INotifyPropertyChanged
     [JsonPropertyName("aiApiKey")]
     internal string StoredAiApiKey
     {
-        get => _storedAiApiKey ??= CredentialProtection.Protect(_aiApiKey);
+        get
+        {
+            lock (_credentialLock)
+            {
+                return _storedAiApiKey ??= CredentialProtection.Protect(_aiApiKey);
+            }
+        }
         set
         {
             value ??= string.Empty;
-            if (CredentialProtection.IsProtected(value))
+            lock (_credentialLock)
             {
-                _storedAiApiKey = value;
-                var isDecrypted = CredentialProtection.TryUnprotect(value, out var apiKey);
-                _aiApiKey = isDecrypted ? apiKey : string.Empty;
-                IsAiApiKeyUnavailable = !isDecrypted;
-                return;
-            }
+                if (CredentialProtection.IsProtected(value))
+                {
+                    _storedAiApiKey = value;
+                    var isDecrypted = CredentialProtection.TryUnprotect(value, out var apiKey);
+                    _aiApiKey = isDecrypted ? apiKey : string.Empty;
+                    _isAiApiKeyUnavailable = !isDecrypted;
+                    return;
+                }
 
-            _aiApiKey = value;
-            _storedAiApiKey = value.Length == 0 ? string.Empty : null;
-            IsAiApiKeyUnavailable = false;
-            RequiresCredentialMigration = value.Length != 0;
+                _aiApiKey = value;
+                _storedAiApiKey = value.Length == 0 ? string.Empty : null;
+                _isAiApiKeyUnavailable = false;
+                RequiresCredentialMigration = value.Length != 0;
+            }
         }
     }
 
@@ -597,11 +635,23 @@ public class MainConfigData : INotifyPropertyChanged
         }
     }
 
+    List<string> _floatingWindowButtonOrder = new();
+
     [JsonPropertyName("floatingWindowButtonOrder")]
-    public List<string> FloatingWindowButtonOrder { get; set; } = new();
+    public List<string> FloatingWindowButtonOrder
+    {
+        get => _floatingWindowButtonOrder;
+        set => _floatingWindowButtonOrder = value ?? new();
+    }
+
+    List<List<string>> _floatingWindowButtonRows = new();
 
     [JsonPropertyName("floatingWindowButtonRows")]
-    public List<List<string>> FloatingWindowButtonRows { get; set; } = new();
+    public List<List<string>> FloatingWindowButtonRows
+    {
+        get => _floatingWindowButtonRows;
+        set => _floatingWindowButtonRows = value ?? new();
+    }
 
 
     double _floatingWindowScale = 1.0;
@@ -612,7 +662,7 @@ public class MainConfigData : INotifyPropertyChanged
         get => _floatingWindowScale;
         set
         {
-            var clamped = Math.Clamp(value, 0.5, 2.0);
+            var clamped = Math.Clamp(double.IsFinite(value) ? value : 1.0, 0.5, 2.0);
             if (Math.Abs(clamped - _floatingWindowScale) < 0.0001) return;
             _floatingWindowScale = clamped;
             OnPropertyChanged();
@@ -818,28 +868,72 @@ public class MainConfigData : INotifyPropertyChanged
         }
     }
 
+    Ruleset _floatingWindowRuleset = new();
+
     [JsonPropertyName("floatingWindowRuleset")]
-    public Ruleset FloatingWindowRuleset { get; set; } = new();
+    public Ruleset FloatingWindowRuleset
+    {
+        get => _floatingWindowRuleset;
+        set => _floatingWindowRuleset = value ?? new();
+    }
+
+    Dictionary<string, ButtonRulesetConfig> _floatingWindowButtonRulesets = new();
 
     [JsonPropertyName("floatingWindowButtonRulesets")]
-    public Dictionary<string, ButtonRulesetConfig> FloatingWindowButtonRulesets { get; set; } = new();
+    public Dictionary<string, ButtonRulesetConfig> FloatingWindowButtonRulesets
+    {
+        get => _floatingWindowButtonRulesets;
+        set => _floatingWindowButtonRulesets = value ?? new();
+    }
+
+    List<RowRulesetConfig> _floatingWindowRowRulesets = new();
 
     [JsonPropertyName("floatingWindowRowRulesets")]
-    public List<RowRulesetConfig> FloatingWindowRowRulesets { get; set; } = new();
+    public List<RowRulesetConfig> FloatingWindowRowRulesets
+    {
+        get => _floatingWindowRowRulesets;
+        set => _floatingWindowRowRulesets = value ?? new();
+    }
 
         // 行动功能启用状态（Key: 行动ID, Value: 是否启用）
-    [JsonPropertyName("enabledActions")] public Dictionary<string, bool> EnabledActions { get; set; } = new();
+    Dictionary<string, bool> _enabledActions = new();
+
+    [JsonPropertyName("enabledActions")]
+    public Dictionary<string, bool> EnabledActions
+    {
+        get => _enabledActions;
+        set => _enabledActions = value ?? new();
+    }
 
     // 触发器功能启用状态
-    [JsonPropertyName("enabledTriggers")] public Dictionary<string, bool> EnabledTriggers { get; set; } = new();
+    Dictionary<string, bool> _enabledTriggers = new();
+
+    [JsonPropertyName("enabledTriggers")]
+    public Dictionary<string, bool> EnabledTriggers
+    {
+        get => _enabledTriggers;
+        set => _enabledTriggers = value ?? new();
+    }
 
     // 组件功能启用状态
+    Dictionary<string, bool> _enabledComponents = new();
+
     [JsonPropertyName("enabledComponents")]
-    public Dictionary<string, bool> EnabledComponents { get; set; } = new();
+    public Dictionary<string, bool> EnabledComponents
+    {
+        get => _enabledComponents;
+        set => _enabledComponents = value ?? new();
+    }
 
     // 规则功能启用状态
+    Dictionary<string, bool> _enabledRules = new();
+
     [JsonPropertyName("enabledRules")]
-    public Dictionary<string, bool> EnabledRules { get; set; } = new();
+    public Dictionary<string, bool> EnabledRules
+    {
+        get => _enabledRules;
+        set => _enabledRules = value ?? new();
+    }
 
     // 添加辅助方法检查功能是否启用
     public bool IsActionEnabled(string actionId) =>
@@ -899,7 +993,7 @@ public class MainConfigData : INotifyPropertyChanged
         get => _floatingWindowGlassButtonScaleDip;
         set
         {
-            var clamped = Math.Clamp(value, 0, 12);
+            var clamped = Math.Clamp(double.IsFinite(value) ? value : 3.5, 0, 12);
             if (Math.Abs(clamped - _floatingWindowGlassButtonScaleDip) < 0.0001) return;
             _floatingWindowGlassButtonScaleDip = clamped;
             OnPropertyChanged();

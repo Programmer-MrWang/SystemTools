@@ -103,6 +103,7 @@ public class FloatingWindowService
     private IntPtr _mouseHook;
     private LowLevelMouseProc? _lowLevelMouseProc;
     private ILessonsService? _lessonsService;
+    private IRulesetService? _rulesetService;
     private DispatcherTimer LayerRecheck50MsTimer { get; } = new() { Interval = TimeSpan.FromMilliseconds(50) };
     private DispatcherTimer LayerRecheck1MsTimer { get; } = new() { Interval = TimeSpan.FromMilliseconds(1) };
 
@@ -174,6 +175,7 @@ public class FloatingWindowService
             EnsureGlobalInputHooks();
             SubscribeThemeChanged();
             _configHandler.Data.PropertyChanged += OnConfigPropertyChanged;
+            RefreshRulesetStates();
             ApplyVisibility();
             RefreshLayerRecheckMode();
             RecheckWindowLayer();
@@ -275,6 +277,7 @@ public class FloatingWindowService
         Dispatcher.UIThread.Post(() =>
         {
             if (_isStopped) return;
+            RefreshRulesetStates();
             ApplyVisibility();
             RefreshLayerRecheckMode();
             RecheckWindowLayer();
@@ -289,6 +292,7 @@ public class FloatingWindowService
         Dispatcher.UIThread.Post(() =>
         {
             if (_isStopped) return;
+            RefreshRulesetStates();
             ApplyVisibility();
             RecheckWindowLayer();
             if (preserveGlassButtonAnimation && IsLiquidGlassRequested())
@@ -1051,136 +1055,87 @@ public class FloatingWindowService
     private readonly HashSet<string> _rulesetHiddenButtons = new();
     private readonly HashSet<int> _rulesetHiddenRows = new();
 
-    private void CheckFloatingWindowRuleset()
+    private (bool WindowChanged, bool ButtonsChanged, bool RowsChanged) RefreshRulesetStates()
     {
-        var profile = _profileManager.CurrentProfile;
+        var windowChanged = CheckFloatingWindowRulesetCore();
+        var buttonsChanged = CheckButtonRulesetsCore();
+        var rowsChanged = CheckRowRulesetsCore();
+        return (windowChanged, buttonsChanged, rowsChanged);
+    }
+
+    private void EvaluateRulesetsAndRefreshUi()
+    {
+        if (_isStopped)
+        {
+            return;
+        }
+
+        var (_, buttonsChanged, rowsChanged) = RefreshRulesetStates();
+        ApplyVisibility();
+        if (buttonsChanged || rowsChanged)
+        {
+            RefreshWindowButtons();
+        }
+    }
+
+    private bool CheckFloatingWindowRulesetCore()
+    {
+        bool shouldHide;
         if (!_configHandler.Data.FloatingWindowRulesetEnabled)
         {
-            if (_rulesetHidingWindow)
-            {
-                _rulesetHidingWindow = false;
-                ApplyVisibility();
-            }
-            return;
+            shouldHide = false;
         }
-
-        var rulesetService = IAppHost.TryGetService<IRulesetService>();
-        if (rulesetService == null)
+        else
         {
-            return;
+            var rulesetService = _rulesetService ?? IAppHost.TryGetService<IRulesetService>();
+            var windowRuleset = _configHandler.Data.FloatingWindowRuleset;
+            shouldHide = windowRuleset != null &&
+                         rulesetService != null &&
+                         rulesetService.IsRulesetSatisfied(windowRuleset);
         }
 
-        var isSatisfied = rulesetService.IsRulesetSatisfied(_configHandler.Data.FloatingWindowRuleset);
-        var shouldHide = isSatisfied;
-
-        if (shouldHide != _rulesetHidingWindow)
+        if (shouldHide == _rulesetHidingWindow)
         {
-            _rulesetHidingWindow = shouldHide;
-            ApplyVisibility();
+            return false;
         }
+
+        _rulesetHidingWindow = shouldHide;
+        return true;
     }
 
-    private void CheckButtonRulesets()
+    private bool CheckButtonRulesetsCore()
     {
-        var profile = _profileManager.CurrentProfile;
-        var rulesetService = IAppHost.TryGetService<IRulesetService>();
-        if (rulesetService == null)
+        var rulesetService = _rulesetService ?? IAppHost.TryGetService<IRulesetService>();
+        var nextHidden = FloatingWindowRowLayoutResolver.EvaluateHiddenButtons(
+            _entries.Values.Select(entry => entry.ButtonId),
+            _profileManager.CurrentProfile.FloatingWindowButtonRulesets,
+            rulesetService is null ? null : rulesetService.IsRulesetSatisfied);
+
+        if (_rulesetHiddenButtons.SetEquals(nextHidden))
         {
-            return;
+            return false;
         }
 
-        var changed = false;
-        foreach (var entry in _entries.Values)
-        {
-            if (!profile.FloatingWindowButtonRulesets.TryGetValue(entry.ButtonId, out var config))
-            {
-                continue;
-            }
-
-            var shouldHide = false;
-            if (!config.IsVisible)
-            {
-                shouldHide = true;
-            }
-            else if (config.HideOnRule)
-            {
-                shouldHide = rulesetService.IsRulesetSatisfied(config.HidingRules);
-            }
-
-            var wasHidden = _rulesetHiddenButtons.Contains(entry.ButtonId);
-            if (shouldHide != wasHidden)
-            {
-                if (shouldHide)
-                {
-                    _rulesetHiddenButtons.Add(entry.ButtonId);
-                }
-                else
-                {
-                    _rulesetHiddenButtons.Remove(entry.ButtonId);
-                }
-                changed = true;
-            }
-        }
-
-        if (changed)
-        {
-            Dispatcher.UIThread.Post(RefreshWindowButtons);
-        }
+        _rulesetHiddenButtons.Clear();
+        _rulesetHiddenButtons.UnionWith(nextHidden);
+        return true;
     }
 
-    private void CheckRowRulesets()
+    private bool CheckRowRulesetsCore()
     {
-        var profile = _profileManager.CurrentProfile;
-        var rowConfigs = profile.FloatingWindowRowRulesets;
-        if (rowConfigs == null || rowConfigs.Count == 0)
+        var rulesetService = _rulesetService ?? IAppHost.TryGetService<IRulesetService>();
+        var nextHidden = FloatingWindowRowLayoutResolver.EvaluateHiddenRows(
+            _profileManager.CurrentProfile.FloatingWindowRowRulesets,
+            rulesetService is null ? null : rulesetService.IsRulesetSatisfied);
+
+        if (_rulesetHiddenRows.SetEquals(nextHidden))
         {
-            if (_rulesetHiddenRows.Count > 0)
-            {
-                _rulesetHiddenRows.Clear();
-                Dispatcher.UIThread.Post(RefreshWindowButtons);
-            }
-            return;
+            return false;
         }
 
-        var rulesetService = IAppHost.TryGetService<IRulesetService>();
-        if (rulesetService == null)
-        {
-            return;
-        }
-
-        var changed = false;
-        for (int i = 0; i < rowConfigs.Count; i++)
-        {
-            var config = rowConfigs[i];
-            var shouldHide = false;
-            if (!config.IsVisible)
-            {
-                shouldHide = true;
-            }
-            else if (config.HideOnRule)
-            {
-                shouldHide = rulesetService.IsRulesetSatisfied(config.HidingRules);
-            }
-
-            var wasHidden = _rulesetHiddenRows.Contains(i);
-            if (shouldHide != wasHidden)
-            {
-                if (shouldHide)
-                {
-                    _rulesetHiddenRows.Add(i);
-                }
-                else
-                {
-                    _rulesetHiddenRows.Remove(i);
-                }
-                changed = true;
-            }
-        }
-
-        if (changed)
-        {
-            Dispatcher.UIThread.Post(RefreshWindowButtons);
-        }
+        _rulesetHiddenRows.Clear();
+        _rulesetHiddenRows.UnionWith(nextHidden);
+        return true;
     }
 
     private void ApplyVisibility()
@@ -1288,15 +1243,8 @@ public class FloatingWindowService
         _stackPanel.Children.Clear();
         _touchDragHandle = null;
 
-        int rowIndex = 0;
-        foreach (var rowEntries in GetOrderedRows())
+        foreach (var row in GetOrderedRows())
         {
-            if (_rulesetHiddenRows.Contains(rowIndex))
-            {
-                rowIndex++;
-                continue;
-            }
-
             var rowPanel = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
@@ -1304,7 +1252,7 @@ public class FloatingWindowService
                 HorizontalAlignment = HorizontalAlignment.Center
             };
 
-            foreach (var entry in rowEntries)
+            foreach (var entry in row.Entries)
             {
                 var iconBlock = FloatingWindowIconProvider.CreateIconControl(
                     entry.Icon, iconSize, contentForeground);
@@ -1440,8 +1388,6 @@ public class FloatingWindowService
             }
 
             _stackPanel.Children.Add(rowPanel);
-
-            rowIndex++;
         }
 
         // 仅在"至少有一个可见按钮"时才显示拖拽把手，避免孤零零一个把手
@@ -1465,120 +1411,43 @@ public class FloatingWindowService
             return false;
         }
 
-        var profile = _profileManager.CurrentProfile;
-        var rowConfigs = profile.FloatingWindowRowRulesets;
-        var hiddenRowSet = new HashSet<int>();
+        var validButtonIds = _entries.Values
+            .Select(x => x.ButtonId)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
 
-        if (rowConfigs != null)
-        {
-            for (int i = 0; i < rowConfigs.Count; i++)
-            {
-                var cfg = rowConfigs[i];
-                var shouldHide = !cfg.IsVisible
-                    || (cfg.HideOnRule && cfg.HidingRules != null
-                        && IAppHost.TryGetService<IRulesetService>() is { } rs
-                        && rs.IsRulesetSatisfied(cfg.HidingRules));
-                if (shouldHide)
-                {
-                    hiddenRowSet.Add(i);
-                }
-            }
-        }
-
-        int rowIndex = 0;
-        foreach (var row in GetConfiguredButtonRowsWithFallback(profile))
-        {
-            if (!hiddenRowSet.Contains(rowIndex))
-            {
-                foreach (var id in row)
-                {
-                    if (_rulesetHiddenButtons.Contains(id))
-                    {
-                        continue;
-                    }
-                    foreach (var entry in _entries.Values)
-                    {
-                        if (string.Equals(entry.ButtonId, id, StringComparison.Ordinal))
-                        {
-                            return true;
-                        }
-                    }
-                }
-            }
-            rowIndex++;
-        }
-
-        return false;
+        return FloatingWindowRowLayoutResolver.HasAnyVisibleButton(
+            _profileManager.CurrentProfile,
+            validButtonIds,
+            _rulesetHiddenButtons,
+            _rulesetHiddenRows);
     }
 
-    private List<List<FloatingWindowEntry>> GetOrderedRows()
+    private List<IndexedEntryRow<FloatingWindowEntry>> GetOrderedRows()
     {
         var profile = _profileManager.CurrentProfile;
-        var validButtonIds = _entries.Values.Select(x => x.ButtonId).ToHashSet();
+        var validButtonIds = _entries.Values
+            .Select(x => x.ButtonId)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var validButtonIdSet = validButtonIds.ToHashSet(StringComparer.Ordinal);
 
         // 清理不存在的按钮ID
-        if (profile.PruneInvalidButtonIds(validButtonIds))
+        if (profile.PruneInvalidButtonIds(validButtonIdSet))
         {
             _profileManager.SaveProfile();
         }
 
-        var values = _entries.Values
-            .Where(x => !_rulesetHiddenButtons.Contains(x.ButtonId))
-            .GroupBy(x => x.ButtonId)
-            .ToDictionary(g => g.Key, g => g.First());
+        var entriesById = _entries.Values
+            .GroupBy(x => x.ButtonId, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
-        var rows = new List<List<FloatingWindowEntry>>();
-
-        foreach (var row in GetConfiguredButtonRowsWithFallback(profile))
-        {
-            var items = new List<FloatingWindowEntry>();
-            foreach (var id in row)
-            {
-                if (values.TryGetValue(id, out var entry))
-                {
-                    items.Add(entry);
-                }
-            }
-            if (items.Count > 0)
-            {
-                rows.Add(items);
-            }
-        }
-
-        return rows;
-    }
-
-
-    private List<List<string>> GetConfiguredButtonRowsWithFallback(FloatingWindowProfile profile)
-    {
-        var validButtonIds = _entries.Values.Select(x => x.ButtonId).Distinct().ToList();
-        var validSet = validButtonIds.ToHashSet();
-        var rows = (profile.FloatingWindowButtonRows ?? [])
-            .Select(row => row.Where(validSet.Contains).Distinct().ToList())
-            .Where(row => row.Count > 0)
-            .ToList();
-
-        var configuredIds = rows.SelectMany(row => row).ToHashSet();
-        var missingIds = validButtonIds
-            .Where(id => !configuredIds.Contains(id))
-            .Where(id => !profile.FloatingWindowButtonRulesets.ContainsKey(id))
-            .ToList();
-
-        if (missingIds.Count == 0)
-        {
-            return rows;
-        }
-
-        if (rows.Count == 0)
-        {
-            rows.Add(missingIds);
-        }
-        else
-        {
-            rows[0].AddRange(missingIds);
-        }
-
-        return rows;
+        return FloatingWindowRowLayoutResolver.ResolveVisibleRows(
+            profile,
+            validButtonIds,
+            entriesById,
+            _rulesetHiddenButtons,
+            _rulesetHiddenRows);
     }
 
     private void PruneButtonWidthCache()
@@ -2136,12 +2005,19 @@ public class FloatingWindowService
         LayerRecheck1MsTimer.Tick -= OnLayerRecheck1MsTimerTick;
         LayerRecheck1MsTimer.Tick += OnLayerRecheck1MsTimerTick;
 
-        // 规则集巡检由 ILessonsService.PostMainTimerTicked 驱动
+        // 规则集巡检由 ILessonsService.PostMainTimerTicked 与 IRulesetService.StatusUpdated 驱动
         _lessonsService ??= IAppHost.TryGetService<ILessonsService>();
         if (_lessonsService != null)
         {
             _lessonsService.PostMainTimerTicked -= OnPostMainTimerTicked;
             _lessonsService.PostMainTimerTicked += OnPostMainTimerTicked;
+        }
+
+        _rulesetService ??= IAppHost.TryGetService<IRulesetService>();
+        if (_rulesetService != null)
+        {
+            _rulesetService.StatusUpdated -= OnRulesetStatusUpdated;
+            _rulesetService.StatusUpdated += OnRulesetStatusUpdated;
         }
     }
 
@@ -2165,6 +2041,11 @@ public class FloatingWindowService
         if (_lessonsService != null)
         {
             _lessonsService.PostMainTimerTicked -= OnPostMainTimerTicked;
+        }
+
+        if (_rulesetService != null)
+        {
+            _rulesetService.StatusUpdated -= OnRulesetStatusUpdated;
         }
     }
 
@@ -2255,11 +2136,23 @@ public class FloatingWindowService
     private void OnPostMainTimerTicked(object? sender, EventArgs e)
     {
         // 模式 2/3 改回 DispatcherTimer Tick 事件触发，本回调只负责规则集巡检
-        CheckFloatingWindowRuleset();
-        CheckButtonRulesets();
-        CheckRowRulesets();
-        // 兜底 ApplyVisibility：避免所有按钮都被隐藏但窗口仍显示
-        ApplyVisibility();
+        EvaluateRulesetsAndRefreshUi();
+    }
+
+    private void OnRulesetStatusUpdated(object? sender, EventArgs e)
+    {
+        if (_isStopped)
+        {
+            return;
+        }
+
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            EvaluateRulesetsAndRefreshUi();
+            return;
+        }
+
+        Dispatcher.UIThread.Post(EvaluateRulesetsAndRefreshUi);
     }
 
     private void OnLayerRecheck50MsTimerTick(object? sender, EventArgs e)
@@ -2388,8 +2281,14 @@ public class FloatingWindowService
 
         Dispatcher.UIThread.Post(() =>
         {
-            RefreshWindowButtons();
+            if (_isStopped)
+            {
+                return;
+            }
+
+            RefreshRulesetStates();
             ApplyVisibility();
+            RefreshWindowButtons();
             RecheckWindowLayer();
             RefreshLayerRecheckMode();
         });

@@ -1,8 +1,9 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
-using Avalonia.Media;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
+using Avalonia.Media;
 using Avalonia.VisualTree;
 using System;
 
@@ -10,9 +11,10 @@ namespace SystemTools.Controls;
 
 public class HotkeyRecorderControl : Border
 {
-    private bool _isRecording = false;
-    private int _capturedModifierKeys = 0;
-    private uint _capturedVirtualKey = 0;
+    private bool _isRecording;
+    private int _capturedModifierKeys;
+    private uint _capturedVirtualKey;
+    private string _previousDisplay = "点击录制热键";
     private readonly TextBlock _displayText;
 
     public event EventHandler<HotkeyRecordedEventArgs>? HotkeyRecorded;
@@ -63,7 +65,7 @@ public class HotkeyRecorderControl : Border
 
         Child = _displayText;
 
-        this.PointerEntered += (s, e) =>
+        PointerEntered += (_, _) =>
         {
             if (!_isRecording)
             {
@@ -71,7 +73,7 @@ public class HotkeyRecorderControl : Border
             }
         };
 
-        this.PointerExited += (s, e) =>
+        PointerExited += (_, _) =>
         {
             if (!_isRecording)
             {
@@ -79,8 +81,9 @@ public class HotkeyRecorderControl : Border
             }
         };
 
-        this.PointerPressed += OnPointerPressed;
-        this.KeyDown += OnKeyDown;
+        PointerPressed += OnPointerPressed;
+        KeyDown += OnKeyDown;
+        LostFocus += OnLostFocus;
     }
 
     private void OnPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -95,24 +98,44 @@ public class HotkeyRecorderControl : Border
         }
     }
 
+    private void OnLostFocus(object? sender, RoutedEventArgs e)
+    {
+        if (_isRecording)
+        {
+            CancelRecording();
+        }
+    }
+
     public void StartRecording()
     {
+        if (_isRecording)
+        {
+            return;
+        }
+
+        _previousDisplay = HotkeyDisplay;
         _isRecording = true;
         IsRecording = true;
         HotkeyDisplay = "按下热键组合...";
         Background = new SolidColorBrush(Color.Parse("#FFF3E0"));
         BorderBrush = new SolidColorBrush(Color.Parse("#FF9800"));
 
+        // 先挂起热键再聚焦，避免切换录制框时出现短暂的全局热键空窗或误触发。
         RecordingStarted?.Invoke(this, EventArgs.Empty);
 
-        this.Focus();
+        Focus();
     }
 
     public void CancelRecording()
     {
+        if (!_isRecording)
+        {
+            return;
+        }
+
         _isRecording = false;
         IsRecording = false;
-        HotkeyDisplay = "点击此处开始录制";
+        HotkeyDisplay = _previousDisplay;
         Background = new SolidColorBrush(Color.Parse("#E8E8E8"));
         BorderBrush = new SolidColorBrush(Color.Parse("#D0D0D0"));
 
@@ -123,6 +146,7 @@ public class HotkeyRecorderControl : Border
     {
         _capturedModifierKeys = modifierKeys;
         _capturedVirtualKey = virtualKey;
+        _previousDisplay = display;
         HotkeyDisplay = display;
     }
 
@@ -137,16 +161,27 @@ public class HotkeyRecorderControl : Border
             return;
         }
 
-        _capturedModifierKeys = 0;
-        if (e.KeyModifiers.HasFlag(KeyModifiers.Control)) _capturedModifierKeys |= 0x0002;
-        if (e.KeyModifiers.HasFlag(KeyModifiers.Alt)) _capturedModifierKeys |= 0x0001;
-        if (e.KeyModifiers.HasFlag(KeyModifiers.Shift)) _capturedModifierKeys |= 0x0004;
-        if (e.KeyModifiers.HasFlag(KeyModifiers.Meta)) _capturedModifierKeys |= 0x0008;
+        var modifiers = 0;
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Control)) modifiers |= 0x0002;
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Alt)) modifiers |= 0x0001;
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Shift)) modifiers |= 0x0004;
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Meta)) modifiers |= 0x0008;
 
-        _capturedVirtualKey = AvaloniaKeyToVirtualKey(e.Key);
+        var virtualKey = AvaloniaKeyToVirtualKey(e.Key);
+        if (virtualKey == 0)
+        {
+            HotkeyDisplay = "不支持该按键，请重新按下...";
+            Background = new SolidColorBrush(Color.Parse("#FFEBEE"));
+            BorderBrush = new SolidColorBrush(Color.Parse("#E53935"));
+            return;
+        }
+
+        _capturedModifierKeys = modifiers;
+        _capturedVirtualKey = virtualKey;
 
         _isRecording = false;
         IsRecording = false;
+        HotkeyDisplay = _previousDisplay;
 
         Background = new SolidColorBrush(Color.Parse("#E8F5E9"));
         BorderBrush = new SolidColorBrush(Color.Parse("#4CAF50"));
@@ -159,15 +194,16 @@ public class HotkeyRecorderControl : Border
         });
     }
 
-    private bool IsModifierKey(Key key)
+    private static bool IsModifierKey(Key key)
     {
         return key is Key.LeftCtrl or Key.RightCtrl or
             Key.LeftAlt or Key.RightAlt or
             Key.LeftShift or Key.RightShift or
-            Key.LWin or Key.RWin;
+            Key.LWin or Key.RWin or
+            Key.System;
     }
 
-    private uint AvaloniaKeyToVirtualKey(Key key)
+    internal static uint AvaloniaKeyToVirtualKey(Key key)
     {
         return key switch
         {
@@ -183,6 +219,18 @@ public class HotkeyRecorderControl : Border
             Key.F10 => 0x79,
             Key.F11 => 0x7A,
             Key.F12 => 0x7B,
+            Key.F13 => 0x7C,
+            Key.F14 => 0x7D,
+            Key.F15 => 0x7E,
+            Key.F16 => 0x7F,
+            Key.F17 => 0x80,
+            Key.F18 => 0x81,
+            Key.F19 => 0x82,
+            Key.F20 => 0x83,
+            Key.F21 => 0x84,
+            Key.F22 => 0x85,
+            Key.F23 => 0x86,
+            Key.F24 => 0x87,
             Key.A => 0x41,
             Key.B => 0x42,
             Key.C => 0x43,
@@ -229,11 +277,18 @@ public class HotkeyRecorderControl : Border
             Key.NumPad7 => 0x67,
             Key.NumPad8 => 0x68,
             Key.NumPad9 => 0x69,
+            Key.Multiply => 0x6A,
+            Key.Add => 0x6B,
+            Key.Separator => 0x6C,
+            Key.Subtract => 0x6D,
+            Key.Decimal => 0x6E,
+            Key.Divide => 0x6F,
             Key.Space => 0x20,
             Key.Enter => 0x0D,
             Key.Escape => 0x1B,
             Key.Back => 0x08,
             Key.Tab => 0x09,
+            Key.Pause => 0x13,
             Key.Up => 0x26,
             Key.Down => 0x28,
             Key.Left => 0x25,
@@ -242,8 +297,21 @@ public class HotkeyRecorderControl : Border
             Key.End => 0x23,
             Key.PageUp => 0x21,
             Key.PageDown => 0x22,
+            Key.PrintScreen => 0x2C,
             Key.Insert => 0x2D,
             Key.Delete => 0x2E,
+            Key.Scroll => 0x91,
+            Key.OemSemicolon => 0xBA,
+            Key.OemPlus => 0xBB,
+            Key.OemComma => 0xBC,
+            Key.OemMinus => 0xBD,
+            Key.OemPeriod => 0xBE,
+            Key.OemQuestion => 0xBF,
+            Key.OemTilde => 0xC0,
+            Key.OemOpenBrackets => 0xDB,
+            Key.OemPipe => 0xDC,
+            Key.OemCloseBrackets => 0xDD,
+            Key.OemQuotes => 0xDE,
             _ => 0
         };
     }

@@ -1,13 +1,12 @@
 ﻿using Avalonia;
-using Avalonia.Animation;
 using Avalonia.Controls;
 using Avalonia.Layout;
+using Avalonia.LogicalTree;
 using Avalonia.Media;
-using Avalonia.Styling;
 using ClassIsland.Core.Abstractions.Controls;
 using System;
+using System.ComponentModel;
 using SystemTools.Controls;
-using Avalonia.Threading;
 using SystemTools.Services;
 
 namespace SystemTools.Triggers;
@@ -17,11 +16,13 @@ public class HotkeyTriggerSettings : TriggerSettingsControlBase<HotkeyTriggerCon
     private HotkeyRecorderControl? _recorder;
     private readonly IHotkeyService _hotkeyService;
     private TextBlock? _currentHotkeyText;
+    private TextBlock? _statusErrorText;
+    private HotkeyTriggerConfig? _subscribedSettings;
+    private bool _isSuspendingHotkeys;
 
     public HotkeyTriggerSettings(IHotkeyService hotkeyService)
     {
         _hotkeyService = hotkeyService;
-        var panel = new StackPanel { Spacing = 10, Margin = new(10) };
         BuildUI();
     }
 
@@ -117,7 +118,7 @@ public class HotkeyTriggerSettings : TriggerSettingsControlBase<HotkeyTriggerCon
             })
         };
 
-        _recorder.PropertyChanged += (s, e) =>
+        _recorder.PropertyChanged += (_, e) =>
         {
             if (e.Property.Name == nameof(HotkeyRecorderControl.IsRecording))
             {
@@ -127,8 +128,8 @@ public class HotkeyTriggerSettings : TriggerSettingsControlBase<HotkeyTriggerCon
             }
         };
 
-        _recorder.RecordingStarted += (s, e) => _hotkeyService.SuspendAllHotkeys();
-        _recorder.RecordingEnded += (s, e) => _hotkeyService.ResumeAllHotkeys();
+        _recorder.RecordingStarted += OnRecordingStarted;
+        _recorder.RecordingEnded += OnRecordingEnded;
         _recorder.HotkeyRecorded += OnHotkeyRecorded;
 
         // 组装 Grid
@@ -156,14 +157,115 @@ public class HotkeyTriggerSettings : TriggerSettingsControlBase<HotkeyTriggerCon
         };
         panel.Children.Add(_currentHotkeyText);
 
+        _statusErrorText = new TextBlock
+        {
+            Foreground = new SolidColorBrush(Color.Parse("#D32F2F")),
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            IsVisible = false,
+            Margin = new Thickness(0, 2, 0, 0)
+        };
+        panel.Children.Add(_statusErrorText);
 
         Content = panel;
     }
 
-    protected override void OnAttachedToLogicalTree(Avalonia.LogicalTree.LogicalTreeAttachmentEventArgs e)
+    protected override void OnAttachedToLogicalTree(LogicalTreeAttachmentEventArgs e)
     {
         base.OnAttachedToLogicalTree(e);
+        AttachSettingsSubscription();
         LoadSettings();
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        AttachSettingsSubscription();
+        LoadSettings();
+    }
+
+    protected override void OnDetachedFromLogicalTree(LogicalTreeAttachmentEventArgs e)
+    {
+        DetachSettingsSubscription();
+        EndRecordingAndResumeHotkeys();
+        base.OnDetachedFromLogicalTree(e);
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        DetachSettingsSubscription();
+        EndRecordingAndResumeHotkeys();
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    private void AttachSettingsSubscription()
+    {
+        if (Settings == null || ReferenceEquals(_subscribedSettings, Settings))
+        {
+            return;
+        }
+
+        DetachSettingsSubscription();
+        _subscribedSettings = Settings;
+        _subscribedSettings.PropertyChanged += OnSettingsPropertyChanged;
+    }
+
+    private void DetachSettingsSubscription()
+    {
+        if (_subscribedSettings == null)
+        {
+            return;
+        }
+
+        _subscribedSettings.PropertyChanged -= OnSettingsPropertyChanged;
+        _subscribedSettings = null;
+    }
+
+    private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(HotkeyTriggerConfig.IsRegistrationFailed) or
+            nameof(HotkeyTriggerConfig.RegistrationError) or
+            nameof(HotkeyTriggerConfig.HotkeyDisplay))
+        {
+            UpdateHotkeyDisplay();
+            UpdateRegistrationErrorDisplay();
+        }
+    }
+
+    private void OnRecordingStarted(object? sender, EventArgs e)
+    {
+        if (_isSuspendingHotkeys)
+        {
+            return;
+        }
+
+        _isSuspendingHotkeys = true;
+        _hotkeyService.SuspendAllHotkeys();
+    }
+
+    private void OnRecordingEnded(object? sender, EventArgs e)
+    {
+        if (!_isSuspendingHotkeys)
+        {
+            return;
+        }
+
+        _isSuspendingHotkeys = false;
+        _hotkeyService.ResumeAllHotkeys();
+    }
+
+    private void EndRecordingAndResumeHotkeys()
+    {
+        if (_recorder?.IsRecording == true)
+        {
+            _recorder.CancelRecording();
+        }
+
+        if (_isSuspendingHotkeys)
+        {
+            _isSuspendingHotkeys = false;
+            _hotkeyService.ResumeAllHotkeys();
+        }
     }
 
     private void LoadSettings()
@@ -178,6 +280,7 @@ public class HotkeyTriggerSettings : TriggerSettingsControlBase<HotkeyTriggerCon
         }
 
         UpdateHotkeyDisplay();
+        UpdateRegistrationErrorDisplay();
     }
 
     private void UpdateHotkeyDisplay()
@@ -188,19 +291,31 @@ public class HotkeyTriggerSettings : TriggerSettingsControlBase<HotkeyTriggerCon
         }
     }
 
+    private void UpdateRegistrationErrorDisplay()
+    {
+        if (_statusErrorText == null || Settings == null)
+        {
+            return;
+        }
+
+        var hasError = Settings.IsRegistrationFailed && !string.IsNullOrWhiteSpace(Settings.RegistrationError);
+        _statusErrorText.Text = hasError ? Settings.RegistrationError! : string.Empty;
+        _statusErrorText.IsVisible = hasError;
+    }
+
     private void OnHotkeyRecorded(object? sender, HotkeyRecordedEventArgs e)
     {
         if (Settings == null) return;
 
-        Settings.ModifierKeys = e.ModifierKeys;
-        Settings.VirtualKey = e.VirtualKey;
-        Settings.HotkeyDisplay = _hotkeyService.GetHotkeyDisplay(e.ModifierKeys, e.VirtualKey);
+        var display = _hotkeyService.GetHotkeyDisplay(e.ModifierKeys, e.VirtualKey);
+        Settings.SetHotkey(e.ModifierKeys, e.VirtualKey, display, forceNotify: true);
 
         if (_recorder != null)
         {
-            _recorder.HotkeyDisplay = $"已设置: {Settings.HotkeyDisplay}";
+            _recorder.SetHotkey(e.ModifierKeys, e.VirtualKey, $"已设置: {display}");
         }
 
         UpdateHotkeyDisplay();
+        UpdateRegistrationErrorDisplay();
     }
 }

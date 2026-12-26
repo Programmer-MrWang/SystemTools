@@ -4,6 +4,7 @@ using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using SystemTools.ConfigHandlers;
 using SystemTools.Models;
 using SystemTools.Shared;
 
@@ -16,6 +17,7 @@ public sealed class AiConversationStore
         WriteIndented = true
     };
 
+    private readonly object _saveLock = new();
     private readonly string _filePath;
 
     public AiConversationStore()
@@ -90,18 +92,16 @@ public sealed class AiConversationStore
 
     public void Save()
     {
-        var directory = Path.GetDirectoryName(_filePath)!;
-        Directory.CreateDirectory(directory);
-
-        var document = new ConversationStoreDocument
+        lock (_saveLock)
         {
-            ActiveConversationId = ActiveConversationId,
-            Conversations = Conversations.ToList()
-        };
-        var json = JsonSerializer.Serialize(document, SerializerOptions);
-        var temporaryPath = _filePath + ".tmp";
-        File.WriteAllText(temporaryPath, json);
-        File.Move(temporaryPath, _filePath, overwrite: true);
+            var document = new ConversationStoreDocument
+            {
+                ActiveConversationId = ActiveConversationId,
+                Conversations = Conversations.ToList()
+            };
+            var json = JsonSerializer.Serialize(document, SerializerOptions);
+            AtomicConfigFile.WriteTextAtomically(_filePath, json);
+        }
     }
 
     private void Load()

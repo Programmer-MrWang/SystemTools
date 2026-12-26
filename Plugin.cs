@@ -58,6 +58,7 @@ public partial class Plugin : PluginBase
     private FaceCredentialCleanupResult _faceCredentialMigrationResult = FaceCredentialCleanupResult.None;
     private SystemShutdownMonitor? _systemShutdownMonitor;
     private EventHandler<ShutdownRequestedEventArgs>? _shutdownRequestedHandler;
+    private MediaPlaybackMonitorService? _mediaPlaybackMonitor;
 
     public override void Initialize(HostBuilderContext context, IServiceCollection services)
     {
@@ -231,6 +232,11 @@ public partial class Plugin : PluginBase
             IAppHost.GetService<SystemMemoryCleanupService>().ApplyConfig();
             IAppHost.GetService<VirtualAfterSchoolService>().Start();
             IAppHost.GetService<WallpaperAccentColorService>().Start();
+            if (GlobalConstants.MainConfig?.Data.IsRuleEnabled("SystemTools.MediaMusicPlayingRule") == true)
+            {
+                _mediaPlaybackMonitor = IAppHost.GetService<MediaPlaybackMonitorService>();
+                _mediaPlaybackMonitor.Start();
+            }
             _logger?.LogInformation("[SystemTools]实验性功能状态: {Status}", experimentalEnabled);
             _logger?.LogInformation("[SystemTools]FFmpeg功能状态: {Status}", ffmpegEnabled);
             if (_ffmpegDisabledDueToMissingDependency)
@@ -315,6 +321,7 @@ public partial class Plugin : PluginBase
 
         // ========== 注册热键服务 ==========
        services.AddSingleton<IHotkeyService, HotkeyService>();
+       services.AddSingleton<MediaPlaybackMonitorService>();
 
         services.AddSingleton<KeywordSpeechService>();
         services.AddSingleton<VoskSpeechService>();
@@ -1117,6 +1124,9 @@ public partial class Plugin : PluginBase
         {
             IAppHost.GetService<FloatingWindowService>().Stop();
         }
+        _mediaPlaybackMonitor?.Dispose();
+        _mediaPlaybackMonitor = null;
+        (IAppHost.TryGetService<IHotkeyService>() as IDisposable)?.Dispose();
         _logger?.LogInformation("[SystemTools]关闭插件SystemTools，保存配置...");
         UnregisterFloatingWindowTrayMenu();
         GlobalConstants.MainConfig?.Save();

@@ -11,6 +11,24 @@ public interface IHotkeyService
     event EventHandler<HotkeyEventArgs>? HotkeyPressed;
 
     /// <summary>
+    /// 热键在恢复挂起或复用重注册时发生状态变化事件
+    /// </summary>
+    event EventHandler<HotkeyRegistrationStateChangedEventArgs>? HotkeyRegistrationStateChanged;
+
+    /// <summary>
+    /// 当前是否处于全局热键挂起状态
+    /// </summary>
+    bool IsSuspended { get; }
+
+    /// <summary>
+    /// 尝试注册监听特定热键（无异常版本）
+    /// </summary>
+    /// <param name="modifierKeys">修饰键</param>
+    /// <param name="virtualKey">虚拟键码</param>
+    /// <returns>注册结果</returns>
+    HotkeyRegistrationResult TryRegisterHotkey(int modifierKeys, uint virtualKey);
+
+    /// <summary>
     /// 注册监听特定热键
     /// </summary>
     /// <param name="modifierKeys">修饰键</param>
@@ -50,4 +68,27 @@ public class HotkeyEventArgs : EventArgs
     public int ModifierKeys { get; set; }
     public uint VirtualKey { get; set; }
     public int HotkeyId { get; set; }
+}
+
+public readonly record struct HotkeyRegistrationResult(
+    bool Succeeded,
+    int HotkeyId,
+    int Win32Error = 0,
+    string? ErrorMessage = null,
+    bool DeferredWhileSuspended = false);
+
+public sealed class HotkeyRegistrationStateChangedEventArgs(
+    int hotkeyId,
+    int modifierKeys,
+    uint virtualKey,
+    bool succeeded,
+    int win32Error = 0,
+    string? errorMessage = null) : EventArgs
+{
+    public int HotkeyId { get; } = hotkeyId;
+    public int ModifierKeys { get; } = modifierKeys;
+    public uint VirtualKey { get; } = virtualKey;
+    public bool Succeeded { get; } = succeeded;
+    public int Win32Error { get; } = win32Error;
+    public string? ErrorMessage { get; } = errorMessage;
 }

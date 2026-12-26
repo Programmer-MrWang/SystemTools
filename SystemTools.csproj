@@ -181,6 +181,10 @@
     </ItemGroup>
 
     <ItemGroup>
+      <InternalsVisibleTo Include="RulesetAndHotkeySmoke" />
+    </ItemGroup>
+
+    <ItemGroup>
       <AvaloniaXaml Remove="VoskWorker\**" />
       <AvaloniaXaml Remove="cipx\**" />
     </ItemGroup>

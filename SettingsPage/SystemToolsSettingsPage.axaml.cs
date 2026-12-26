@@ -1,16 +1,13 @@
 using System;
 using System.IO;
 using System.Linq;
-using System.ComponentModel;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
-using Avalonia.Input;
 using Avalonia.Platform.Storage;
-using Avalonia.VisualTree;
 using ClassIsland.Core;
 using ClassIsland.Core.Abstractions.Controls;
 using ClassIsland.Core.Attributes;
@@ -54,9 +51,6 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
         ViewModel.RefreshFaceCameras();
 
         ViewModel.InitializeFeatureItems();
-        ViewModel.RefreshFloatingTriggers();
-        ViewModel.Settings.RestartPropertyChanged += OnRestartPropertyChanged;
-        ViewModel.Settings.PropertyChanged += OnSettingsPropertyChanged;
 
         if (!string.IsNullOrWhiteSpace(Config.AiModel))
         {
@@ -65,8 +59,60 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
     }
 
     private bool _isAuthProviderMutationInProgress;
+    private bool _isEventsAttached;
+    private bool _hasBeenAttachedOnce;
+    private int _suppressRestartPromptDepth;
 
     public SystemToolsSettingsViewModel ViewModel { get; }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        AttachEventListeners();
+
+        if (_hasBeenAttachedOnce)
+        {
+            UpdateDownloadButtonStates();
+            if (!string.IsNullOrWhiteSpace(Config.AiModel) &&
+                !AvailableAiModels.Contains(Config.AiModel))
+            {
+                AvailableAiModels.Add(Config.AiModel);
+            }
+        }
+
+        _hasBeenAttachedOnce = true;
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        DetachEventListeners();
+        ViewModel.IsFeatureDrawerOpen = false;
+        ViewModel.FeatureDrawerContent = null;
+        ViewModel.DeactivateFloatingWindowSync();
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    internal void AttachEventListeners()
+    {
+        if (_isEventsAttached)
+        {
+            return;
+        }
+
+        ViewModel.Settings.RestartPropertyChanged += OnRestartPropertyChanged;
+        _isEventsAttached = true;
+    }
+
+    internal void DetachEventListeners()
+    {
+        if (!_isEventsAttached)
+        {
+            return;
+        }
+
+        ViewModel.Settings.RestartPropertyChanged -= OnRestartPropertyChanged;
+        _isEventsAttached = false;
+    }
 
     private void UpdateDownloadButtonStates()
     {
@@ -75,19 +121,25 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
 
     private void OnRestartPropertyChanged(object? sender, EventArgs e)
     {
+        if (!_isEventsAttached || _suppressRestartPromptDepth > 0)
+        {
+            return;
+        }
+
         RequestRestart();
     }
 
-
-    private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    private void RunWithoutRestartPrompt(Action mutation)
     {
-        // 主设置页面不再直接监听悬浮窗属性变化，由 FloatingWindowEditorSettingsPage 处理
-    }
-
-
-    private void ButtonRestart_OnClick(object sender, RoutedEventArgs e)
-    {
-        RequestRestart();
+        _suppressRestartPromptDepth++;
+        try
+        {
+            mutation();
+        }
+        finally
+        {
+            _suppressRestartPromptDepth--;
+        }
     }
 
 
@@ -337,9 +389,7 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
             }
             else
             {
-                ViewModel.Settings.RestartPropertyChanged -= OnRestartPropertyChanged;
-                ViewModel.Settings.EnableFfmpegFeatures = true;
-                ViewModel.Settings.RestartPropertyChanged += OnRestartPropertyChanged;
+                RunWithoutRestartPrompt(() => ViewModel.Settings.EnableFfmpegFeatures = true);
 
                 // 关闭功能时，允许重新下载（按钮启用状态由文件存在决定）
                 UpdateDownloadButtonStates();
@@ -349,9 +399,7 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
         }
         else
         {
-            ViewModel.Settings.RestartPropertyChanged -= OnRestartPropertyChanged;
-            ViewModel.Settings.EnableFfmpegFeatures = false;
-            ViewModel.Settings.RestartPropertyChanged += OnRestartPropertyChanged;
+            RunWithoutRestartPrompt(() => ViewModel.Settings.EnableFfmpegFeatures = false);
 
             // 关闭功能时，允许重新下载（按钮启用状态由文件存在决定）
             UpdateDownloadButtonStates();
@@ -487,15 +535,7 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
 
     private void SetFaceRecognitionEnabledWithoutRestart(bool enabled)
     {
-        ViewModel.Settings.RestartPropertyChanged -= OnRestartPropertyChanged;
-        try
-        {
-            ViewModel.Settings.EnableFaceRecognition = enabled;
-        }
-        finally
-        {
-            ViewModel.Settings.RestartPropertyChanged += OnRestartPropertyChanged;
-        }
+        RunWithoutRestartPrompt(() => ViewModel.Settings.EnableFaceRecognition = enabled);
     }
 
     private async void OnDownloadFaceModelsClick(object? sender, RoutedEventArgs e)
@@ -751,17 +791,7 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
 
     private void SetWindowsHelloEnabledWithoutRestart(bool enabled)
     {
-        // Only suppress this property's synchronous notification. Never keep the shared
-        // restart listener detached while awaiting Windows or a dialog.
-        ViewModel.Settings.RestartPropertyChanged -= OnRestartPropertyChanged;
-        try
-        {
-            ViewModel.Settings.EnableWindowsHello = enabled;
-        }
-        finally
-        {
-            ViewModel.Settings.RestartPropertyChanged += OnRestartPropertyChanged;
-        }
+        RunWithoutRestartPrompt(() => ViewModel.Settings.EnableWindowsHello = enabled);
     }
 
     private async void OnDownloadFfmpegClick(object? sender, RoutedEventArgs e)
@@ -833,219 +863,6 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
         RequestRestart();
     }
 
-
-    private void OnFloatingWindowConfigChanged(object? sender, RoutedEventArgs e)
-    {
-        ViewModel.RefreshFloatingTriggers();
-        IAppHost.GetService<FloatingWindowService>().UpdateWindowState();
-    }
-
-    private Point? _floatingDragStartPoint;
-    private Border? _floatingDragSourceBorder;
-    private PointerPressedEventArgs? _floatingDragPressedArgs;
-    private static readonly DataFormat<string> FloatingTriggerButtonIdFormat =
-        DataFormat.CreateStringApplicationFormat("FloatingTriggerButtonId");
-
-    private void OnAddFloatingTriggerRowClick(object? sender, RoutedEventArgs e)
-    {
-        ViewModel.AddFloatingTriggerRow();
-    }
-
-    private void OnRemoveFloatingTriggerRowClick(object? sender, RoutedEventArgs e)
-    {
-        if (sender is not Control { DataContext: FloatingTriggerRow row })
-        {
-            return;
-        }
-
-        if (ViewModel.FloatingTriggerRows.Count <= 1)
-        {
-            //this.ShowWarningToast("至少需要保留 1 行。");
-            return;
-        }
-
-        _ = ViewModel.RemoveFloatingTriggerRow(row);
-    }
-
-    private void OnFloatingTriggerItemPointerPressed(object? sender, PointerPressedEventArgs e)
-    {
-        if (sender is not Border border || !e.GetCurrentPoint(border).Properties.IsLeftButtonPressed)
-        {
-            return;
-        }
-
-        _floatingDragSourceBorder = border;
-        _floatingDragStartPoint = e.GetPosition(border);
-        _floatingDragPressedArgs = e;
-        e.Handled = e.Pointer.Type is PointerType.Touch or PointerType.Pen;
-    }
-
-    private void OnFloatingTriggerItemPointerReleased(object? sender, PointerReleasedEventArgs e)
-    {
-        _floatingDragSourceBorder = null;
-        _floatingDragStartPoint = null;
-        _floatingDragPressedArgs = null;
-    }
-
-    private async void OnFloatingTriggerItemPointerMoved(object? sender, PointerEventArgs e)
-    {
-        if (sender is not Border border || _floatingDragSourceBorder != border || _floatingDragStartPoint == null)
-        {
-            return;
-        }
-
-        if (!e.GetCurrentPoint(border).Properties.IsLeftButtonPressed)
-        {
-            return;
-        }
-
-        var now = e.GetPosition(border);
-        if (Math.Abs(now.X - _floatingDragStartPoint.Value.X) + Math.Abs(now.Y - _floatingDragStartPoint.Value.Y) < 4)
-        {
-            return;
-        }
-
-        if (border.Tag is not string buttonId || string.IsNullOrWhiteSpace(buttonId))
-        {
-            return;
-        }
-
-        if (_floatingDragPressedArgs == null)
-        {
-            return;
-        }
-
-        var data = new DataTransfer();
-        data.Add(DataTransferItem.Create(FloatingTriggerButtonIdFormat, buttonId));
-
-        _floatingDragSourceBorder = null;
-        _floatingDragStartPoint = null;
-        await DragDrop.DoDragDropAsync(_floatingDragPressedArgs, data, DragDropEffects.Move);
-        _floatingDragPressedArgs = null;
-        e.Handled = e.Pointer.Type is PointerType.Touch or PointerType.Pen;
-    }
-
-    private static bool TryGetDragButtonId(DragEventArgs e, out string buttonId)
-    {
-        buttonId = e.DataTransfer.TryGetValue(FloatingTriggerButtonIdFormat) ?? string.Empty;
-        return !string.IsNullOrWhiteSpace(buttonId);
-    }
-
-    private int GetRowIndexFromControl(Control? control)
-    {
-        var current = control;
-        while (current != null)
-        {
-            if (current.DataContext is FloatingTriggerRow row)
-            {
-                return ViewModel.FloatingTriggerRows.IndexOf(row);
-            }
-
-            current = current.GetVisualParent() as Control;
-        }
-
-        return -1;
-    }
-
-    private int GetRowInsertIndex(Control sender, FloatingTriggerRow row, DragEventArgs e)
-    {
-        if (row.Buttons.Count == 0)
-        {
-            return 0;
-        }
-
-        var pointer = e.GetPosition(sender);
-        var itemsControl = sender as ItemsControl
-                           ?? sender.GetVisualDescendants()
-                               .OfType<ItemsControl>()
-                               .FirstOrDefault(x => ReferenceEquals(x.ItemsSource, row.Buttons));
-        if (itemsControl == null)
-        {
-            return row.Buttons.Count;
-        }
-
-        for (var i = 0; i < row.Buttons.Count; i++)
-        {
-            var container = itemsControl.ContainerFromIndex(i);
-            var topLeft = container?.TranslatePoint(new Point(0, 0), sender);
-            if (topLeft == null)
-            {
-                continue;
-            }
-
-            var center = topLeft.Value.X + container!.Bounds.Width / 2;
-            if (pointer.X <= center)
-            {
-                return i;
-            }
-        }
-
-        return row.Buttons.Count;
-    }
-
-    private void OnFloatingTriggerRowDragOver(object? sender, DragEventArgs e)
-    {
-        e.DragEffects = TryGetDragButtonId(e, out _) ? DragDropEffects.Move : DragDropEffects.None;
-        e.Handled = true;
-    }
-
-    private void OnFloatingTriggerRowDrop(object? sender, DragEventArgs e)
-    {
-        if (!TryGetDragButtonId(e, out var buttonId) || sender is not Control senderControl)
-        {
-            return;
-        }
-
-        var rowIndex = GetRowIndexFromControl(senderControl);
-        if (rowIndex < 0)
-        {
-            return;
-        }
-
-        var row = ViewModel.FloatingTriggerRows[rowIndex];
-        var insertIndex = GetRowInsertIndex(senderControl, row, e);
-        ViewModel.MoveFloatingTrigger(buttonId, rowIndex, insertIndex);
-    }
-
-    private void OnFloatingTriggerItemDragOver(object? sender, DragEventArgs e)
-    {
-        e.DragEffects = TryGetDragButtonId(e, out _) ? DragDropEffects.Move : DragDropEffects.None;
-        e.Handled = true;
-    }
-
-    private void OnFloatingTriggerItemDrop(object? sender, DragEventArgs e)
-    {
-        if (sender is not Border border || border.DataContext is not FloatingTriggerItem targetItem)
-        {
-            return;
-        }
-
-        if (!TryGetDragButtonId(e, out var buttonId))
-        {
-            return;
-        }
-
-        var rowIndex = GetRowIndexFromControl(border);
-        if (rowIndex < 0)
-        {
-            return;
-        }
-
-        var row = ViewModel.FloatingTriggerRows[rowIndex];
-        var targetIndex = row.Buttons.IndexOf(targetItem);
-        if (targetIndex < 0)
-        {
-            return;
-        }
-
-        var pos = e.GetPosition(border);
-        if (pos.X > border.Bounds.Width / 2)
-        {
-            targetIndex += 1;
-        }
-
-        ViewModel.MoveFloatingTrigger(buttonId, rowIndex, targetIndex);
-    }
 
     private static void RestartClassIsland()
     {

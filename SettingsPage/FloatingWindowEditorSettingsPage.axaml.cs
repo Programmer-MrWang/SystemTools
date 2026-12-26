@@ -46,19 +46,14 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
         DataContext = this;
         InitializeComponent();
         UpdateLiquidGlassSettingsAvailability();
-
-        ViewModel.RefreshFloatingWindowProfiles();
-        ViewModel.RefreshFloatingTriggers();
-        ViewModel.CurrentFloatingWindowProfile.PropertyChanged += OnProfilePropertyChanged;
-        ViewModel.Settings.PropertyChanged += OnSettingsPropertyChanged;
-        ViewModel.ProfileChanged += OnViewModelProfileChanged;
-
-        RegisterHidingRulesEvents();
     }
 
     public SystemToolsSettingsViewModel ViewModel { get; }
 
-    private bool _isDisposed;
+    private bool _isEventsAttached;
+    private bool _isSynchronizingProfiles;
+    private FloatingWindowProfile? _subscribedProfile;
+    private INotifyPropertyChanged? _subscribedHidingRules;
 
     private Point? _floatingDragStartPoint;
     private Border? _floatingDragSourceBorder;
@@ -78,29 +73,113 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
 
     private Ruleset? _currentDrawerRuleset;
     private readonly List<INotifyPropertyChanged> _rulesetPropertyListeners = new();
+    private readonly List<INotifyCollectionChanged> _rulesetGroupCollections = new();
+    private readonly List<INotifyCollectionChanged> _rulesetRuleCollections = new();
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        AttachPageEventListeners(refreshUiState: true);
+    }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        DetachPageEventListeners(clearDrawerAndDrag: true);
         base.OnDetachedFromVisualTree(e);
+    }
 
-        if (_isDisposed)
+    internal void AttachPageEventListeners(bool refreshUiState = false)
+    {
+        if (_isEventsAttached)
         {
             return;
         }
 
-        ViewModel.CurrentFloatingWindowProfile.PropertyChanged -= OnProfilePropertyChanged;
+        _isEventsAttached = true;
+
+        if (refreshUiState)
+        {
+            _isSynchronizingProfiles = true;
+            try
+            {
+                ViewModel.RefreshFloatingWindowProfiles();
+                ViewModel.ActivateFloatingWindowSync();
+            }
+            finally
+            {
+                _isSynchronizingProfiles = false;
+            }
+        }
+        else
+        {
+            ViewModel.ActivateFloatingWindowSync();
+        }
+
+        AttachProfilePropertyChanged();
+        ViewModel.Settings.PropertyChanged += OnSettingsPropertyChanged;
+        ViewModel.ProfileChanged += OnViewModelProfileChanged;
+        RegisterHidingRulesEvents();
+
+        if (refreshUiState)
+        {
+            UpdateLiquidGlassSettingsAvailability();
+        }
+    }
+
+    internal void DetachPageEventListeners(bool clearDrawerAndDrag = false)
+    {
+        _isEventsAttached = false;
+
+        DetachProfilePropertyChanged();
         ViewModel.Settings.PropertyChanged -= OnSettingsPropertyChanged;
         ViewModel.ProfileChanged -= OnViewModelProfileChanged;
-
         UnregisterHidingRulesEvents();
         DetachRulesetListeners();
 
-        ViewModel.Dispose();
-        _isDisposed = true;
+        if (clearDrawerAndDrag)
+        {
+            CleanupDrawerControls();
+            _currentButtonTarget = null;
+            _currentRowTarget = null;
+            _floatingDragSourceBorder = null;
+            _floatingDragStartPoint = null;
+            _floatingDragPressedArgs = null;
+        }
+
+        ViewModel.DeactivateFloatingWindowSync();
+    }
+
+    private void AttachProfilePropertyChanged()
+    {
+        var current = ViewModel.CurrentFloatingWindowProfile;
+        if (ReferenceEquals(_subscribedProfile, current))
+        {
+            return;
+        }
+
+        DetachProfilePropertyChanged();
+        _subscribedProfile = current;
+        _subscribedProfile.PropertyChanged += OnProfilePropertyChanged;
+    }
+
+    private void DetachProfilePropertyChanged()
+    {
+        if (_subscribedProfile == null)
+        {
+            return;
+        }
+
+        _subscribedProfile.PropertyChanged -= OnProfilePropertyChanged;
+        _subscribedProfile = null;
     }
 
     private void OnProfilePropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (!_isEventsAttached)
+        {
+            return;
+        }
+
         if (e.PropertyName is nameof(FloatingWindowProfile.FloatingWindowHorizontal))
         {
             IAppHost.GetService<FloatingWindowService>().ProfileManager.SaveProfile();
@@ -110,31 +189,50 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
 
     public void ReattachProfilePropertyChanged()
     {
-        ViewModel.CurrentFloatingWindowProfile.PropertyChanged -= OnProfilePropertyChanged;
-        ViewModel.CurrentFloatingWindowProfile.PropertyChanged += OnProfilePropertyChanged;
-
+        DetachProfilePropertyChanged();
         UnregisterHidingRulesEvents();
+        if (!_isEventsAttached)
+        {
+            return;
+        }
+
+        AttachProfilePropertyChanged();
         RegisterHidingRulesEvents();
     }
 
     private void RegisterHidingRulesEvents()
     {
-        if (ViewModel.Settings.FloatingWindowRuleset is INotifyPropertyChanged hidingRules)
+        var current = ViewModel.Settings.FloatingWindowRuleset as INotifyPropertyChanged;
+        if (ReferenceEquals(_subscribedHidingRules, current))
         {
-            hidingRules.PropertyChanged += OnHidingRulesPropertyChanged;
+            return;
+        }
+
+        UnregisterHidingRulesEvents();
+        if (current != null)
+        {
+            _subscribedHidingRules = current;
+            _subscribedHidingRules.PropertyChanged += OnHidingRulesPropertyChanged;
         }
     }
 
     private void UnregisterHidingRulesEvents()
     {
-        if (ViewModel.Settings.FloatingWindowRuleset is INotifyPropertyChanged hidingRules)
+        if (_subscribedHidingRules == null)
         {
-            hidingRules.PropertyChanged -= OnHidingRulesPropertyChanged;
+            return;
         }
+
+        _subscribedHidingRules.PropertyChanged -= OnHidingRulesPropertyChanged;
+        _subscribedHidingRules = null;
     }
 
     private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (!_isEventsAttached)
+        {
+            return;
+        }
         if (e.PropertyName is nameof(MainConfigData.FloatingWindowAppearanceStyle)
             or nameof(MainConfigData.FloatingWindowTheme))
         {
@@ -186,12 +284,17 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
 
     private void OnViewModelProfileChanged(object? sender, EventArgs e)
     {
+        if (!_isEventsAttached)
+        {
+            return;
+        }
+
         ReattachProfilePropertyChanged();
     }
 
     private void OnHidingRulesPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (IsRulesetStateProperty(e.PropertyName))
+        if (!_isEventsAttached || IsRulesetStateProperty(e.PropertyName))
         {
             return;
         }
@@ -223,7 +326,9 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
 
     private void OnFloatingWindowProfileSelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
-        if (sender is not ComboBox comboBox || comboBox.SelectedItem is not string profileName)
+        if (!_isEventsAttached || _isSynchronizingProfiles ||
+            sender is not ComboBox comboBox || comboBox.SelectedItem is not string profileName ||
+            string.Equals(profileName, ViewModel.CurrentFloatingWindowProfileName, StringComparison.Ordinal))
         {
             return;
         }
@@ -343,12 +448,36 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
         OpenRulesetDrawer(config.FloatingWindowRuleset, true, config.FloatingWindowRulesetEnabled);
     }
 
+    private void CleanupDrawerControls()
+    {
+        if (_drawerIsVisibleToggle != null)
+        {
+            _drawerIsVisibleToggle.IsCheckedChanged -= OnDrawerIsVisibleChanged;
+            _drawerIsVisibleToggle = null;
+        }
+
+        if (_drawerHideOnRuleToggle != null)
+        {
+            _drawerHideOnRuleToggle.IsCheckedChanged -= OnDrawerHideOnRuleChanged;
+            _drawerHideOnRuleToggle = null;
+        }
+
+        if (_drawerRulesetControl != null)
+        {
+            _drawerRulesetControl.ClearValue(RulesetControl.RulesetProperty);
+            _drawerRulesetControl = null;
+        }
+
+        DetachRulesetListeners();
+        Resources.Remove("RulesetDrawerContent");
+    }
+
     /// <summary>
     /// 打开规则集 Drawer
     /// </summary>
     private void OpenRulesetDrawer(ClassIsland.Core.Models.Ruleset.Ruleset ruleset, bool isVisible, bool hideOnRule)
     {
-        DetachRulesetListeners();
+        CleanupDrawerControls();
 
         var panel = new StackPanel { Spacing = 8, Margin = new Thickness(0, 8, 0, 0) };
 
@@ -480,11 +609,13 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
 
         AddRulesetPropertyListener(ruleset);
         ruleset.Groups.CollectionChanged += OnRulesetGroupsCollectionChanged;
+        _rulesetGroupCollections.Add(ruleset.Groups);
 
         foreach (var group in ruleset.Groups)
         {
             AddRulesetPropertyListener(group);
             group.Rules.CollectionChanged += OnRulesetRulesCollectionChanged;
+            _rulesetRuleCollections.Add(group.Rules);
             foreach (var rule in group.Rules)
             {
                 AddRulesetPropertyListener(rule);
@@ -500,15 +631,19 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
         }
         _rulesetPropertyListeners.Clear();
 
-        if (_currentDrawerRuleset != null)
+        foreach (var groups in _rulesetGroupCollections)
         {
-            _currentDrawerRuleset.Groups.CollectionChanged -= OnRulesetGroupsCollectionChanged;
-            foreach (var group in _currentDrawerRuleset.Groups)
-            {
-                group.Rules.CollectionChanged -= OnRulesetRulesCollectionChanged;
-            }
-            _currentDrawerRuleset = null;
+            groups.CollectionChanged -= OnRulesetGroupsCollectionChanged;
         }
+        _rulesetGroupCollections.Clear();
+
+        foreach (var rules in _rulesetRuleCollections)
+        {
+            rules.CollectionChanged -= OnRulesetRulesCollectionChanged;
+        }
+        _rulesetRuleCollections.Clear();
+
+        _currentDrawerRuleset = null;
     }
 
     private void AddRulesetPropertyListener(INotifyPropertyChanged listener)
@@ -526,7 +661,7 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
 
     private void OnRulesetPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (IsRulesetStateProperty(e.PropertyName))
+        if (!_isEventsAttached || IsRulesetStateProperty(e.PropertyName))
         {
             return;
         }
@@ -538,7 +673,7 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
 
     private void OnRulesetGroupsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        if (_currentDrawerRuleset == null)
+        if (!_isEventsAttached || _currentDrawerRuleset == null)
         {
             return;
         }
@@ -554,7 +689,7 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
 
     private void OnRulesetRulesCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        if (_currentDrawerRuleset == null)
+        if (!_isEventsAttached || _currentDrawerRuleset == null)
         {
             return;
         }
@@ -626,6 +761,11 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
 
         Avalonia.Threading.Dispatcher.UIThread.Post(() =>
         {
+            if (!_isEventsAttached)
+            {
+                return;
+            }
+
             if (ViewModel.FloatingTriggerRows.Count == 0)
             {
                 ViewModel.AddFloatingTriggerRow();

@@ -516,6 +516,11 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
                 rowConfigs.Add(new RowRulesetConfig());
                 needSave = true;
             }
+            if (rowConfigs[rowIndex] == null)
+            {
+                rowConfigs[rowIndex] = new RowRulesetConfig();
+                needSave = true;
+            }
             var vmRow = new FloatingTriggerRow
             {
                 RowIndex = rowIndex + 1,
@@ -561,6 +566,11 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
             if (rowConfigs.Count == 0)
             {
                 rowConfigs.Add(new RowRulesetConfig());
+                needSave = true;
+            }
+            else if (rowConfigs[0] == null)
+            {
+                rowConfigs[0] = new RowRulesetConfig();
                 needSave = true;
             }
             var emptyRow = new FloatingTriggerRow
@@ -619,10 +629,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
 
     public void AddFloatingTriggerRow()
     {
-        var profile = CurrentFloatingWindowProfile;
-        var rowRulesets = profile.FloatingWindowRowRulesets;
         var newRowRuleset = new RowRulesetConfig();
-        rowRulesets.Add(newRowRuleset);
         var newRow = new FloatingTriggerRow
         {
             RowIndex = FloatingTriggerRows.Count + 1,
@@ -639,11 +646,8 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
 
     public void InsertFloatingTriggerRow(int insertIndex)
     {
-        var profile = CurrentFloatingWindowProfile;
-        var rowRulesets = profile.FloatingWindowRowRulesets;
         insertIndex = Math.Clamp(insertIndex, 0, FloatingTriggerRows.Count);
         var newRowRuleset = new RowRulesetConfig();
-        rowRulesets.Insert(insertIndex, newRowRuleset);
         var newRow = new FloatingTriggerRow
         {
             RowIndex = insertIndex + 1,
@@ -813,43 +817,39 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
             profile.FloatingWindowButtonOrder = newOrder;
         }
 
-        // 同步行规则集：确保 FloatingWindowRowRulesets 与行数一致
-        var rowRulesets = profile.FloatingWindowRowRulesets;
-        while (rowRulesets.Count < FloatingTriggerRows.Count)
+        // 以 FloatingTriggerRows 为单一真源重建行规则集，避免删除非末行时末尾截断造成规则串位
+        var desiredRowRulesets = new List<RowRulesetConfig>(FloatingTriggerRows.Count);
+        foreach (var vmRow in FloatingTriggerRows)
         {
-            rowRulesets.Add(new RowRulesetConfig());
-        }
-        while (rowRulesets.Count > FloatingTriggerRows.Count)
-        {
-            // 注销被移除行规则集的事件
-            var removedRowRuleset = rowRulesets[rowRulesets.Count - 1];
-            removedRowRuleset.PropertyChanged -= OnRowRulesetPropertyChanged;
-            if (removedRowRuleset.HidingRules is INotifyPropertyChanged removedHidingRules)
+            if (vmRow.RowRuleset == null)
             {
-                removedHidingRules.PropertyChanged -= OnRowRulesetPropertyChanged;
+                var created = new RowRulesetConfig();
+                created.PropertyChanged += OnRowRulesetPropertyChanged;
+                if (created.HidingRules is INotifyPropertyChanged createdHidingRules)
+                {
+                    createdHidingRules.PropertyChanged += OnRowRulesetPropertyChanged;
+                }
+                vmRow.RowRuleset = created;
             }
-            rowRulesets.RemoveAt(rowRulesets.Count - 1);
+            desiredRowRulesets.Add(vmRow.RowRuleset);
         }
-        // 同步每行的 RowRuleset 引用（确保ViewModel中的修改反映到profile）
-        for (int i = 0; i < FloatingTriggerRows.Count; i++)
+
+        var retainedRowRulesets = new HashSet<RowRulesetConfig>(desiredRowRulesets, ReferenceEqualityComparer.Instance);
+        foreach (var oldRuleset in profile.FloatingWindowRowRulesets)
         {
-            var vmRow = FloatingTriggerRows[i];
-            if (!ReferenceEquals(vmRow.RowRuleset, rowRulesets[i]))
+            if (oldRuleset == null || retainedRowRulesets.Contains(oldRuleset))
             {
-                // RowRuleset 引用变更时，重新注册事件
-                vmRow.RowRuleset.PropertyChanged -= OnRowRulesetPropertyChanged;
-                if (vmRow.RowRuleset.HidingRules is INotifyPropertyChanged oldHidingRules)
-                {
-                    oldHidingRules.PropertyChanged -= OnRowRulesetPropertyChanged;
-                }
-                vmRow.RowRuleset = rowRulesets[i];
-                vmRow.RowRuleset.PropertyChanged += OnRowRulesetPropertyChanged;
-                if (vmRow.RowRuleset.HidingRules is INotifyPropertyChanged newHidingRules)
-                {
-                    newHidingRules.PropertyChanged += OnRowRulesetPropertyChanged;
-                }
+                continue;
+            }
+
+            oldRuleset.PropertyChanged -= OnRowRulesetPropertyChanged;
+            if (oldRuleset.HidingRules is INotifyPropertyChanged oldHidingRules)
+            {
+                oldHidingRules.PropertyChanged -= OnRowRulesetPropertyChanged;
             }
         }
+
+        profile.FloatingWindowRowRulesets = desiredRowRulesets;
 
         // 清理不再使用的按钮规则集配置
         var usedButtonIds = new HashSet<string>(newOrder);

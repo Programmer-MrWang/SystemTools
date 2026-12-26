@@ -127,6 +127,13 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
     private readonly MainConfigHandler _configHandler;
     private readonly FloatingWindowService _floatingWindowService;
     private readonly EventHandler _entriesChangedHandler;
+    private volatile bool _isFloatingWindowSyncActive;
+    private int _floatingSyncGeneration;
+    private bool _isEntriesChangedSubscribed;
+    private readonly Dictionary<RowRulesetConfig, INotifyPropertyChanged?> _rowRulesetSubscriptions =
+        new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<ButtonRulesetConfig, INotifyPropertyChanged?> _buttonRulesetSubscriptions =
+        new(ReferenceEqualityComparer.Instance);
 
     [ObservableProperty] private ObservableCollection<FloatingTriggerRow> _floatingTriggerRows = new();
     [ObservableProperty] private bool _hasFloatingTriggerEntries;
@@ -177,9 +184,194 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
         _configHandler = configHandler;
         _floatingWindowService = floatingWindowService;
         _settings = configHandler.Data;
-        _entriesChangedHandler = (_, _) => Dispatcher.UIThread.Post(RefreshFloatingTriggers);
-        _floatingWindowService.EntriesChanged += _entriesChangedHandler;
+        _entriesChangedHandler = OnFloatingWindowEntriesChanged;
         _selectedSpeechRecognitionModel = SpeechRecognitionModels[0];
+    }
+
+    public string CurrentFloatingWindowProfileName => _floatingWindowService.ProfileManager.CurrentProfileName;
+
+    public void ActivateFloatingWindowSync()
+    {
+        if (_isFloatingWindowSyncActive)
+        {
+            return;
+        }
+
+        Interlocked.Increment(ref _floatingSyncGeneration);
+        _isFloatingWindowSyncActive = true;
+        if (!_isEntriesChangedSubscribed)
+        {
+            _floatingWindowService.EntriesChanged += _entriesChangedHandler;
+            _isEntriesChangedSubscribed = true;
+        }
+
+        RefreshFloatingTriggers();
+    }
+
+    public void DeactivateFloatingWindowSync()
+    {
+        _isFloatingWindowSyncActive = false;
+        Interlocked.Increment(ref _floatingSyncGeneration);
+
+        if (_isEntriesChangedSubscribed)
+        {
+            _floatingWindowService.EntriesChanged -= _entriesChangedHandler;
+            _isEntriesChangedSubscribed = false;
+        }
+
+        DetachAllRulesetListeners();
+    }
+
+    private void OnFloatingWindowEntriesChanged(object? sender, EventArgs e)
+    {
+        var generation = Volatile.Read(ref _floatingSyncGeneration);
+        if (!_isFloatingWindowSyncActive)
+        {
+            return;
+        }
+
+        Dispatcher.UIThread.Post(() => TryRefreshFloatingTriggersForGeneration(generation));
+    }
+
+    internal bool TryRefreshFloatingTriggersForGeneration(int expectedGeneration)
+    {
+        if (!_isFloatingWindowSyncActive ||
+            Volatile.Read(ref _floatingSyncGeneration) != expectedGeneration)
+        {
+            return false;
+        }
+
+        RefreshFloatingTriggers();
+        return true;
+    }
+
+    private void AttachRowRulesetListeners(RowRulesetConfig? config)
+    {
+        if (config == null || !_isFloatingWindowSyncActive)
+        {
+            return;
+        }
+
+        var currentHidingRules = config.HidingRules as INotifyPropertyChanged;
+        if (_rowRulesetSubscriptions.TryGetValue(config, out var trackedHidingRules))
+        {
+            if (ReferenceEquals(trackedHidingRules, currentHidingRules))
+            {
+                return;
+            }
+
+            if (trackedHidingRules != null)
+            {
+                trackedHidingRules.PropertyChanged -= OnRowRulesetPropertyChanged;
+            }
+
+            if (currentHidingRules != null)
+            {
+                currentHidingRules.PropertyChanged += OnRowRulesetPropertyChanged;
+            }
+
+            _rowRulesetSubscriptions[config] = currentHidingRules;
+            return;
+        }
+
+        config.PropertyChanged += OnRowRulesetPropertyChanged;
+        if (currentHidingRules != null)
+        {
+            currentHidingRules.PropertyChanged += OnRowRulesetPropertyChanged;
+        }
+
+        _rowRulesetSubscriptions[config] = currentHidingRules;
+    }
+
+    private void DetachRowRulesetListeners(RowRulesetConfig? config)
+    {
+        if (config == null || !_rowRulesetSubscriptions.Remove(config, out var trackedHidingRules))
+        {
+            return;
+        }
+
+        config.PropertyChanged -= OnRowRulesetPropertyChanged;
+        if (trackedHidingRules != null)
+        {
+            trackedHidingRules.PropertyChanged -= OnRowRulesetPropertyChanged;
+        }
+    }
+
+    private void AttachButtonRulesetListeners(ButtonRulesetConfig? config)
+    {
+        if (config == null || !_isFloatingWindowSyncActive)
+        {
+            return;
+        }
+
+        var currentHidingRules = config.HidingRules as INotifyPropertyChanged;
+        if (_buttonRulesetSubscriptions.TryGetValue(config, out var trackedHidingRules))
+        {
+            if (ReferenceEquals(trackedHidingRules, currentHidingRules))
+            {
+                return;
+            }
+
+            if (trackedHidingRules != null)
+            {
+                trackedHidingRules.PropertyChanged -= OnButtonConfigPropertyChanged;
+            }
+
+            if (currentHidingRules != null)
+            {
+                currentHidingRules.PropertyChanged += OnButtonConfigPropertyChanged;
+            }
+
+            _buttonRulesetSubscriptions[config] = currentHidingRules;
+            return;
+        }
+
+        config.PropertyChanged += OnButtonConfigPropertyChanged;
+        if (currentHidingRules != null)
+        {
+            currentHidingRules.PropertyChanged += OnButtonConfigPropertyChanged;
+        }
+
+        _buttonRulesetSubscriptions[config] = currentHidingRules;
+    }
+
+    private void DetachButtonRulesetListeners(ButtonRulesetConfig? config)
+    {
+        if (config == null || !_buttonRulesetSubscriptions.Remove(config, out var trackedHidingRules))
+        {
+            return;
+        }
+
+        config.PropertyChanged -= OnButtonConfigPropertyChanged;
+        if (trackedHidingRules != null)
+        {
+            trackedHidingRules.PropertyChanged -= OnButtonConfigPropertyChanged;
+        }
+    }
+
+    private void DetachAllRulesetListeners()
+    {
+        foreach (var (config, hidingRules) in _rowRulesetSubscriptions)
+        {
+            config.PropertyChanged -= OnRowRulesetPropertyChanged;
+            if (hidingRules != null)
+            {
+                hidingRules.PropertyChanged -= OnRowRulesetPropertyChanged;
+            }
+        }
+
+        _rowRulesetSubscriptions.Clear();
+
+        foreach (var (config, hidingRules) in _buttonRulesetSubscriptions)
+        {
+            config.PropertyChanged -= OnButtonConfigPropertyChanged;
+            if (hidingRules != null)
+            {
+                hidingRules.PropertyChanged -= OnButtonConfigPropertyChanged;
+            }
+        }
+
+        _buttonRulesetSubscriptions.Clear();
     }
 
     public void InitializeFeatureItems()
@@ -487,22 +679,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
         }
 
         // 注销旧对象上的事件处理程序，避免重复注册和内存泄漏
-        foreach (var oldRow in FloatingTriggerRows)
-        {
-            oldRow.RowRuleset.PropertyChanged -= OnRowRulesetPropertyChanged;
-            if (oldRow.RowRuleset.HidingRules is INotifyPropertyChanged oldRowHidingRules)
-            {
-                oldRowHidingRules.PropertyChanged -= OnRowRulesetPropertyChanged;
-            }
-            foreach (var oldItem in oldRow.Buttons)
-            {
-                oldItem.Config.PropertyChanged -= OnButtonConfigPropertyChanged;
-                if (oldItem.Config.HidingRules is INotifyPropertyChanged oldBtnHidingRules)
-                {
-                    oldBtnHidingRules.PropertyChanged -= OnButtonConfigPropertyChanged;
-                }
-            }
-        }
+        DetachAllRulesetListeners();
 
         // 构建已配置的行显示
         FloatingTriggerRows.Clear();
@@ -526,11 +703,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
                 RowIndex = rowIndex + 1,
                 RowRuleset = rowConfigs[rowIndex]
             };
-            vmRow.RowRuleset.PropertyChanged += OnRowRulesetPropertyChanged;
-            if (vmRow.RowRuleset.HidingRules is INotifyPropertyChanged rowHidingRules)
-            {
-                rowHidingRules.PropertyChanged += OnRowRulesetPropertyChanged;
-            }
+            AttachRowRulesetListeners(vmRow.RowRuleset);
             foreach (var id in row)
             {
                 if (!entries.TryGetValue(id, out var entry))
@@ -550,11 +723,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
                     ButtonName = entry.LayoutName,
                     Config = btnConfig
                 };
-                item.Config.PropertyChanged += OnButtonConfigPropertyChanged;
-                if (item.Config.HidingRules is INotifyPropertyChanged btnHidingRules)
-                {
-                    btnHidingRules.PropertyChanged += OnButtonConfigPropertyChanged;
-                }
+                AttachButtonRulesetListeners(item.Config);
                 vmRow.Buttons.Add(item);
             }
             FloatingTriggerRows.Add(vmRow);
@@ -578,11 +747,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
                 RowIndex = 1,
                 RowRuleset = rowConfigs[0]
             };
-            emptyRow.RowRuleset.PropertyChanged += OnRowRulesetPropertyChanged;
-            if (emptyRow.RowRuleset.HidingRules is INotifyPropertyChanged emptyRowHidingRules)
-            {
-                emptyRowHidingRules.PropertyChanged += OnRowRulesetPropertyChanged;
-            }
+            AttachRowRulesetListeners(emptyRow.RowRuleset);
             FloatingTriggerRows.Add(emptyRow);
         }
 
@@ -596,6 +761,16 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
 
     private void OnButtonConfigPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (!_isFloatingWindowSyncActive)
+        {
+            return;
+        }
+
+        if (e.PropertyName == nameof(ButtonRulesetConfig.HidingRules) && sender is ButtonRulesetConfig btnConfig)
+        {
+            AttachButtonRulesetListeners(btnConfig);
+        }
+
         // 规则集求值时会写入 State（Ruleset/RuleGroup/Rule），避免因此递归触发通知
         if (IsRulesetStateProperty(e.PropertyName))
         {
@@ -609,6 +784,16 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
 
     private void OnRowRulesetPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (!_isFloatingWindowSyncActive)
+        {
+            return;
+        }
+
+        if (e.PropertyName == nameof(RowRulesetConfig.HidingRules) && sender is RowRulesetConfig rowConfig)
+        {
+            AttachRowRulesetListeners(rowConfig);
+        }
+
         // 规则集求值时会写入 State（Ruleset/RuleGroup/Rule），避免因此递归触发通知
         if (IsRulesetStateProperty(e.PropertyName))
         {
@@ -635,11 +820,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
             RowIndex = FloatingTriggerRows.Count + 1,
             RowRuleset = newRowRuleset
         };
-        newRow.RowRuleset.PropertyChanged += OnRowRulesetPropertyChanged;
-        if (newRow.RowRuleset.HidingRules is INotifyPropertyChanged rowHidingRules)
-        {
-            rowHidingRules.PropertyChanged += OnRowRulesetPropertyChanged;
-        }
+        AttachRowRulesetListeners(newRow.RowRuleset);
         FloatingTriggerRows.Add(newRow);
         PersistFloatingTriggerRows();
     }
@@ -653,11 +834,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
             RowIndex = insertIndex + 1,
             RowRuleset = newRowRuleset
         };
-        newRow.RowRuleset.PropertyChanged += OnRowRulesetPropertyChanged;
-        if (newRow.RowRuleset.HidingRules is INotifyPropertyChanged rowHidingRules)
-        {
-            rowHidingRules.PropertyChanged += OnRowRulesetPropertyChanged;
-        }
+        AttachRowRulesetListeners(newRow.RowRuleset);
         FloatingTriggerRows.Insert(insertIndex, newRow);
 
         // 重新计算后续行的索引
@@ -678,11 +855,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
         }
 
         // 注销被移除行的事件处理程序
-        row.RowRuleset.PropertyChanged -= OnRowRulesetPropertyChanged;
-        if (row.RowRuleset.HidingRules is INotifyPropertyChanged rowHidingRules)
-        {
-            rowHidingRules.PropertyChanged -= OnRowRulesetPropertyChanged;
-        }
+        DetachRowRulesetListeners(row.RowRuleset);
 
         var targetRow = index > 0 ? FloatingTriggerRows[index - 1] : FloatingTriggerRows[index + 1];
         foreach (var item in row.Buttons)
@@ -783,11 +956,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
             ButtonName = entry.LayoutName,
             Config = btnConfig
         };
-        item.Config.PropertyChanged += OnButtonConfigPropertyChanged;
-        if (item.Config.HidingRules is INotifyPropertyChanged btnHidingRules)
-        {
-            btnHidingRules.PropertyChanged += OnButtonConfigPropertyChanged;
-        }
+        AttachButtonRulesetListeners(item.Config);
 
         destinationRow.Buttons.Insert(targetIndex, item);
         PersistFloatingTriggerRows();
@@ -824,11 +993,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
             if (vmRow.RowRuleset == null)
             {
                 var created = new RowRulesetConfig();
-                created.PropertyChanged += OnRowRulesetPropertyChanged;
-                if (created.HidingRules is INotifyPropertyChanged createdHidingRules)
-                {
-                    createdHidingRules.PropertyChanged += OnRowRulesetPropertyChanged;
-                }
+                AttachRowRulesetListeners(created);
                 vmRow.RowRuleset = created;
             }
             desiredRowRulesets.Add(vmRow.RowRuleset);
@@ -842,11 +1007,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
                 continue;
             }
 
-            oldRuleset.PropertyChanged -= OnRowRulesetPropertyChanged;
-            if (oldRuleset.HidingRules is INotifyPropertyChanged oldHidingRules)
-            {
-                oldHidingRules.PropertyChanged -= OnRowRulesetPropertyChanged;
-            }
+            DetachRowRulesetListeners(oldRuleset);
         }
 
         profile.FloatingWindowRowRulesets = desiredRowRulesets;
@@ -856,6 +1017,10 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
         var staleButtonIds = profile.FloatingWindowButtonRulesets.Keys.Where(id => !usedButtonIds.Contains(id)).ToList();
         foreach (var staleId in staleButtonIds)
         {
+            if (profile.FloatingWindowButtonRulesets.TryGetValue(staleId, out var staleBtnConfig))
+            {
+                DetachButtonRulesetListeners(staleBtnConfig);
+            }
             profile.FloatingWindowButtonRulesets.Remove(staleId);
         }
 
@@ -874,7 +1039,6 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
     {
         var newName = _floatingWindowService.ProfileManager.CreateProfile(name);
         RefreshFloatingWindowProfiles();
-        SelectedFloatingWindowProfile = newName;
         SwitchFloatingWindowProfile(newName);
     }
 
@@ -885,11 +1049,15 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
             return;
         }
 
+        var isCurrentProfile =
+            string.Equals(CurrentFloatingWindowProfileName, profileName, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(SelectedFloatingWindowProfile, profileName, StringComparison.OrdinalIgnoreCase);
+
         if (_floatingWindowService.ProfileManager.RemoveProfile(profileName))
         {
             RefreshFloatingWindowProfiles();
             // 如果删除的是当前方案，切换到 Default
-            if (string.Equals(SelectedFloatingWindowProfile, profileName, StringComparison.OrdinalIgnoreCase))
+            if (isCurrentProfile)
             {
                 SwitchFloatingWindowProfile("Default");
             }
@@ -918,7 +1086,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
 
     public void Dispose()
     {
-        _floatingWindowService.EntriesChanged -= _entriesChangedHandler;
+        DeactivateFloatingWindowSync();
     }
 
     private static bool AreRowsEqual(IReadOnlyList<List<string>>? left, IReadOnlyList<List<string>> right)

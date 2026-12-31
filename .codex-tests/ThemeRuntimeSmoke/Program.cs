@@ -16,9 +16,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using SystemTools.Themes.ClassWidgets;
 
-var appDirectory = @"E:\ClassIsland2.1.1.1\app-2.1.1.1-0";
-Assembly.LoadFrom(Path.Combine(appDirectory, "ClassIsland.Core.dll"));
-Assembly.LoadFrom(Path.Combine(appDirectory, "ClassIsland.dll"));
+Assembly.LoadFrom(Path.Combine(AppContext.BaseDirectory, "ClassIsland.dll"));
 
 AppBuilder.Configure<SmokeApp>()
     .UsePlatformDetect()

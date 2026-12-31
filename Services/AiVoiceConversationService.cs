@@ -6,7 +6,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Media.Imaging;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using ClassIsland.Core;
@@ -41,7 +40,6 @@ public sealed class AiVoiceConversationService(
     MainConfigHandler configHandler,
     ClassIslandSettingsService classIslandSettingsService,
     MainWindowAreaService mainWindowAreaService,
-    MainWindowBackgroundCaptureService backgroundCaptureService,
     MainWindowTextOcclusionService mainWindowTextOcclusionService,
     IHotkeyService hotkeyService,
     ILogger<AiVoiceConversationService> logger,
@@ -135,7 +133,6 @@ public sealed class AiVoiceConversationService(
         }
 
         if (e.PropertyName is nameof(MainConfigData.AiConversationFloatingWindowStyle) or
-            nameof(MainConfigData.AiConversationLiquidGlass) or
             nameof(MainConfigData.AiConversationApprovalButtonGlass))
         {
             Dispatcher.UIThread.Post(() =>
@@ -148,133 +145,8 @@ public sealed class AiVoiceConversationService(
 
                 overlay.UpdateLiquidGlassAppearance(
                     configHandler.Data.AiConversationFloatingWindowStyle,
-                    configHandler.Data.AiConversationLiquidGlass,
                     configHandler.Data.AiConversationApprovalButtonGlass);
             });
-        }
-    }
-
-    private async Task RefreshOverlayLiquidGlassBackdropAsync(
-        AiVoiceConversationOverlayWindow targetOverlay,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            var capture = await Dispatcher.UIThread.InvokeAsync(() =>
-            {
-                if (!targetOverlay.IsVisible ||
-                    configHandler.Data.AiConversationFloatingWindowStyle != 1)
-                {
-                    return (Handle: IntPtr.Zero, Area: (System.Drawing.Rectangle?)null);
-                }
-
-                var handle = targetOverlay.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-                var scaling = Math.Max(0.1, targetOverlay.RenderScaling);
-                var width = Math.Max(1, (int)Math.Ceiling(targetOverlay.ClientSize.Width * scaling));
-                var height = Math.Max(1, (int)Math.Ceiling(targetOverlay.ClientSize.Height * scaling));
-                return (
-                    Handle: handle,
-                    Area: (System.Drawing.Rectangle?)new System.Drawing.Rectangle(
-                        targetOverlay.Position.X,
-                        targetOverlay.Position.Y,
-                        width,
-                        height));
-            });
-
-            if (capture.Handle == IntPtr.Zero || capture.Area is not { } area)
-            {
-                return;
-            }
-
-            using var frame = await Task.Run(
-                () => backgroundCaptureService.CaptureAreaAsync(area, capture.Handle, cancellationToken),
-                cancellationToken);
-            if (frame is null)
-            {
-                return;
-            }
-
-            await Dispatcher.UIThread.InvokeAsync(() =>
-            {
-                if (ReferenceEquals(_overlay, targetOverlay) &&
-                    targetOverlay.IsVisible &&
-                    configHandler.Data.AiConversationFloatingWindowStyle == 1)
-                {
-                    targetOverlay.UpdateLiquidGlassBackdrop(frame);
-                }
-            });
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-        }
-        catch (Exception ex)
-        {
-            logger.LogDebug(ex, "Unable to refresh the voice conversation liquid glass backdrop.");
-        }
-    }
-
-    private async Task RunOverlayLiquidGlassBackdropLoopAsync(
-        AiVoiceConversationOverlayWindow targetOverlay,
-        CancellationToken cancellationToken)
-    {
-        using var continuousCaptureLease = backgroundCaptureService.BeginContinuousCapture();
-        using var windowCaptureExclusionLease = await Dispatcher.UIThread.InvokeAsync(() =>
-            backgroundCaptureService.BeginExcludedWindowCapture(
-                targetOverlay.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero));
-
-        while (!cancellationToken.IsCancellationRequested)
-        {
-            await RefreshOverlayLiquidGlassBackdropAsync(targetOverlay, cancellationToken);
-            try
-            {
-                var refreshInterval = TimeSpan.FromMilliseconds(
-                    configHandler.Data.AiConversationLiquidGlass.BackdropRefreshIntervalMs);
-                await Task.Delay(refreshInterval, cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                break;
-            }
-        }
-    }
-
-    private async Task<WriteableBitmap?> CaptureInitialOverlayLiquidGlassBackdropAsync(
-        WindowInfo windowInfo,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            if (configHandler.Data.AiConversationFloatingWindowStyle != 1)
-            {
-                return null;
-            }
-
-            var scaling = Math.Max(0.1, windowInfo.RenderScaling);
-            var area = new Rectangle(
-                windowInfo.Position.X,
-                windowInfo.Position.Y,
-                Math.Max(1, (int)Math.Ceiling(windowInfo.Width * scaling)),
-                Math.Max(1, (int)Math.Ceiling(windowInfo.Height * scaling)));
-            using var frame = await backgroundCaptureService.CaptureAreaAsync(
-                area,
-                IntPtr.Zero,
-                cancellationToken);
-            if (frame is null)
-            {
-                return null;
-            }
-
-            return await Dispatcher.UIThread.InvokeAsync(() =>
-                LiquidGlassBackdropFactory.Update(frame, reusableBitmap: null));
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            logger.LogDebug(ex, "Unable to prepare the initial voice conversation liquid glass backdrop.");
-            return null;
         }
     }
 
@@ -415,14 +287,11 @@ public sealed class AiVoiceConversationService(
         IDisposable? escapeHotkeyLease = null;
         VoskSpeechService.ConversationSession? speechConversation = null;
         AiVoiceConversationOverlayWindow? overlay = null;
-        CancellationTokenSource? liquidGlassBackdropCancellation = null;
-        Task? liquidGlassBackdropTask = null;
         AiChatSettingsViewModel? chatViewModel = null;
         Control? opacitySource = null;
         EventHandler<AvaloniaPropertyChangedEventArgs>? applicationPropertyChanged = null;
         EventHandler<AvaloniaPropertyChangedEventArgs>? opacityPropertyChanged = null;
         EventHandler<VoiceListeningToggleRequestedEventArgs>? listeningToggleHandler = null;
-        WriteableBitmap? initialLiquidGlassBackdrop = null;
         var listeningGate = new ListeningGate();
         var toolApprovalWasRequested = 0;
 
@@ -450,10 +319,6 @@ public sealed class AiVoiceConversationService(
                 throw new InvalidOperationException("无法读取 ClassIsland 主界面的布局信息。");
             }
 
-            initialLiquidGlassBackdrop = await CaptureInitialOverlayLiquidGlassBackdropAsync(
-                windowInfo.Value,
-                cancellation.Token);
-
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 occlusionSuspension = mainWindowTextOcclusionService.Suspend();
@@ -467,10 +332,7 @@ public sealed class AiVoiceConversationService(
                    windowInfo.Value.Opacity,
                    windowInfo.Value.CornerRadius,
                    configHandler.Data.AiConversationFloatingWindowStyle,
-                   configHandler.Data.AiConversationLiquidGlass,
-                   configHandler.Data.AiConversationApprovalButtonGlass,
-                   initialLiquidGlassBackdrop);
-                initialLiquidGlassBackdrop = null;
+                   configHandler.Data.AiConversationApprovalButtonGlass);
                 overlay.SetStatus("你好，我是ci，请稍后……");
                 overlay.EscapePressed += OverlayOnEscapePressed;
                 listeningToggleHandler = (_, args) =>
@@ -548,14 +410,6 @@ public sealed class AiVoiceConversationService(
             });
 
             await SetOverlayStatusAsync("你好，我是ci，请稍后……", null, cancellation.Token);
-            if (overlay is not null)
-            {
-                liquidGlassBackdropCancellation = CancellationTokenSource.CreateLinkedTokenSource(
-                    cancellation.Token);
-                liquidGlassBackdropTask = RunOverlayLiquidGlassBackdropLoopAsync(
-                    overlay,
-                    liquidGlassBackdropCancellation.Token);
-            }
 
             var entranceCompletion = new TaskCompletionSource<bool>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
@@ -810,21 +664,6 @@ public sealed class AiVoiceConversationService(
                         logger.LogDebug(ex, "释放语音对话模型失败");
                     }
                 }
-
-                liquidGlassBackdropCancellation?.Cancel();
-                if (liquidGlassBackdropTask is not null)
-                {
-                    try
-                    {
-                        await liquidGlassBackdropTask;
-                    }
-                    catch (Exception ex)
-                    {
-                        logger.LogDebug(ex, "Failed to stop the voice conversation liquid glass backdrop refresh task.");
-                    }
-                }
-                liquidGlassBackdropCancellation?.Dispose();
-                initialLiquidGlassBackdrop?.Dispose();
 
                 if (chatViewModel is not null)
                 {

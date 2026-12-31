@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Reactive.Linq;
-using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -11,7 +10,6 @@ using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Media;
-using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
 using Avalonia.Styling;
 using Avalonia.Threading;
@@ -22,31 +20,19 @@ using SystemTools.ConfigHandlers;
 using SystemTools.Models;
 using SystemTools.Services;
 using SystemTools.Shared;
-using DrawingRectangle = System.Drawing.Rectangle;
+using SystemTools.Controls.Glass;
 
 namespace SystemTools.Views;
 
 public partial class AiChatFloatingWindow : Window
 {
     private const double BottomTolerance = 12;
-    private const int AdaptiveThemeRefreshStride = 8;
 
     private bool _isDisposed;
     private bool _isAtConversationBottom = true;
     private AiConversation? _displayedConversation;
     private readonly IDisposable _windowStateSubscription;
     private readonly MainConfigHandler _configHandler;
-    private readonly MainWindowBackgroundCaptureService _backgroundCaptureService;
-    private readonly DispatcherTimer _liquidGlassCaptureTimer;
-    private WriteableBitmap? _liquidGlassBackdrop;
-    private WriteableBitmap? _liquidGlassSpareBackdrop;
-    private IDisposable? _continuousCaptureLease;
-    private IDisposable? _windowCaptureExclusionLease;
-    private CancellationTokenSource? _glassCaptureCancellation;
-    private Task? _glassCaptureTask;
-    private bool _glassCaptureErrorReported;
-    private int _adaptiveThemeRefreshCount;
-    private ThemeVariant? _adaptiveThemeVariant;
 
     public static readonly DirectProperty<AiChatFloatingWindow, bool> IsLiquidGlassContentVisibleProperty =
         AvaloniaProperty.RegisterDirect<AiChatFloatingWindow, bool>(
@@ -61,10 +47,6 @@ public partial class AiChatFloatingWindow : Window
     private bool _isLiquidGlassContentVisible;
     private bool _isClassicConversationSurfaceVisible = true;
 
-    /// <summary>
-    /// True only after a liquid-glass backdrop is available for the current window.
-    /// The message templates use this to switch between the material and classic layers.
-    /// </summary>
     public bool IsLiquidGlassContentVisible
     {
         get => _isLiquidGlassContentVisible;
@@ -80,8 +62,6 @@ public partial class AiChatFloatingWindow : Window
             value);
     }
 
-    public LiquidGlassSettings ConversationGlassSettings => _configHandler.Data.AiConversationLiquidGlass;
-
     public AiChatFloatingWindow()
         : this(
             IAppHost.GetService<AiConversationStore>(),
@@ -92,8 +72,7 @@ public partial class AiChatFloatingWindow : Window
             IAppHost.GetService<MainConfigHandler>(),
             IAppHost.GetService<SystemToolsNotificationProvider>(),
             IAppHost.GetService<ClassIslandProfileAiService>(),
-            IAppHost.GetService<ClassIslandActionAiService>(),
-            IAppHost.GetService<MainWindowBackgroundCaptureService>())
+            IAppHost.GetService<ClassIslandActionAiService>())
     {
     }
 
@@ -106,11 +85,9 @@ public partial class AiChatFloatingWindow : Window
         MainConfigHandler configHandler,
         SystemToolsNotificationProvider notificationProvider,
         ClassIslandProfileAiService profileAiService,
-        ClassIslandActionAiService actionAiService,
-        MainWindowBackgroundCaptureService backgroundCaptureService)
+        ClassIslandActionAiService actionAiService)
     {
         _configHandler = configHandler;
-        _backgroundCaptureService = backgroundCaptureService;
         ViewModel = new AiChatSettingsViewModel(
             store,
             aiService,
@@ -125,17 +102,10 @@ public partial class AiChatFloatingWindow : Window
             ConfirmActionExecutionAsync);
         DataContext = ViewModel;
         InitializeComponent();
-        RequestedThemeVariant = Application.Current?.ActualThemeVariant ?? ThemeVariant.Light;
-        _liquidGlassCaptureTimer = new DispatcherTimer(
-            TimeSpan.FromMilliseconds(_configHandler.Data.AiConversationLiquidGlass.BackdropRefreshIntervalMs),
-            DispatcherPriority.Background,
-            (_, _) => QueueLiquidGlassBackdropCapture());
-
         _displayedConversation = ViewModel.SelectedConversation;
         ViewModel.ConversationContentChanged += ViewModel_OnConversationContentChanged;
         _configHandler.Data.PropertyChanged += Config_OnPropertyChanged;
-        Opened += Window_OnOpened;
-        PositionChanged += Window_OnPositionChanged;
+        ActualThemeVariantChanged += OnThemeChanged;
         ApplyLiquidGlassAppearance();
         _windowStateSubscription = this.GetPropertyChangedObservable(WindowStateProperty).Subscribe(_ =>
         {
@@ -165,269 +135,32 @@ public partial class AiChatFloatingWindow : Window
         Activate();
     }
 
-    private void Window_OnOpened(object? sender, EventArgs e) => UpdateLiquidGlassCaptureLoop();
-
-    private void Window_OnPositionChanged(object? sender, PixelPointEventArgs e)
-        => UpdateLiquidGlassCaptureLoop();
+    private void OnThemeChanged(object? sender, EventArgs e) => ApplyLiquidGlassAppearance();
 
     private void Config_OnPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is not nameof(MainConfigData.AiConversationFloatingWindowStyle) and
-            not nameof(MainConfigData.AiConversationLiquidGlass))
-        {
-            return;
-        }
-
-        Dispatcher.UIThread.Post(() =>
-        {
-            _adaptiveThemeRefreshCount = 0;
-            ApplyLiquidGlassAppearance();
-            UpdateLiquidGlassCaptureLoop();
-        });
-    }
-
-    private void UpdateLiquidGlassCaptureLoop()
-    {
-        _liquidGlassCaptureTimer.Interval = TimeSpan.FromMilliseconds(
-            _configHandler.Data.AiConversationLiquidGlass.BackdropRefreshIntervalMs);
-        var shouldCapture = !_isDisposed &&
-                            IsVisible;
-        if (shouldCapture)
-        {
-            _continuousCaptureLease ??= _backgroundCaptureService.BeginContinuousCapture();
-            if (_windowCaptureExclusionLease is null)
-            {
-                var handle = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-                _windowCaptureExclusionLease = _backgroundCaptureService.BeginExcludedWindowCapture(handle);
-            }
-
-            if (!_liquidGlassCaptureTimer.IsEnabled)
-            {
-                _liquidGlassCaptureTimer.Start();
-            }
-
-            QueueLiquidGlassBackdropCapture();
-            return;
-        }
-
-        _liquidGlassCaptureTimer.Stop();
-        _glassCaptureCancellation?.Cancel();
-        if (_glassCaptureTask is null)
-        {
-            ReleaseLiquidGlassBackdrops();
-        }
-    }
-
-    private void QueueLiquidGlassBackdropCapture()
-    {
-        if (_isDisposed || !IsVisible ||
-            !OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
-        if (_glassCaptureTask is not null)
-        {
-            return;
-        }
-
-        var handle = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-        var scaling = Math.Max(0.1, RenderScaling);
-        var width = Math.Max(1, (int)Math.Ceiling(ClientSize.Width * scaling));
-        var height = Math.Max(1, (int)Math.Ceiling(ClientSize.Height * scaling));
-        var area = new DrawingRectangle(Position.X, Position.Y, width, height);
-        var cancellation = new CancellationTokenSource();
-        _glassCaptureCancellation = cancellation;
-        _glassCaptureTask = CaptureLiquidGlassBackdropAsync(handle, area, cancellation.Token);
-        var captureTask = _glassCaptureTask;
-        _ = captureTask.ContinueWith(
-            _ => Dispatcher.UIThread.Post(() =>
-            {
-                if (!ReferenceEquals(_glassCaptureTask, captureTask))
-                {
-                    return;
-                }
-
-                _glassCaptureTask = null;
-                _glassCaptureCancellation?.Dispose();
-                _glassCaptureCancellation = null;
-                if (_isDisposed || !IsVisible)
-                {
-                    ReleaseLiquidGlassBackdrops();
-                }
-            }),
-            TaskScheduler.Default);
-    }
-
-    private async Task CaptureLiquidGlassBackdropAsync(
-        IntPtr windowHandle,
-        DrawingRectangle area,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            using var frame = await Task.Run(
-                () => _backgroundCaptureService.CaptureAreaAsync(
-                    area,
-                    windowHandle,
-                    cancellationToken),
-                cancellationToken);
-            if (frame is null || cancellationToken.IsCancellationRequested)
-            {
-                return;
-            }
-
-            await Dispatcher.UIThread.InvokeAsync(() =>
-            {
-                if (_isDisposed || cancellationToken.IsCancellationRequested)
-                {
-                    return;
-                }
-
-                _glassCaptureErrorReported = false;
-                UpdateAdaptiveTheme(frame);
-
-                if (_configHandler.Data.AiConversationFloatingWindowStyle != 1)
-                {
-                    ReleaseLiquidGlassBackdropImages();
-                    ApplyLiquidGlassAppearance();
-                    return;
-                }
-
-                var bitmap = LiquidGlassBackdropFactory.Update(frame, _liquidGlassSpareBackdrop);
-                if (bitmap is null)
-                {
-                    return;
-                }
-
-                var previous = _liquidGlassBackdrop;
-                _liquidGlassBackdrop = bitmap;
-                _liquidGlassSpareBackdrop = previous;
-                LiquidGlassBackdropImage.Source = bitmap;
-                ApplyLiquidGlassAppearance();
-            });
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-        }
-        catch (Exception ex)
-        {
-            if (!_glassCaptureErrorReported)
-            {
-                _glassCaptureErrorReported = true;
-                ViewModel.ReportError($"背景捕获失败：{ex.Message}");
-            }
-        }
-    }
-
-    private void ReleaseLiquidGlassBackdrops()
-    {
-        _windowCaptureExclusionLease?.Dispose();
-        _windowCaptureExclusionLease = null;
-        _continuousCaptureLease?.Dispose();
-        _continuousCaptureLease = null;
-        LiquidGlassBackdropImage.Source = null;
-        _liquidGlassBackdrop?.Dispose();
-        _liquidGlassBackdrop = null;
-        _liquidGlassSpareBackdrop?.Dispose();
-        _liquidGlassSpareBackdrop = null;
-    }
-
-    private void ReleaseLiquidGlassBackdropImages()
-    {
-        LiquidGlassBackdropImage.Source = null;
-        _liquidGlassBackdrop?.Dispose();
-        _liquidGlassBackdrop = null;
-        _liquidGlassSpareBackdrop?.Dispose();
-        _liquidGlassSpareBackdrop = null;
+        if (e.PropertyName is nameof(MainConfigData.AiConversationFloatingWindowStyle) or
+            nameof(MainConfigData.AiConversationLiquidGlass))
+            Dispatcher.UIThread.Post(ApplyLiquidGlassAppearance);
     }
 
     private void ApplyLiquidGlassAppearance()
     {
-        var settings = _configHandler.Data.AiConversationLiquidGlass;
-        var useLiquidGlass = _configHandler.Data.AiConversationFloatingWindowStyle == 1 &&
-                             _liquidGlassBackdrop is not null;
-        IsLiquidGlassContentVisible = useLiquidGlass;
-        IsClassicConversationSurfaceVisible = !useLiquidGlass;
-        var cornerRadius = new CornerRadius(settings.CornerRadius);
-        LiquidGlassBackdropClip.CornerRadius = cornerRadius;
-        LiquidGlassSurface.CornerRadius = cornerRadius;
-        LiquidGlassBackdropClip.IsVisible = useLiquidGlass;
-        LiquidGlassSurface.IsVisible = useLiquidGlass;
-        FrostedBackgroundBorder.IsVisible = !useLiquidGlass;
-        RootBorder.CornerRadius = useLiquidGlass ? cornerRadius : new CornerRadius(12);
-
-        LiquidGlassSurface.BackdropZoom = settings.BackdropZoom;
-        LiquidGlassSurface.BackdropOffset = new Vector(settings.BackdropOffsetX, settings.BackdropOffsetY);
-        LiquidGlassSurface.RefractionHeight = settings.RefractionHeight;
-        LiquidGlassSurface.RefractionAmount = settings.RefractionAmount;
-        LiquidGlassSurface.DepthEffect = settings.DepthEffect;
-        LiquidGlassSurface.ChromaticAberration = settings.ChromaticAberration;
-        LiquidGlassSurface.BlurRadius = settings.BlurRadius;
-        LiquidGlassSurface.Vibrancy = settings.Vibrancy;
-        LiquidGlassSurface.Brightness = settings.Brightness;
-        LiquidGlassSurface.Contrast = settings.Contrast;
-        LiquidGlassSurface.ExposureEv = settings.ExposureEv;
-        LiquidGlassSurface.GammaPower = settings.GammaPower;
-        LiquidGlassSurface.BackdropOpacity = settings.BackdropOpacity;
-        LiquidGlassSurface.TintColor = ParseColor(settings.TintColor, Colors.Transparent);
-        LiquidGlassSurface.SurfaceColor = ParseColor(settings.SurfaceColor, Colors.Transparent);
-        LiquidGlassSurface.ProgressiveBlurEnabled = settings.ProgressiveBlurEnabled;
-        LiquidGlassSurface.ProgressiveBlurStart = settings.ProgressiveBlurStart;
-        LiquidGlassSurface.ProgressiveBlurEnd = settings.ProgressiveBlurEnd;
-        LiquidGlassSurface.ProgressiveTintColor = ParseColor(settings.ProgressiveTintColor, Colors.Transparent);
-        LiquidGlassSurface.ProgressiveTintIntensity = settings.ProgressiveTintIntensity;
-        LiquidGlassSurface.AdaptiveLuminanceEnabled = settings.AdaptiveLuminanceEnabled;
-        LiquidGlassSurface.AdaptiveLuminanceUpdateIntervalMs = settings.AdaptiveLuminanceUpdateIntervalMs;
-        LiquidGlassSurface.AdaptiveLuminanceSmoothing = settings.AdaptiveLuminanceSmoothing;
-        LiquidGlassSurface.HighlightEnabled = settings.HighlightEnabled;
-        LiquidGlassSurface.HighlightWidth = settings.HighlightWidth;
-        LiquidGlassSurface.HighlightBlurRadius = settings.HighlightBlurRadius;
-        LiquidGlassSurface.HighlightOpacity = settings.HighlightOpacity;
-        LiquidGlassSurface.HighlightAngle = settings.HighlightAngle;
-        LiquidGlassSurface.HighlightFalloff = settings.HighlightFalloff;
-        LiquidGlassSurface.ShadowEnabled = settings.ShadowEnabled;
-        LiquidGlassSurface.ShadowRadius = settings.ShadowRadius;
-        LiquidGlassSurface.ShadowOffset = new Vector(settings.ShadowOffsetX, settings.ShadowOffsetY);
-        LiquidGlassSurface.ShadowColor = ParseColor(settings.ShadowColor, Color.FromArgb(26, 0, 0, 0));
-        LiquidGlassSurface.ShadowOpacity = settings.ShadowOpacity;
-        LiquidGlassSurface.InnerShadowEnabled = settings.InnerShadowEnabled;
-        LiquidGlassSurface.InnerShadowRadius = settings.InnerShadowRadius;
-        LiquidGlassSurface.InnerShadowOffset = new Vector(settings.InnerShadowOffsetX, settings.InnerShadowOffsetY);
-        LiquidGlassSurface.InnerShadowColor = ParseColor(settings.InnerShadowColor, Color.FromArgb(38, 0, 0, 0));
-        LiquidGlassSurface.InnerShadowOpacity = settings.InnerShadowOpacity;
+        if (_isDisposed) return;
+        var config = _configHandler.Data;
+        var glass = config.AiConversationFloatingWindowStyle == GlassStyle.Lightweight;
+        IsLiquidGlassContentVisible = glass;
+        IsClassicConversationSurfaceVisible = !glass;
+        var radius = glass ? config.AiConversationLiquidGlass.CornerRadius : 12;
+        RootBorder.CornerRadius = new CornerRadius(radius);
+        FrostedBackgroundBorder.IsVisible = !glass;
+        LiquidGlassSurface.IsVisible = glass;
+        LiquidGlassSurface.SetMaterial(ActualThemeVariant == ThemeVariant.Dark
+            ? GlassMaterial.PanelDark : GlassMaterial.PanelLight, radius);
+        var hint = glass ? WindowTransparencyLevel.Transparent : WindowTransparencyLevel.AcrylicBlur;
+        if (TransparencyLevelHint.Count != 1 || TransparencyLevelHint[0] != hint)
+            TransparencyLevelHint = new[] { hint };
     }
-
-    private void UpdateAdaptiveTheme(MainWindowBackgroundFrame frame)
-    {
-        _adaptiveThemeRefreshCount++;
-        if (_adaptiveThemeRefreshCount < AdaptiveThemeRefreshStride)
-        {
-            return;
-        }
-
-        _adaptiveThemeRefreshCount = 0;
-        var luminance = BackgroundLuminanceCalculator.CalculateAverage(frame);
-        if (luminance is null)
-        {
-            return;
-        }
-
-        var nextTheme = luminance < BackgroundLuminanceCalculator.DarkThreshold
-            ? ThemeVariant.Dark
-            : ThemeVariant.Light;
-        if (Equals(_adaptiveThemeVariant, nextTheme))
-        {
-            return;
-        }
-
-        _adaptiveThemeVariant = nextTheme;
-        RequestedThemeVariant = nextTheme;
-        ApplyLiquidGlassAppearance();
-    }
-
-    private static Color ParseColor(string value, Color fallback) =>
-        Color.TryParse(value, out var color) ? color : fallback;
 
     private async void SendButton_OnClick(object? sender, RoutedEventArgs e)
     {
@@ -964,16 +697,7 @@ public partial class AiChatFloatingWindow : Window
         {
             _isDisposed = true;
             _configHandler.Data.PropertyChanged -= Config_OnPropertyChanged;
-            Opened -= Window_OnOpened;
-            PositionChanged -= Window_OnPositionChanged;
-            _liquidGlassCaptureTimer.Stop();
-            _glassCaptureCancellation?.Cancel();
-            if (_glassCaptureTask is null)
-            {
-                _glassCaptureCancellation?.Dispose();
-                _glassCaptureCancellation = null;
-                ReleaseLiquidGlassBackdrops();
-            }
+            ActualThemeVariantChanged -= OnThemeChanged;
             ViewModel.ConversationContentChanged -= ViewModel_OnConversationContentChanged;
             ViewModel.StopGeneration();
             ViewModel.Dispose();

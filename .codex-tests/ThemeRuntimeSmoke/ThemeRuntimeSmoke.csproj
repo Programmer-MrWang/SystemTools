@@ -7,13 +7,16 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\SystemTools.csproj" />
-    <Reference Include="ClassIsland">
-      <HintPath>E:\ClassIsland2.1.1.1\app-2.1.1.1-0\ClassIsland.dll</HintPath>
-      <Private>true</Private>
-    </Reference>
-    <Reference Include="ClassIsland.Core">
-      <HintPath>E:\ClassIsland2.1.1.1\app-2.1.1.1-0\ClassIsland.Core.dll</HintPath>
-      <Private>true</Private>
-    </Reference>
   </ItemGroup>
+  <PropertyGroup>
+    <ClassIslandSmokeHostDirectory Condition="'$(ClassIslandSmokeHostDirectory)' == ''">E:\ClassIsland-git-misha\ClassIsland.Desktop\bin\Debug\net10.0-windows10.0.19041.0</ClassIslandSmokeHostDirectory>
+  </PropertyGroup>
+  <!-- The SDK brings older Core and Avalonia assemblies. Use the host versions together at runtime. -->
+  <Target Name="CopyThemeTestHostAssemblies" AfterTargets="Build">
+    <ItemGroup>
+      <HostAssembly Include="$(ClassIslandSmokeHostDirectory)\ClassIsland*.dll;$(ClassIslandSmokeHostDirectory)\Avalonia*.dll" />
+    </ItemGroup>
+    <Error Condition="!Exists('$(ClassIslandSmokeHostDirectory)\ClassIsland.dll')" Text="找不到 ClassIsland 调试宿主，请设置 ClassIslandSmokeHostDirectory。" />
+    <Copy SourceFiles="@(HostAssembly)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

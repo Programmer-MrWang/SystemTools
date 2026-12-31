@@ -315,7 +315,7 @@
                     </controls:FASettingsExpanderItem>
                     
                     <controls:FASettingsExpanderItem Content="AI 对话悬浮窗样式"
-                                                     Description="选择 语音对话窗口 和“行动”显示AI对话框 使用的背景材质。"
+                                                     Description="语音和文字对话共用样式。轻量玻璃不采集桌面，使用主题色衬底保护文字对比度。"
                                                      IconSource="{ci:FluentIconSource &#xED53;}">
                         <controls:FASettingsExpanderItem.Footer>
                             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
@@ -323,7 +323,7 @@
                                 <ComboBox Width="180"
                                           SelectedIndex="{Binding Config.AiConversationFloatingWindowStyle, Mode=TwoWay}">
                                     <ComboBoxItem Content="磨砂效果" />
-                                    <ComboBoxItem Content="液态玻璃" />
+                                    <ComboBoxItem Content="液态玻璃（轻量）" />
                                 </ComboBox>
                             </StackPanel>
                         </controls:FASettingsExpanderItem.Footer>

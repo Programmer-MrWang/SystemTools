@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ci="http://classisland.tech/schemas/xaml/core"
         xmlns:local="clr-namespace:SystemTools.Views"
-        xmlns:lg="clr-namespace:LiquidGlassAvaloniaUI"
+        xmlns:lg="clr-namespace:SystemTools.Controls.Glass"
         Title="AI voice conversation"
         CanResize="False"
         CanMaximize="False"
@@ -17,23 +17,13 @@
         KeyDown="Window_OnKeyDown"
         Closing="Window_OnClosing">
     <Grid>
-        <Border x:Name="LiquidGlassBackdropClip"
-                IsVisible="False"
-                IsHitTestVisible="False"
-                ClipToBounds="True">
-            <Image x:Name="LiquidGlassBackdropImage"
-                   Stretch="UniformToFill"
-                   IsHitTestVisible="False" />
-        </Border>
-
-        <lg:LiquidGlassSurface x:Name="LiquidGlassSurface"
-                               IsVisible="False"
-                               IsHitTestVisible="False" />
+        <lg:GlassSurface x:Name="LiquidGlassSurface"
+                         IsVisible="False"
+                         IsHitTestVisible="False" />
 
         <Border x:Name="RootBorder"
                 Padding="28,24,28,26"
-                CornerRadius="22"
-                lg:LiquidGlassBackdrop.IsExcludedFromCapture="True">
+                CornerRadius="22">
             <Grid>
             <Grid x:Name="ConversationContent"
                   RowDefinitions="Auto,*"
@@ -159,13 +149,12 @@
                       ColumnDefinitions="*,*"
                       ColumnSpacing="12"
                       IsVisible="False">
-                    <lg:LiquidGlassInteractiveSurface x:Name="DenyApprovalButtonGlass"
+                    <lg:GlassButton x:Name="DenyApprovalButtonGlass"
                                                       Grid.Column="0"
                                                       MinHeight="48"
                                                       HorizontalAlignment="Stretch"
-                                                      VerticalAlignment="Center"
-                                                      CornerRadius="999">
-                        <Button x:Name="DenyApprovalGlassButton"
+                                                      VerticalAlignment="Center">
+                        <Button x:Name="DenyApprovalGlassButton" CornerRadius="999"
                                 MinHeight="48"
                                 Padding="14,4"
                                 HorizontalAlignment="Stretch"
@@ -183,15 +172,14 @@
                                            VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
-                    </lg:LiquidGlassInteractiveSurface>
+                    </lg:GlassButton>
 
-                    <lg:LiquidGlassInteractiveSurface x:Name="ApproveApprovalButtonGlass"
+                    <lg:GlassButton x:Name="ApproveApprovalButtonGlass"
                                                       Grid.Column="1"
                                                       MinHeight="48"
                                                       HorizontalAlignment="Stretch"
-                                                      VerticalAlignment="Center"
-                                                      CornerRadius="999">
-                        <Button x:Name="ApproveApprovalGlassButton"
+                                                      VerticalAlignment="Center">
+                        <Button x:Name="ApproveApprovalGlassButton" CornerRadius="999"
                                 MinHeight="48"
                                 Padding="14,4"
                                 HorizontalAlignment="Stretch"
@@ -209,7 +197,7 @@
                                            VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
-                    </lg:LiquidGlassInteractiveSurface>
+                    </lg:GlassButton>
                 </Grid>
             </Grid>
             </Grid>

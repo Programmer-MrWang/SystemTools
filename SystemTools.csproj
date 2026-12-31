@@ -17,14 +17,13 @@
       <AvaloniaResource Remove="ClassIsland\**" />
       <None Remove="VoskWorker\**" />
       <None Remove="cipx\**" />
-      <None Remove="ThirdParty\LiquidGlassAvaloniaUI\Assets\Shaders\*.sksl" />
+      <EmbeddedResource Include="Controls\Glass\Assets\*.png" LogicalName="SystemTools.Glass.%(Filename)%(Extension)" />
       <AvaloniaResource Include="Themes\CardTypeComponent\Theme.axaml.txt" />
       <AvaloniaResource Include="Themes\ClassWidgets\Theme.axaml.txt" />
       <AvaloniaResource Include="Themes\NotchStyle\Theme.axaml.txt" />
       <AvaloniaResource Include="Themes\ClassWidgets\上课.png" />
       <AvaloniaResource Include="Themes\ClassWidgets\课间休息.png" />
       <AvaloniaResource Include="Themes\ClassWidgets\无课程.png" />
-      <AvaloniaResource Include="ThirdParty\LiquidGlassAvaloniaUI\Assets\Shaders\*.sksl" />
       <None Remove="Themes\VerticalSidebar\Theme.axaml.txt" />
     </ItemGroup>
     
@@ -182,6 +181,7 @@
 
     <ItemGroup>
       <InternalsVisibleTo Include="RulesetAndHotkeySmoke" />
+      <InternalsVisibleTo Include="GlassSmoke" />
     </ItemGroup>
 
     <ItemGroup>

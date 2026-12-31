@@ -13,10 +13,6 @@ public sealed class LiquidGlassButtonSettings : INotifyPropertyChanged
     private double _scaleDip = 3.5;
     private bool _interactiveHighlightEnabled = true;
     private bool _shadowEnabled = true;
-    private double _shadowRadius = 14;
-    private double _shadowOffsetX;
-    private double _shadowOffsetY = 2;
-    private double _shadowOpacity = 0.55;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -39,34 +35,6 @@ public sealed class LiquidGlassButtonSettings : INotifyPropertyChanged
     {
         get => _shadowEnabled;
         set => Set(ref _shadowEnabled, value);
-    }
-
-    [JsonPropertyName("shadowRadius")]
-    public double ShadowRadius
-    {
-        get => _shadowRadius;
-        set => Set(ref _shadowRadius, Clamp(value, 0, 64));
-    }
-
-    [JsonPropertyName("shadowOffsetX")]
-    public double ShadowOffsetX
-    {
-        get => _shadowOffsetX;
-        set => Set(ref _shadowOffsetX, Clamp(value, -32, 32));
-    }
-
-    [JsonPropertyName("shadowOffsetY")]
-    public double ShadowOffsetY
-    {
-        get => _shadowOffsetY;
-        set => Set(ref _shadowOffsetY, Clamp(value, -32, 32));
-    }
-
-    [JsonPropertyName("shadowOpacity")]
-    public double ShadowOpacity
-    {
-        get => _shadowOpacity;
-        set => Set(ref _shadowOpacity, Clamp(value, 0, 1));
     }
 
     private void Set<T>(ref T field, T value, [CallerMemberName] string? propertyName = null)

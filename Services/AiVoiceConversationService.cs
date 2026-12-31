@@ -40,6 +40,7 @@ public sealed class AiVoiceConversationService(
     MainConfigHandler configHandler,
     ClassIslandSettingsService classIslandSettingsService,
     MainWindowAreaService mainWindowAreaService,
+    MainWindowBackgroundCaptureService backgroundCaptureService,
     MainWindowTextOcclusionService mainWindowTextOcclusionService,
     IHotkeyService hotkeyService,
     ILogger<AiVoiceConversationService> logger,
@@ -133,6 +134,7 @@ public sealed class AiVoiceConversationService(
         }
 
         if (e.PropertyName is nameof(MainConfigData.AiConversationFloatingWindowStyle) or
+            nameof(MainConfigData.AiConversationLiquidGlass) or
             nameof(MainConfigData.AiConversationApprovalButtonGlass))
         {
             Dispatcher.UIThread.Post(() =>
@@ -145,7 +147,8 @@ public sealed class AiVoiceConversationService(
 
                 overlay.UpdateLiquidGlassAppearance(
                     configHandler.Data.AiConversationFloatingWindowStyle,
-                    configHandler.Data.AiConversationApprovalButtonGlass);
+                    configHandler.Data.AiConversationApprovalButtonGlass,
+                    configHandler.Data.AiConversationLiquidGlass);
             });
         }
     }
@@ -332,7 +335,9 @@ public sealed class AiVoiceConversationService(
                    windowInfo.Value.Opacity,
                    windowInfo.Value.CornerRadius,
                    configHandler.Data.AiConversationFloatingWindowStyle,
-                   configHandler.Data.AiConversationApprovalButtonGlass);
+                   configHandler.Data.AiConversationApprovalButtonGlass,
+                   backgroundCaptureService,
+                   configHandler.Data.AiConversationLiquidGlass);
                 overlay.SetStatus("你好，我是ci，请稍后……");
                 overlay.EscapePressed += OverlayOnEscapePressed;
                 listeningToggleHandler = (_, args) =>

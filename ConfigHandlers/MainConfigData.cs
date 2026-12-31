@@ -1010,5 +1010,5 @@ public class MainConfigData : INotifyPropertyChanged
         OnPropertyChanged(nameof(FloatingWindowLiquidGlass));
 
     private static LiquidGlassSettings CreateFloatingWindowLiquidGlassDefaults() =>
-        new() { CornerRadius = 30 };
+        new() { CornerRadius = 34, BlurRadius = 3.5 };
 }

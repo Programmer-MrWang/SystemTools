@@ -17,7 +17,6 @@
       <AvaloniaResource Remove="ClassIsland\**" />
       <None Remove="VoskWorker\**" />
       <None Remove="cipx\**" />
-      <EmbeddedResource Include="Controls\Glass\Assets\*.png" LogicalName="SystemTools.Glass.%(Filename)%(Extension)" />
       <AvaloniaResource Include="Themes\CardTypeComponent\Theme.axaml.txt" />
       <AvaloniaResource Include="Themes\ClassWidgets\Theme.axaml.txt" />
       <AvaloniaResource Include="Themes\NotchStyle\Theme.axaml.txt" />

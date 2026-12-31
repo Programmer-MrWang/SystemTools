@@ -28,20 +28,20 @@
                 <ResourceDictionary x:Key="Light">
                     <SolidColorBrush x:Key="AiChatWindowBackgroundBrush" Color="#80FFFFFF" />
                     <SolidColorBrush x:Key="AiChatSurfaceBrush" Color="#C2C9D1" />
-                    <SolidColorBrush x:Key="AiChatSurfaceForegroundBrush" Color="#000000" />
-                    <SolidColorBrush x:Key="AiChatGlassSurfaceBrush" Color="#A6FFFFFF" />
+                    <SolidColorBrush x:Key="AiChatSurfaceForegroundBrush" Color="#141619" />
+                    <SolidColorBrush x:Key="AiChatGlassSurfaceBrush" Color="#6BFFFFFF" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Dark">
                     <SolidColorBrush x:Key="AiChatWindowBackgroundBrush" Color="#80000000" />
                     <SolidColorBrush x:Key="AiChatSurfaceBrush" Color="#4D5155" />
-                    <SolidColorBrush x:Key="AiChatSurfaceForegroundBrush" Color="#FFFFFF" />
-                    <SolidColorBrush x:Key="AiChatGlassSurfaceBrush" Color="#99405066" />
+                    <SolidColorBrush x:Key="AiChatSurfaceForegroundBrush" Color="#FFFEFA" />
+                    <SolidColorBrush x:Key="AiChatGlassSurfaceBrush" Color="#65060606" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Default">
                     <SolidColorBrush x:Key="AiChatWindowBackgroundBrush" Color="#80FFFFFF" />
                     <SolidColorBrush x:Key="AiChatSurfaceBrush" Color="#C2C9D1" />
-                    <SolidColorBrush x:Key="AiChatSurfaceForegroundBrush" Color="#000000" />
-                    <SolidColorBrush x:Key="AiChatGlassSurfaceBrush" Color="#A6FFFFFF" />
+                    <SolidColorBrush x:Key="AiChatSurfaceForegroundBrush" Color="#141619" />
+                    <SolidColorBrush x:Key="AiChatGlassSurfaceBrush" Color="#6BFFFFFF" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
         </ResourceDictionary>
@@ -133,7 +133,7 @@
                                                 <Border CornerRadius="6"
                                                         Background="{DynamicResource AccentFillColorSecondaryBrush}"
                                                         IsVisible="{Binding IsClassicConversationSurfaceVisible, RelativeSource={RelativeSource AncestorType=Window}}" />
-                                                <Border CornerRadius="6" IsHitTestVisible="False"
+                                                <Border CornerRadius="19" IsHitTestVisible="False"
                                                         IsVisible="{Binding IsLiquidGlassContentVisible, RelativeSource={RelativeSource AncestorType=Window}}"
                                                         BorderBrush="#42FFFFFF" BorderThickness="1"
                                                         Background="{DynamicResource AiChatGlassSurfaceBrush}" />
@@ -255,10 +255,7 @@
                                             <Border CornerRadius="6"
                                                     Background="{DynamicResource AiChatSurfaceBrush}"
                                                     IsVisible="{Binding IsClassicConversationSurfaceVisible, RelativeSource={RelativeSource AncestorType=Window}}" />
-                                            <Border CornerRadius="6" IsHitTestVisible="False"
-                                                    IsVisible="{Binding IsLiquidGlassContentVisible, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                    BorderBrush="#42FFFFFF" BorderThickness="1"
-                                                    Background="{DynamicResource AiChatGlassSurfaceBrush}" />
+
                                             <Border Padding="14,10"
                                                     CornerRadius="6"
                                                     Background="Transparent">
@@ -341,18 +338,18 @@
                            Foreground="{DynamicResource SystemFillColorCriticalBrush}" />
 
                 <Grid Grid.Row="2"
-                      Margin="8,0,8,8">
+                      Margin="10,0,10,10">
                     <Border CornerRadius="6"
                             BorderThickness="1"
                             BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
                             Background="{DynamicResource AiChatSurfaceBrush}"
                             IsVisible="{Binding IsClassicConversationSurfaceVisible, RelativeSource={RelativeSource AncestorType=Window}}" />
-                    <Border CornerRadius="6" IsHitTestVisible="False"
+                    <Border CornerRadius="19" IsHitTestVisible="False"
                             IsVisible="{Binding IsLiquidGlassContentVisible, RelativeSource={RelativeSource AncestorType=Window}}"
                             BorderBrush="#42FFFFFF" BorderThickness="1"
                             Background="{DynamicResource AiChatGlassSurfaceBrush}" />
-                    <Border Padding="10,8"
-                            CornerRadius="6"
+                    <Border Padding="14,10"
+                            CornerRadius="16"
                             Background="Transparent">
                         <Grid RowDefinitions="Auto,*,Auto">
                         <ScrollViewer MaxHeight="116"

@@ -25,11 +25,21 @@
                 <Label VerticalAlignment="Center" FontSize="28">插件调试</Label>
             </StackPanel>
             
-            <ci:IconText Glyph="&#xE7D7;" Text="轻量液态玻璃" Margin="0 4 0 4" />
-            <controls:SettingsExpander Header="AI 文字对话窗" Description="语音浮层沿用主界面的圆角。">
+            <ci:IconText Glyph="&#xE7D7;" Text="液态玻璃" Margin="0 4 0 4" />
+            <controls:SettingsExpander Header="AI 对话窗" Description="文字与语音对话共用光学参数，语音浮层沿用主界面圆角。">
                 <controls:SettingsExpanderItem Content="圆角半径" Description="玻璃表面的圆角大小。">
                     <controls:SettingsExpanderItem.Footer>
                         <NumericUpDown Width="150" Minimum="0" Maximum="96" Increment="1" FormatString="F1" Value="{Binding Glass.CornerRadius, Mode=TwoWay}" />
+                    </controls:SettingsExpanderItem.Footer>
+                </controls:SettingsExpanderItem>
+                <controls:SettingsExpanderItem Content="背景柔化" Description="降低背景文字的干扰。">
+                    <controls:SettingsExpanderItem.Footer>
+                        <NumericUpDown Width="150" Minimum="0" Maximum="24" Increment="1" FormatString="F1" Value="{Binding Glass.BlurRadius, Mode=TwoWay}" />
+                    </controls:SettingsExpanderItem.Footer>
+                </controls:SettingsExpanderItem>
+                <controls:SettingsExpanderItem Content="折射强度" Description="调整靠近边缘的背景位移。">
+                    <controls:SettingsExpanderItem.Footer>
+                        <NumericUpDown Width="150" Minimum="0" Maximum="80" Increment="1" FormatString="F1" Value="{Binding Glass.RefractionAmount, Mode=TwoWay}" />
                     </controls:SettingsExpanderItem.Footer>
                 </controls:SettingsExpanderItem>
             </controls:SettingsExpander>
@@ -53,7 +63,7 @@
                     </controls:SettingsExpanderItem.Footer>
                 </controls:SettingsExpanderItem>
                 <controls:SettingsExpanderItem Content="启用阴影"
-                                                 Description="显示两个审批按钮的玻璃外阴影。">
+                                                 Description="按压时为局部透镜添加阴影。">
                     <controls:SettingsExpanderItem.Footer>
                         <ToggleSwitch IsChecked="{Binding ApprovalButtonGlass.ShadowEnabled, Mode=TwoWay}" />
                     </controls:SettingsExpanderItem.Footer>

@@ -2,9 +2,9 @@
   "profiles": {
     "ClassIsland 插件": {
       "commandName": "Executable",
-      "executablePath": "E:\\ClassIsland-git-misha\\ClassIsland.Desktop\\bin\\Debug\\net10.0-windows10.0.19041.0\\ClassIsland.Desktop.exe",
-      "commandLineArgs": "-dm -v -epp \"E:\\My Github Projects\\SystemTools\\bin\\Debug\\net10.0-windows10.0.19041.0\"",
-      "workingDirectory": "E:\\ClassIsland-git-misha\\ClassIsland.Desktop\\bin\\Debug\\net10.0-windows10.0.19041.0"
+      "executablePath": "E:\\ClassIsland-2.1.0.1\\ClassIsland.Desktop\\bin\\Debug\\net8.0-windows10.0.19041.0\\ClassIsland.Desktop.exe",
+      "commandLineArgs": "-dm -v -epp \"E:\\My Github Projects\\SystemTools\\bin\\Debug\\net8.0-windows10.0.19041.0\"",
+      "workingDirectory": "E:\\ClassIsland-2.1.0.1\\ClassIsland.Desktop\\bin\\Debug\\net8.0-windows10.0.19041.0"
     }
   }
 }

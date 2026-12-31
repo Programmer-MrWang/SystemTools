@@ -300,8 +300,7 @@ public partial class Plugin : PluginBase
                     WindowsHelloService.MinimumWindowsBuild);
             }
 
-            // SAI 是可选插件。由 SystemTools 自己注册 Blockly 积木，保持 SAI 源码不变。
-            SuperAutoIslandIntegration.Register();
+            // SAI 集成已在 2.1 分支移除。
 
             _logger?.LogInformation("[SystemTools]SystemTools 启动完成");
             RegisterOrUpdateFloatingWindowTrayMenu();
@@ -1285,7 +1284,7 @@ public partial class Plugin : PluginBase
 
                     if (showDialog)
                     {
-                        var dialog = new FluentAvalonia.UI.Controls.FAContentDialog
+                        var dialog = new FluentAvalonia.UI.Controls.ContentDialog
                         {
                             Title = "SystemTools 人脸识别引擎已升级",
                             Content = new TextBlock
@@ -1296,10 +1295,10 @@ public partial class Plugin : PluginBase
                             },
                             PrimaryButtonText = "前往主设置",
                             CloseButtonText = "我知道了",
-                            DefaultButton = FluentAvalonia.UI.Controls.FAContentDialogButton.Primary
+                            DefaultButton = FluentAvalonia.UI.Controls.ContentDialogButton.Primary
                         };
                         var result = await dialog.ShowAsync();
-                        if (result == FluentAvalonia.UI.Controls.FAContentDialogResult.Primary)
+                        if (result == FluentAvalonia.UI.Controls.ContentDialogResult.Primary)
                         {
                             IAppHost.TryGetService<IUriNavigationService>()
                                 ?.NavigateWrapped(new Uri("classisland://app/settings/systemtools.settings.main"));

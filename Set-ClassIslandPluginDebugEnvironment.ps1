@@ -1,12 +1,12 @@
 param(
-    [string]$ClassIslandRoot = "E:\ClassIsland-git-misha",
+    [string]$ClassIslandRoot = "E:\ClassIsland-2.1.0.1",
     [string]$PowerShellDirectory = "D:\PowerShell-7.7.0-preview.4-win-x64"
 )
 
 $ErrorActionPreference = "Stop"
 
 $desktopRoot = Join-Path $ClassIslandRoot "ClassIsland.Desktop"
-$debugDirectory = Join-Path $desktopRoot "bin\Debug\net10.0-windows10.0.19041.0"
+$debugDirectory = Join-Path $desktopRoot "bin\Debug\net8.0-windows10.0.19041.0"
 $debugBinary = Join-Path $debugDirectory "ClassIsland.Desktop.exe"
 
 if (-not (Test-Path -LiteralPath $debugBinary)) {

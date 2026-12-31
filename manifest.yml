@@ -9,7 +9,7 @@ description: 提供多彩而丰富的更多 组件/主题/行动/规则集/触�
 entranceAssembly: "SystemTools.dll"
 url: https://github.com/Programmer-MrWang/SystemTools
 version: 3.0.0.0
-apiVersion: 2.2.0.0
+apiVersion: 2.1.0.0
 author: Programmer-MrWang
 readme: README.md
 icon: icon.png
@@ -18,6 +18,3 @@ repoName: SystemTools
 assetsRoot: main
 supportedOSPlatforms:
 - Windows
-dependencies:
-- id: lrs2187.sai
-  isRequired: false

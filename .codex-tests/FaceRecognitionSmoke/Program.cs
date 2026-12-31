@@ -98,11 +98,11 @@ internal static class Program
 
     private static void TestPluginAssemblyLoadsWithoutOpenCvSharp()
     {
-        var pluginDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "bin", "Release", "net10.0-windows10.0.19041.0"));
+        var pluginDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "bin", "Release", "net8.0-windows10.0.19041.0"));
         var pluginDll = Path.Combine(pluginDir, "SystemTools.dll");
         Assert(File.Exists(pluginDll), $"Release SystemTools.dll not found: {pluginDll}");
 
-        const string hostDir = @"E:\ClassIsland-git-misha\ClassIsland.Desktop\bin\Debug\net10.0-windows10.0.19041.0";
+        const string hostDir = @"E:\ClassIsland-2.1.0.1\ClassIsland.Desktop\bin\Debug\net8.0-windows10.0.19041.0";
         Assert(Directory.Exists(hostDir), $"ClassIsland host directory not found: {hostDir}");
 
         var openCvRequested = false;
@@ -850,7 +850,7 @@ internal static class Program
 
     private static void TestAiAppSettings2BWhitelistAgainstHostSettings()
     {
-        const string hostDir = @"E:\ClassIsland-git-misha\ClassIsland.Desktop\bin\Debug\net10.0-windows10.0.19041.0";
+        const string hostDir = @"E:\ClassIsland-2.1.0.1\ClassIsland.Desktop\bin\Debug\net8.0-windows10.0.19041.0";
         var hostDll = Path.Combine(hostDir, "ClassIsland.dll");
         Assert(File.Exists(hostDll), $"ClassIsland.dll not found: {hostDll}");
 

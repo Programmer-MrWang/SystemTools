@@ -206,7 +206,7 @@
 
                 <controls:SettingsExpanderItem IconSource="{ci:FluentIconSource &#xF4A3;}"
                                                Content="悬浮窗样式"
-                                               Description="选择悬浮窗使用的外观材质">
+                                               Description="轻量玻璃不抓屏。边缘折射会采集局部背景并从录屏中隐藏悬浮窗，超过 10 万像素或资源紧张时仅显示轻量材质。">
                     <controls:SettingsExpanderItem.Footer>
                         <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                             <controls1:ExperimentalBadge />
@@ -215,27 +215,30 @@
                                 <ci:IconText Glyph="&#xF4AB;" Text="经典" />
                             </ComboBoxItem>
                             <ComboBoxItem>
-                                <ci:IconText Glyph="&#xF4BD;" Text="液态玻璃(实验性)" />
+                                <ci:IconText Glyph="&#xF4BD;" Text="液态玻璃（轻量）" />
+                            </ComboBoxItem>
+                            <ComboBoxItem>
+                                <ci:IconText Glyph="&#xF4BD;" Text="液态玻璃（边缘折射）" />
                             </ComboBoxItem>
                             </ComboBox>
                         </StackPanel>
                     </controls:SettingsExpanderItem.Footer>
                 </controls:SettingsExpanderItem>
 
-                <controls:SettingsExpanderItem x:Name="LiquidGlassBlurSettingItem"
+                <controls:SettingsExpanderItem x:Name="LiquidGlassRadiusSettingItem"
                                                IconSource="{ci:FluentIconSource &#xF4AB;}"
-                                               Content="玻璃模糊"
-                                               Description="调整悬浮窗背景的柔化程度">
+                                               Content="玻璃圆角"
+                                               Description="调整外框圆角，不影响胶囊按钮">
                     <controls:SettingsExpanderItem.Footer>
                         <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                             <Slider Width="160"
                                     Minimum="0"
-                                    Maximum="24"
+                                    Maximum="48"
                                     TickFrequency="1"
                                     IsSnapToTickEnabled="True"
-                                    ToolTip.Tip="{Binding ViewModel.Settings.FloatingWindowLiquidGlass.BlurRadius, StringFormat='{}{0:F0}px'}"
-                                    Value="{Binding ViewModel.Settings.FloatingWindowLiquidGlass.BlurRadius, Mode=TwoWay}" />
-                            <TextBlock Text="{Binding ViewModel.Settings.FloatingWindowLiquidGlass.BlurRadius, StringFormat='{}{0:F0}px'}"
+                                    ToolTip.Tip="{Binding ViewModel.Settings.FloatingWindowLiquidGlass.CornerRadius, StringFormat='{}{0:F0} DIP'}"
+                                    Value="{Binding ViewModel.Settings.FloatingWindowLiquidGlass.CornerRadius, Mode=TwoWay}" />
+                            <TextBlock Text="{Binding ViewModel.Settings.FloatingWindowLiquidGlass.CornerRadius, StringFormat='{}{0:F0} DIP'}"
                                        Width="46"
                                        VerticalAlignment="Center" />
                         </StackPanel>
@@ -264,14 +267,14 @@
 
                 <controls:SettingsExpanderItem x:Name="LiquidGlassRefreshIntervalSettingItem"
                                                IconSource="{ci:FluentIconSource &#xE823;}"
-                                               Content="背景刷新频率"
-                                               Description="设置实时背景捕获间隔 间隔越短CPU资源占用越高；越低则动画越卡顿">
+                                               Content="折射采样间隔"
+                                               Description="仅用于边缘折射。静止时自动降低采样频率，按钮动画独立刷新。">
                     <controls:SettingsExpanderItem.Footer>
                         <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                             <Slider Width="160"
-                                    Minimum="16"
-                                    Maximum="120"
-                                    TickFrequency="8"
+                                    Minimum="50"
+                                    Maximum="200"
+                                    TickFrequency="10"
                                     IsSnapToTickEnabled="True"
                                     ToolTip.Tip="{Binding ViewModel.Settings.FloatingWindowLiquidGlass.BackdropRefreshIntervalMs, StringFormat='{}{0:F0}ms'}"
                                     Value="{Binding ViewModel.Settings.FloatingWindowLiquidGlass.BackdropRefreshIntervalMs, Mode=TwoWay}" />
@@ -397,7 +400,7 @@
                                 <ci:IconText Glyph="&#xF44B;" Text="黑暗" />
                             </ComboBoxItem>
                             <ComboBoxItem>
-                                <ci:IconText Glyph="&#xE520;" Text="自适应背景" />
+                                <ci:IconText Glyph="&#xE520;" Text="自适应背景（需取色）" />
                             </ComboBoxItem>
                         </ComboBox>
                     </controls:SettingsExpanderItem.Footer>

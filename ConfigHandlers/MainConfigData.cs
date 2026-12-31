@@ -368,7 +368,7 @@ public class MainConfigData : INotifyPropertyChanged
         get => _aiConversationFloatingWindowStyle;
         set
         {
-            var normalized = value == 1 ? 1 : 0;
+            var normalized = GlassStyle.Normalize(value, allowEdge: false);
             if (normalized == _aiConversationFloatingWindowStyle) return;
             _aiConversationFloatingWindowStyle = normalized;
             OnPropertyChanged();
@@ -961,7 +961,7 @@ public class MainConfigData : INotifyPropertyChanged
         get => _floatingWindowAppearanceStyle;
         set
         {
-            var normalized = value == 1 ? 1 : 0;
+            var normalized = GlassStyle.Normalize(value, allowEdge: true);
             if (normalized == _floatingWindowAppearanceStyle) return;
             _floatingWindowAppearanceStyle = normalized;
             OnPropertyChanged();
@@ -1009,26 +1009,6 @@ public class MainConfigData : INotifyPropertyChanged
     private void OnFloatingWindowLiquidGlassSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e) =>
         OnPropertyChanged(nameof(FloatingWindowLiquidGlass));
 
-    private static LiquidGlassSettings CreateFloatingWindowLiquidGlassDefaults()
-    {
-        return new LiquidGlassSettings
-        {
-            CornerRadius = 20,
-            BackdropRefreshIntervalMs = 50,
-            RefractionHeight = 10,
-            RefractionAmount = 20,
-            BlurRadius = 4,
-            Vibrancy = 1.25,
-            BackdropOpacity = 0.96,
-            HighlightEnabled = true,
-            HighlightWidth = 0.5,
-            HighlightBlurRadius = 0.3,
-            HighlightOpacity = 0.65,
-            ShadowEnabled = true,
-            ShadowRadius = 20,
-            ShadowOffsetY = 4,
-            ShadowColor = "#40000000",
-            ShadowOpacity = 0.85
-        };
-    }
+    private static LiquidGlassSettings CreateFloatingWindowLiquidGlassDefaults() =>
+        new() { CornerRadius = 30 };
 }

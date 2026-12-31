@@ -84,7 +84,7 @@
   - 查看帮助、插件介绍、更新日志和 Lyricify Lite 适配说明
   - 提供问题反馈、功能建议、调研问卷和插件社群入口
 - **插件调试**
-  - 细调液态玻璃的折射、模糊、色彩、渐进效果、自适应亮度、高光与阴影参数
+  - 调整轻量玻璃的文字对话窗圆角与语音审批按钮反馈
   - 调试 AI 语音唤醒和操作确认界面
 
 </details>
@@ -118,6 +118,8 @@
   > 可自定义按钮图标、文字与按钮 ID，并将多个按钮按行编排到悬浮窗中。
   >
   > 启用恢复时，可再次点击按钮执行恢复；按钮处于恢复状态时，可右键退出恢复状态而不触发恢复。
+  >
+  > 轻量玻璃无需抓屏。选择边缘折射或自适应背景主题时，插件会采集悬浮窗下方的局部画面，悬浮窗可能在录屏中不可见。折射仅用于不超过 10 万物理像素的外框，拖动、跨屏或取景失败时自动保留轻量材质。
   >
   > 悬浮窗支持多配置方案、经典/液态玻璃外观、主题与层级设置、规则隐藏，以及托盘菜单显示/隐藏。
 - **USB设备插入时**：支持限定为 U 盘设备
@@ -270,7 +272,7 @@
 - 当前插件版本为 **3.0.0.0**，插件清单 API 版本为 **2.2.0.0**。
 - 本项目采用 [GNU GPLv3](./LICENSE) 许可证。
 - “沉浸式时钟”服务由 QQHKX 提供。
-- 液态玻璃效果包含并使用 `LiquidGlassAvaloniaUI` 相关代码，详见 [`ThirdParty/LiquidGlassAvaloniaUI/LICENSE`](./ThirdParty/LiquidGlassAvaloniaUI/LICENSE)。
+- 玻璃按钮交互参考了 `LiquidGlassAvaloniaUI`，许可见 [`ThirdParty/LiquidGlassAvaloniaUI/LICENSE`](./ThirdParty/LiquidGlassAvaloniaUI/LICENSE)。
 
 > [“沉浸式时钟”网址](https://clock.qqhkx.com/) |
 > [“沉浸式时钟”项目仓库](https://github.com/QQHKX/immersive-clock)

@@ -347,7 +347,7 @@ internal static class Program
                         handler.Data.FloatingWindowOpacity = 10 + ((workerId * 11 + i) % 91);
                         handler.Data.FloatingWindowScale = i % 7 == 0 ? double.NaN : 0.5 + ((i % 15) * 0.1);
                         handler.Data.FloatingWindowGlassButtonScaleDip = i % 9 == 0 ? double.PositiveInfinity : (i % 12);
-                        handler.Data.FloatingWindowLiquidGlass.BlurRadius = i % 20;
+                        handler.Data.FloatingWindowLiquidGlass.RefractionAmount = i % 20;
                         handler.Data.AiApiKey = $"sk-stress-{workerId}-{i}";
                         lock (dictLock)
                         {

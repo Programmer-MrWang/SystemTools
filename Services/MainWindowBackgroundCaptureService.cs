@@ -20,7 +20,7 @@ public sealed class MainWindowBackgroundCaptureService(
     // On older builds SetWindowDisplayAffinity silently accepts the value but does nothing, so the
     // captured frame would contain the floating window itself and the liquid-glass surface would
     // show a feedback loop. Guard every capture entry point so callers deterministically fall back
-    // to the classic window appearance instead.
+    // to the non-capturing material instead.
     private static readonly bool s_isCaptureExclusionSupported =
         OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041);
     private readonly SemaphoreSlim _captureLock = new(1, 1);
@@ -42,6 +42,10 @@ public sealed class MainWindowBackgroundCaptureService(
 
         return new ContinuousCaptureLease(this);
     }
+
+    internal static bool IsExcludedFromCapture(IntPtr handle) =>
+        s_isCaptureExclusionSupported && handle != IntPtr.Zero &&
+        GetWindowDisplayAffinity(handle, out var affinity) && affinity == WdaExcludeFromCapture;
 
     public IDisposable? BeginExcludedWindowCapture(IntPtr windowHandle)
     {
@@ -162,131 +166,6 @@ public sealed class MainWindowBackgroundCaptureService(
                     if (_continuousCaptureUsers == 0)
                     {
                         RestoreCaptureAffinity();
-                    }
-                }
-            }
-        }
-        finally
-        {
-            _captureLock.Release();
-        }
-    }
-
-    public async Task<MainWindowBackgroundFrame?> CaptureAreaAsync(
-        Rectangle area,
-        IntPtr excludedWindowHandle,
-        CancellationToken cancellationToken)
-    {
-        if (!s_isCaptureExclusionSupported)
-        {
-            return null;
-        }
-
-        await _captureLock.WaitAsync(cancellationToken);
-        try
-        {
-            var captureAreas = ClipToVirtualScreen([area]);
-            if (captureAreas.Count == 0)
-            {
-                return null;
-            }
-
-            var mainWindowHandle = AppBase.Current.MainWindow?.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-            var mainAffinityPrepared = false;
-            var mainAffinityChanged = false;
-            var targetAffinityChanged = false;
-            uint targetOriginalAffinity = WdaNone;
-
-            try
-            {
-                if (mainWindowHandle != IntPtr.Zero &&
-                    GetWindowDisplayAffinity(mainWindowHandle, out var currentMainAffinity))
-                {
-                    lock (_affinityLock)
-                    {
-                        if (PrepareCaptureAffinity(
-                                mainWindowHandle,
-                                currentMainAffinity,
-                                out mainAffinityChanged))
-                        {
-                            _activeCaptures++;
-                            mainAffinityPrepared = true;
-                        }
-                    }
-                }
-
-                if (excludedWindowHandle != IntPtr.Zero &&
-                    excludedWindowHandle != mainWindowHandle)
-                {
-                    if (!GetWindowDisplayAffinity(excludedWindowHandle, out targetOriginalAffinity))
-                    {
-                        return null;
-                    }
-
-                    if (targetOriginalAffinity != WdaExcludeFromCapture)
-                    {
-                        if (!SetWindowDisplayAffinity(excludedWindowHandle, WdaExcludeFromCapture))
-                        {
-                            return null;
-                        }
-
-                        targetAffinityChanged = true;
-                    }
-                }
-
-                if (mainAffinityChanged || targetAffinityChanged)
-                {
-                    await Task.Delay(50, cancellationToken);
-                }
-
-                var regions = new List<MainWindowBackgroundRegion>(captureAreas.Count);
-                try
-                {
-                    foreach (var captureArea in captureAreas)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        var bitmap = new Bitmap(captureArea.Width, captureArea.Height);
-                        using var graphics = Graphics.FromImage(bitmap);
-                        graphics.CopyFromScreen(
-                            captureArea.Left,
-                            captureArea.Top,
-                            0,
-                            0,
-                            captureArea.Size);
-                        regions.Add(new MainWindowBackgroundRegion(captureArea, bitmap));
-                    }
-
-                    return new MainWindowBackgroundFrame(regions);
-                }
-                catch
-                {
-                    foreach (var region in regions)
-                    {
-                        region.Dispose();
-                    }
-
-                    throw;
-                }
-            }
-            finally
-            {
-                if (targetAffinityChanged &&
-                    !SetWindowDisplayAffinity(excludedWindowHandle, targetOriginalAffinity))
-                {
-                    logger.LogDebug(
-                        "Unable to restore the AI chat window capture affinity. Error code: {ErrorCode}.",
-                        Marshal.GetLastWin32Error());
-                }
-
-                if (mainAffinityPrepared)
-                {
-                    lock (_affinityLock)
-                    {
-                        _activeCaptures--;
-                        if (_continuousCaptureUsers == 0)
-                        {
-                            RestoreCaptureAffinity();
-                        }
                     }
                 }
             }

@@ -13,8 +13,7 @@ namespace LiquidGlassAvaloniaUI
             return builder
                 .With(new CompositionOptions
                 {
-                    UseRegionDirtyRectClipping = true,
-                    MaxDirtyRects = maxDirtyRects
+                    UseRegionDirtyRectClipping = true
                 })
                 .With(new SkiaOptions
                 {

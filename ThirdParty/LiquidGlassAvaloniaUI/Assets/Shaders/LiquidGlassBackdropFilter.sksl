@@ -10,30 +10,29 @@ uniform float contrast;
 uniform float exposureEv;
 uniform float opacity;
 
-half4 sampleBackdrop(float2 coord) {
+half4 main(float2 coord) {
+    // Skia m88 (SkiaSharp 2.88.x) GPU GrSkSLFP codegen references hidden `_input` when calling sample()
+    // from non-inlined helper functions. Keep all sample(content, ...) calls directly inside main().
     float radius = clamp(blurRadius, 0.0, 64.0);
+    half4 sampled;
     if (radius <= 0.001) {
-        return content.eval(coord);
+        sampled = sample(content, coord);
+    } else {
+        float axis = radius * 0.55;
+        float diagonal = radius * 0.39;
+        sampled = sample(content, coord) * half(0.25);
+
+        sampled += sample(content, coord + float2(axis, 0.0)) * half(0.10);
+        sampled += sample(content, coord - float2(axis, 0.0)) * half(0.10);
+        sampled += sample(content, coord + float2(0.0, axis)) * half(0.10);
+        sampled += sample(content, coord - float2(0.0, axis)) * half(0.10);
+
+        sampled += sample(content, coord + float2(diagonal, diagonal)) * half(0.0875);
+        sampled += sample(content, coord + float2(diagonal, -diagonal)) * half(0.0875);
+        sampled += sample(content, coord + float2(-diagonal, diagonal)) * half(0.0875);
+        sampled += sample(content, coord - float2(diagonal, diagonal)) * half(0.0875);
     }
 
-    float axis = radius * 0.55;
-    float diagonal = radius * 0.39;
-    half4 color = content.eval(coord) * half(0.25);
-
-    color += content.eval(coord + float2(axis, 0.0)) * half(0.10);
-    color += content.eval(coord - float2(axis, 0.0)) * half(0.10);
-    color += content.eval(coord + float2(0.0, axis)) * half(0.10);
-    color += content.eval(coord - float2(0.0, axis)) * half(0.10);
-
-    color += content.eval(coord + float2(diagonal, diagonal)) * half(0.0875);
-    color += content.eval(coord + float2(diagonal, -diagonal)) * half(0.0875);
-    color += content.eval(coord + float2(-diagonal, diagonal)) * half(0.0875);
-    color += content.eval(coord - float2(diagonal, diagonal)) * half(0.0875);
-    return color;
-}
-
-half4 main(float2 coord) {
-    half4 sampled = sampleBackdrop(coord);
     half sourceAlpha = sampled.a;
     half3 rgb = sourceAlpha > half(0.0001)
         ? sampled.rgb / sourceAlpha

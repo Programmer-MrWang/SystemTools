@@ -67,17 +67,27 @@ namespace LiquidGlassAvaloniaUI
 
             using ISkiaSharpApiLease lease = leaseFeature.Lease();
             SKCanvas canvas = lease.SkCanvas;
+            bool canUseRuntimeEffects = lease.GrContext is not null;
 
             switch (_pass)
             {
                 case LiquidGlassDrawPass.Lens:
-                    RenderLens(canvas);
+                    if (canUseRuntimeEffects && s_lensEffect is not null)
+                        RenderLens(canvas);
+                    else
+                        RenderLensSoftwareFallback(canvas);
                     break;
                 case LiquidGlassDrawPass.InteractiveHighlight:
-                    RenderInteractiveHighlight(canvas);
+                    if (canUseRuntimeEffects && s_interactiveHighlightEffect is not null)
+                        RenderInteractiveHighlight(canvas);
+                    else
+                        RenderInteractiveHighlightSoftwareFallback(canvas);
                     break;
                 case LiquidGlassDrawPass.Highlight:
-                    RenderHighlight(canvas);
+                    if (canUseRuntimeEffects && s_highlightEffect is not null)
+                        RenderHighlight(canvas);
+                    else
+                        RenderHighlightSoftwareFallback(canvas);
                     break;
             }
         }
@@ -106,7 +116,7 @@ namespace LiquidGlassAvaloniaUI
                 using StreamReader reader = new(stream);
                 string shaderCode = reader.ReadToEnd();
 
-                SKRuntimeEffect? effect = SKRuntimeEffect.CreateShader(shaderCode, out string? errorText);
+                SKRuntimeEffect? effect = SKRuntimeEffect.Create(shaderCode, out string? errorText);
                 if (effect == null)
                     Console.WriteLine($"[LiquidGlass] Failed to create SKRuntimeEffect ({assetUriString}): {errorText}");
 
@@ -172,7 +182,7 @@ namespace LiquidGlassAvaloniaUI
 
                 if (needsBackdropFilter && s_backdropFilterEffect is not null)
                 {
-                    using SKRuntimeEffectUniforms uniforms = new(s_backdropFilterEffect);
+                    SKRuntimeEffectUniforms uniforms = new(s_backdropFilterEffect);
                     uniforms["blurRadius"] = blurRadius;
                     uniforms["vibrancy"] = vibrancy;
                     uniforms["brightness"] = brightness;
@@ -180,9 +190,9 @@ namespace LiquidGlassAvaloniaUI
                     uniforms["exposureEv"] = exposureEv;
                     uniforms["opacity"] = backdropOpacity;
 
-                    using SKRuntimeEffectChildren children = new(s_backdropFilterEffect);
+                    SKRuntimeEffectChildren children = new(s_backdropFilterEffect);
                     children["content"] = lensInput;
-                    backdropFilterShader = s_backdropFilterEffect.ToShader(uniforms, children);
+                    backdropFilterShader = s_backdropFilterEffect.ToShader(false, uniforms, children);
                     if (backdropFilterShader is not null)
                         lensInput = backdropFilterShader;
                 }
@@ -200,7 +210,7 @@ namespace LiquidGlassAvaloniaUI
 
                 if (needsTransform && s_backdropTransformEffect is not null)
                 {
-                    using SKRuntimeEffectUniforms uniforms = new(s_backdropTransformEffect);
+                    SKRuntimeEffectUniforms uniforms = new(s_backdropTransformEffect);
                     uniforms["size"] = new[]
                     {
                         size.Width, size.Height
@@ -211,10 +221,10 @@ namespace LiquidGlassAvaloniaUI
                         (float)offset.X, (float)offset.Y
                     };
 
-                    using SKRuntimeEffectChildren children = new(s_backdropTransformEffect);
+                    SKRuntimeEffectChildren children = new(s_backdropTransformEffect);
                     children["content"] = lensInput;
 
-                    backdropTransformShader = s_backdropTransformEffect.ToShader(uniforms, children);
+                    backdropTransformShader = s_backdropTransformEffect.ToShader(false, uniforms, children);
                     if (backdropTransformShader is not null)
                         lensInput = backdropTransformShader;
                 }
@@ -226,7 +236,7 @@ namespace LiquidGlassAvaloniaUI
                 SKShader? lensShader = null;
                 if (applyLens)
                 {
-                    using SKRuntimeEffectUniforms lensUniforms = new(s_lensEffect);
+                    SKRuntimeEffectUniforms lensUniforms = new(s_lensEffect);
                     lensUniforms["size"] = new[]
                     {
                         size.Width, size.Height
@@ -238,10 +248,10 @@ namespace LiquidGlassAvaloniaUI
                     lensUniforms["depthEffect"] = _parameters.DepthEffect ? 1.0f : 0.0f;
                     lensUniforms["chromaticAberration"] = _parameters.ChromaticAberration ? 1.0f : 0.0f;
 
-                    using SKRuntimeEffectChildren lensChildren = new(s_lensEffect);
+                    SKRuntimeEffectChildren lensChildren = new(s_lensEffect);
                     lensChildren["content"] = lensInput;
 
-                    lensShader = s_lensEffect.ToShader(lensUniforms, lensChildren);
+                    lensShader = s_lensEffect.ToShader(false, lensUniforms, lensChildren);
                 }
 
                 SKShader? baseShader = lensShader ?? lensInput;
@@ -252,7 +262,7 @@ namespace LiquidGlassAvaloniaUI
                     if (_parameters.ProgressiveBlurEnabled
                         && s_progressiveMaskEffect is not null)
                     {
-                        using SKRuntimeEffectUniforms uniforms = new(s_progressiveMaskEffect);
+                        SKRuntimeEffectUniforms uniforms = new(s_progressiveMaskEffect);
                         uniforms["size"] = new[]
                         {
                             size.Width, size.Height
@@ -271,10 +281,10 @@ namespace LiquidGlassAvaloniaUI
                             : 0.0f;
                         uniforms["tintIntensity"] = tintIntensity;
 
-                        using SKRuntimeEffectChildren children = new(s_progressiveMaskEffect);
+                        SKRuntimeEffectChildren children = new(s_progressiveMaskEffect);
                         children["content"] = baseShader;
 
-                        progressiveMaskShader = s_progressiveMaskEffect.ToShader(uniforms, children);
+                        progressiveMaskShader = s_progressiveMaskEffect.ToShader(false, uniforms, children);
                         if (progressiveMaskShader is not null)
                             baseShader = progressiveMaskShader;
                     }
@@ -285,11 +295,11 @@ namespace LiquidGlassAvaloniaUI
                         float gammaPower = (float)Clamp(_parameters.GammaPower, 0.0, 10.0);
                         if (s_gammaEffect is not null && Math.Abs(gammaPower - 1.0f) > 0.0005f)
                         {
-                            using SKRuntimeEffectUniforms uniforms = new(s_gammaEffect);
+                            SKRuntimeEffectUniforms uniforms = new(s_gammaEffect);
                             uniforms["power"] = gammaPower;
-                            using SKRuntimeEffectChildren children = new(s_gammaEffect);
+                            SKRuntimeEffectChildren children = new(s_gammaEffect);
                             children["content"] = baseShader;
-                            gammaShader = s_gammaEffect.ToShader(uniforms, children);
+                            gammaShader = s_gammaEffect.ToShader(false, uniforms, children);
                         }
 
                         using SKPaint paint = new()
@@ -360,7 +370,7 @@ namespace LiquidGlassAvaloniaUI
                 canvas.DrawRect(rect, basePaint);
             }
 
-            using SKRuntimeEffectUniforms uniforms = new(s_interactiveHighlightEffect);
+            SKRuntimeEffectUniforms uniforms = new(s_interactiveHighlightEffect);
             uniforms["size"] = new[]
             {
                 size.Width, size.Height
@@ -375,8 +385,8 @@ namespace LiquidGlassAvaloniaUI
                 (float)Clamp(_parameters.InteractivePosition.X, 0.0, size.Width), (float)Clamp(_parameters.InteractivePosition.Y, 0.0, size.Height)
             };
 
-            using SKRuntimeEffectChildren children = new(s_interactiveHighlightEffect);
-            using SKShader? shader = s_interactiveHighlightEffect.ToShader(uniforms, children);
+            SKRuntimeEffectChildren children = new(s_interactiveHighlightEffect);
+            using SKShader? shader = s_interactiveHighlightEffect.ToShader(false, uniforms, children);
 
             if (shader is not null)
             {
@@ -407,7 +417,7 @@ namespace LiquidGlassAvaloniaUI
             float maxRadius = Math.Min(size.Width, size.Height) * 0.5f;
             float[] cornerRadii = GetCornerRadii(_parameters.CornerRadius, maxRadius);
 
-            using SKRuntimeEffectUniforms uniforms = new(s_highlightEffect);
+            SKRuntimeEffectUniforms uniforms = new(s_highlightEffect);
             uniforms["size"] = new[]
             {
                 size.Width, size.Height
@@ -424,8 +434,8 @@ namespace LiquidGlassAvaloniaUI
             uniforms["angle"] = angleRad;
             uniforms["falloff"] = (float)Clamp(_parameters.HighlightFalloff, 0.0, 8.0);
 
-            using SKRuntimeEffectChildren children = new(s_highlightEffect);
-            using SKShader? shader = s_highlightEffect.ToShader(uniforms, children);
+            SKRuntimeEffectChildren children = new(s_highlightEffect);
+            using SKShader? shader = s_highlightEffect.ToShader(false, uniforms, children);
             if (shader is null)
                 return;
 
@@ -526,6 +536,172 @@ namespace LiquidGlassAvaloniaUI
             SKPath path = new();
             path.AddRoundRect(rr, SKPathDirection.Clockwise);
             return path;
+        }
+
+        private void RenderLensSoftwareFallback(SKCanvas canvas)
+        {
+            if (_backdropSnapshot is null)
+            {
+                DrawBackdropNotReady(canvas);
+                return;
+            }
+
+            SKMatrix currentTransform = canvas.TotalMatrix;
+            if (!currentTransform.TryInvert(out SKMatrix currentInvertedTransform))
+                return;
+
+            SKSize size = new((float)_bounds.Width, (float)_bounds.Height);
+            if (size.Width <= 0 || size.Height <= 0)
+                return;
+
+            float maxRadius = Math.Min(size.Width, size.Height) * 0.5f;
+            float[] cornerRadii = GetCornerRadii(_parameters.CornerRadius, maxRadius);
+            SKRect rect = SKRect.Create(0, 0, size.Width, size.Height);
+            using SKPath clipPath = CreateRoundRectPath(rect, cornerRadii);
+
+            using SKShader? backdropShader = SKShader.CreateImage(
+                _backdropSnapshot.Image,
+                SKShaderTileMode.Clamp,
+                SKShaderTileMode.Clamp,
+                WithPixelOrigin(currentInvertedTransform, _backdropSnapshot.OriginInPixels));
+
+            float blurRadius = (float)Clamp(_parameters.BlurRadius, 0.0, 64.0);
+            float backdropOpacity = (float)Clamp(_parameters.BackdropOpacity, 0.0, 1.0);
+            using SKImageFilter? blurFilter = blurRadius > 0.001f
+                ? SKImageFilter.CreateBlur(blurRadius * 0.5f, blurRadius * 0.5f)
+                : null;
+
+            using SKPaint paint = new()
+            {
+                Shader = backdropShader,
+                ImageFilter = blurFilter,
+                Color = new SKColor(255, 255, 255, (byte)Clamp(backdropOpacity * 255f, 0f, 255f)),
+                IsAntialias = true
+            };
+
+            canvas.Save();
+            canvas.ClipPath(clipPath, SKClipOperation.Intersect, true);
+            canvas.DrawRect(rect, paint);
+            DrawSurfaceOverlay(canvas, rect);
+            canvas.Restore();
+        }
+
+        private void RenderInteractiveHighlightSoftwareFallback(SKCanvas canvas)
+        {
+            float progress = (float)Clamp(_parameters.InteractiveProgress, 0.0, 1.0);
+            if (progress <= 0.001f)
+                return;
+
+            SKSize size = new((float)_bounds.Width, (float)_bounds.Height);
+            if (size.Width <= 0 || size.Height <= 0)
+                return;
+
+            float maxRadius = Math.Min(size.Width, size.Height) * 0.5f;
+            float[] cornerRadii = GetCornerRadii(_parameters.CornerRadius, maxRadius);
+            SKRect rect = SKRect.Create(0, 0, size.Width, size.Height);
+            using SKPath clipPath = CreateRoundRectPath(rect, cornerRadii);
+
+            canvas.Save();
+            canvas.ClipPath(clipPath, SKClipOperation.Intersect, true);
+
+            using (SKPaint basePaint = new()
+            {
+                Color = new SKColor(255, 255, 255, (byte)Clamp(0.08f * progress * 255f, 0f, 255f)),
+                BlendMode = SKBlendMode.Plus,
+                IsAntialias = true
+            })
+            {
+                canvas.DrawRect(rect, basePaint);
+            }
+
+            float radius = Math.Max(1.0f, Math.Min(size.Width, size.Height) * 1.5f);
+            SKPoint center = new(
+                (float)Clamp(_parameters.InteractivePosition.X, 0.0, size.Width),
+                (float)Clamp(_parameters.InteractivePosition.Y, 0.0, size.Height));
+            byte centerAlpha = (byte)Clamp(0.15f * progress * 255f, 0f, 255f);
+
+            using SKShader? radialShader = SKShader.CreateRadialGradient(
+                center,
+                radius,
+                new[] { new SKColor(255, 255, 255, centerAlpha), new SKColor(255, 255, 255, 0) },
+                new[] { 0.5f, 1.0f },
+                SKShaderTileMode.Clamp);
+
+            if (radialShader is not null)
+            {
+                using SKPaint radialPaint = new()
+                {
+                    Shader = radialShader,
+                    BlendMode = SKBlendMode.Plus,
+                    IsAntialias = true
+                };
+                canvas.DrawRect(rect, radialPaint);
+            }
+
+            canvas.Restore();
+        }
+
+        private void RenderHighlightSoftwareFallback(SKCanvas canvas)
+        {
+            if (_parameters.HighlightOpacity <= 0.001 || _parameters.HighlightWidth <= 0.001)
+                return;
+
+            SKSize size = new((float)_bounds.Width, (float)_bounds.Height);
+            if (size.Width <= 0 || size.Height <= 0)
+                return;
+
+            float maxRadius = Math.Min(size.Width, size.Height) * 0.5f;
+            float[] cornerRadii = GetCornerRadii(_parameters.CornerRadius, maxRadius);
+            float alpha = (float)Clamp(_parameters.HighlightOpacity, 0.0, 1.0);
+            byte peakAlpha = (byte)Clamp(alpha * 255f, 0f, 255f);
+            byte midAlpha = (byte)Clamp(alpha * 48f, 0f, 255f);
+
+            float angleRad = (float)(_parameters.HighlightAngleDegrees * (Math.PI / 180.0));
+            float dx = (float)Math.Cos(angleRad) * size.Width * 0.5f;
+            float dy = (float)Math.Sin(angleRad) * size.Height * 0.5f;
+            SKPoint center = new(size.Width * 0.5f, size.Height * 0.5f);
+
+            using SKShader? gradient = SKShader.CreateLinearGradient(
+                new SKPoint(center.X - dx, center.Y - dy),
+                new SKPoint(center.X + dx, center.Y + dy),
+                new[] { new SKColor(255, 255, 255, peakAlpha), new SKColor(255, 255, 255, midAlpha), new SKColor(255, 255, 255, peakAlpha) },
+                new[] { 0.0f, 0.5f, 1.0f },
+                SKShaderTileMode.Clamp);
+
+            if (gradient is null)
+                return;
+
+            float blurRadius = (float)Clamp(_parameters.HighlightBlurRadius, 0.0, 20.0);
+            using SKMaskFilter? maskFilter = blurRadius > 0.001f
+                ? SKMaskFilter.CreateBlur(SKBlurStyle.Normal, blurRadius)
+                : null;
+
+            float strokeWidth = (float)(Math.Ceiling(Clamp(_parameters.HighlightWidth, 0.0, 100.0)) * 2.0);
+            using SKPaint paint = new()
+            {
+                Shader = gradient,
+                IsAntialias = true,
+                BlendMode = SKBlendMode.Plus,
+                Style = SKPaintStyle.Stroke,
+                StrokeJoin = SKStrokeJoin.Round,
+                StrokeCap = SKStrokeCap.Round,
+                StrokeWidth = Math.Max(0.5f, strokeWidth),
+                MaskFilter = maskFilter
+            };
+
+            SKRect rect = SKRect.Create(0, 0, size.Width, size.Height);
+            using SKPath path = CreateRoundRectPath(rect, cornerRadii);
+
+            const float safePad = 1.0f;
+            canvas.Save();
+            canvas.Translate(-safePad, -safePad);
+            SKRect layerBounds = SKRect.Create(0, 0, size.Width + safePad * 2.0f, size.Height + safePad * 2.0f);
+            canvas.SaveLayer(layerBounds, null);
+            canvas.Translate(safePad, safePad);
+            canvas.ClipPath(path, SKClipOperation.Intersect, true);
+            canvas.DrawPath(path, paint);
+            canvas.Restore();
+            canvas.Restore();
         }
 
         private void DrawErrorHint(SKCanvas canvas)

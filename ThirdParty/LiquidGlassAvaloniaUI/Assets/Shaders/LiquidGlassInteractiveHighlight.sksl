@@ -6,9 +6,18 @@ uniform float4 color;   // RGBA (0..1)
 uniform float radius;
 uniform float2 position;
 
+float smoothstepSafe(float edge0, float edge1, float x) {
+    float denom = edge1 - edge0;
+    if (abs(denom) < 1e-6) {
+        return x < edge0 ? 0.0 : 1.0;
+    }
+    float t = clamp((x - edge0) / denom, 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
 half4 main(float2 coord) {
     float dist = distance(coord, position);
-    float intensity = smoothstep(radius, radius * 0.5, dist);
+    float intensity = smoothstepSafe(radius, radius * 0.5, dist);
     // Skia expects premultiplied output colors.
     half a = half(color.a * intensity);
     half3 rgb = half3(color.rgb) * a;

@@ -14,5 +14,5 @@ half4 main(float2 coord) {
     // Inverse transform: sample from a smaller region to magnify (z > 1),
     // and subtract offset so positive offset moves the drawn backdrop right/down.
     float2 sampleCoord = center + (coord - center - offset) / z;
-    return content.eval(sampleCoord);
+    return sample(content, sampleCoord);
 }

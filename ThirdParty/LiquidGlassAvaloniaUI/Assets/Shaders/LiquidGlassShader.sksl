@@ -32,7 +32,7 @@ float2 gradSdRoundedRect(float2 coord, float2 halfSize, float radius) {
     if (cornerCoord.x >= 0.0 || cornerCoord.y >= 0.0) {
         return sign(coord) * normalize(max(cornerCoord, 0.0));
     } else {
-        float gradX = step(cornerCoord.y, cornerCoord.x);
+        float gradX = cornerCoord.x < cornerCoord.y ? 0.0 : 1.0;
         return sign(coord) * float2(gradX, 1.0 - gradX);
     }
 }
@@ -40,44 +40,6 @@ float2 gradSdRoundedRect(float2 coord, float2 halfSize, float radius) {
 float circleMap(float x) {
     x = clamp(x, 0.0, 1.0);
     return 1.0 - sqrt(1.0 - x * x);
-}
-
-half4 sampleDispersed(float2 refractedCoord, float2 dispersedCoord) {
-    half4 color = half4(0.0);
-
-    half4 red = content.eval(refractedCoord + dispersedCoord);
-    color.r += red.r / 3.5;
-    color.a += red.a / 7.0;
-
-    half4 orange = content.eval(refractedCoord + dispersedCoord * (2.0 / 3.0));
-    color.r += orange.r / 3.5;
-    color.g += orange.g / 7.0;
-    color.a += orange.a / 7.0;
-
-    half4 yellow = content.eval(refractedCoord + dispersedCoord * (1.0 / 3.0));
-    color.r += yellow.r / 3.5;
-    color.g += yellow.g / 3.5;
-    color.a += yellow.a / 7.0;
-
-    half4 green = content.eval(refractedCoord);
-    color.g += green.g / 3.5;
-    color.a += green.a / 7.0;
-
-    half4 cyan = content.eval(refractedCoord - dispersedCoord * (1.0 / 3.0));
-    color.g += cyan.g / 3.5;
-    color.b += cyan.b / 3.0;
-    color.a += cyan.a / 7.0;
-
-    half4 blue = content.eval(refractedCoord - dispersedCoord * (2.0 / 3.0));
-    color.b += blue.b / 3.0;
-    color.a += blue.a / 7.0;
-
-    half4 purple = content.eval(refractedCoord - dispersedCoord);
-    color.r += purple.r / 7.0;
-    color.b += purple.b / 3.0;
-    color.a += purple.a / 7.0;
-
-    return color;
 }
 
 half4 main(float2 coord) {
@@ -90,7 +52,7 @@ half4 main(float2 coord) {
 
     // Flat center region: no refraction.
     if (-sd >= h) {
-        return content.eval(coord);
+        return sample(content, coord);
     }
 
     // Only care about inside. Outside will be clipped in C#.
@@ -105,12 +67,48 @@ half4 main(float2 coord) {
 
     half4 result;
     if (chromaticAberration <= 0.001) {
-        result = content.eval(refractedCoord);
+        result = sample(content, refractedCoord);
     } else {
         float denom = max(halfSize.x * halfSize.y, 0.001);
         float dispersionIntensity = chromaticAberration * ((centeredCoord.x * centeredCoord.y) / denom);
         float2 dispersedCoord = d * grad * dispersionIntensity;
-        result = sampleDispersed(refractedCoord, dispersedCoord);
+
+        // Keep sample(content, ...) directly inside main() for Skia m88 GPU GrSkSLFP codegen.
+        half4 color = half4(0.0);
+
+        half4 red = sample(content, refractedCoord + dispersedCoord);
+        color.r += red.r / 3.5;
+        color.a += red.a / 7.0;
+
+        half4 orange = sample(content, refractedCoord + dispersedCoord * (2.0 / 3.0));
+        color.r += orange.r / 3.5;
+        color.g += orange.g / 7.0;
+        color.a += orange.a / 7.0;
+
+        half4 yellow = sample(content, refractedCoord + dispersedCoord * (1.0 / 3.0));
+        color.r += yellow.r / 3.5;
+        color.g += yellow.g / 3.5;
+        color.a += yellow.a / 7.0;
+
+        half4 green = sample(content, refractedCoord);
+        color.g += green.g / 3.5;
+        color.a += green.a / 7.0;
+
+        half4 cyan = sample(content, refractedCoord - dispersedCoord * (1.0 / 3.0));
+        color.g += cyan.g / 3.5;
+        color.b += cyan.b / 3.0;
+        color.a += cyan.a / 7.0;
+
+        half4 blue = sample(content, refractedCoord - dispersedCoord * (2.0 / 3.0));
+        color.b += blue.b / 3.0;
+        color.a += blue.a / 7.0;
+
+        half4 purple = sample(content, refractedCoord - dispersedCoord);
+        color.r += purple.r / 7.0;
+        color.b += purple.b / 3.0;
+        color.a += purple.a / 7.0;
+
+        result = color;
     }
     return result;
 }

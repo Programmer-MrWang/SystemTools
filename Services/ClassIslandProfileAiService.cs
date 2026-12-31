@@ -1698,8 +1698,8 @@ public sealed class ClassIslandProfileAiService
     }
 
     private static void SynchronizeDictionaryInPlace<TKey, TValue>(
-        ObservableOrderedDictionary<TKey, TValue> target,
-        ObservableOrderedDictionary<TKey, TValue> source,
+        ObservableDictionary<TKey, TValue> target,
+        ObservableDictionary<TKey, TValue> source,
         Action<TKey, TValue, TValue> synchronizeExisting,
         Func<TValue, TValue> cloneForAdd)
         where TKey : notnull

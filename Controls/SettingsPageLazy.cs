@@ -8,14 +8,14 @@ using Avalonia.Interactivity;
 using Avalonia.Rendering.Composition;
 using Avalonia.Threading;
 using ClassIsland.Core.Abstractions.Services;
-using ClassIsland.Core.Controls;
+using FluentAvalonia.UI.Controls;
 
 namespace SystemTools.Controls;
 
 public class SettingsPageLazy : ContentControl
 {
     private ContentPresenter? _contentPresenter;
-    private ExpressiveLoadingIndicator? _loadingIndicator;
+    private ProgressRing? _loadingIndicator;
     private bool _isContentChangesPending = true;
 
     public SettingsPageLazy()
@@ -44,8 +44,11 @@ public class SettingsPageLazy : ContentControl
         _isContentChangesPending = false;
         if (IThemeService.IsWaitForTransientDisabled)
         {
-            _contentPresenter?.Content = Content;
-            _contentPresenter?.ContentTemplate = ContentTemplate;
+            if (_contentPresenter != null)
+            {
+                _contentPresenter.Content = Content;
+                _contentPresenter.ContentTemplate = ContentTemplate;
+            }
             SetCompositionOpacity(_contentPresenter, 1f);
             SetCompositionOpacity(_loadingIndicator, 0f);
             return;
@@ -53,18 +56,27 @@ public class SettingsPageLazy : ContentControl
 
         SetCompositionOpacity(_contentPresenter, 0f);
         SetCompositionOpacity(_loadingIndicator, 1f, 100);
-        _loadingIndicator?.IsActive = true;
-        _loadingIndicator?.IsVisible = true;
-        Dispatcher.Post(() =>
+        if (_loadingIndicator != null)
         {
-            _contentPresenter?.Content = Content;
-            _contentPresenter?.ContentTemplate = ContentTemplate;
-            Dispatcher.Post(() =>
+            _loadingIndicator.IsActive = true;
+            _loadingIndicator.IsVisible = true;
+        }
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_contentPresenter != null)
+            {
+                _contentPresenter.Content = Content;
+                _contentPresenter.ContentTemplate = ContentTemplate;
+            }
+            Dispatcher.UIThread.Post(() =>
             {
                 SetCompositionOpacity(_contentPresenter, 1f);
                 SetCompositionOpacity(_loadingIndicator, 0f);
-                _loadingIndicator?.IsVisible = false;
-                _loadingIndicator?.IsActive = false;
+                if (_loadingIndicator != null)
+                {
+                    _loadingIndicator.IsVisible = false;
+                    _loadingIndicator.IsActive = false;
+                }
             }, DispatcherPriority.Loaded);
         });
     }
@@ -72,7 +84,7 @@ public class SettingsPageLazy : ContentControl
     protected override void OnApplyTemplate(TemplateAppliedEventArgs e)
     {
         _contentPresenter = e.NameScope.Find<ContentPresenter>("PART_ContentPresenter");
-        _loadingIndicator = e.NameScope.Find<ExpressiveLoadingIndicator>("PART_LoadingIndicator");
+        _loadingIndicator = e.NameScope.Find<ProgressRing>("PART_LoadingIndicator");
 
         if (_contentPresenter != null)
         {

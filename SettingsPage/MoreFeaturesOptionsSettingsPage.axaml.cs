@@ -1,4 +1,4 @@
-﻿using Avalonia.Controls;
+using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using FluentAvalonia.UI.Controls;
@@ -84,13 +84,13 @@ public partial class MoreFeaturesOptionsSettingsPage : SettingsPageBase
         optionsControl.Initialize(source);
         ProfileExcelExportOptions? options = null;
 
-        var dialog = new FAContentDialog
+        var dialog = new ContentDialog
         {
             Title = "导出课程档案为 Excel 表格",
             Content = optionsControl,
             PrimaryButtonText = "导出",
             CloseButtonText = "取消",
-            DefaultButton = FAContentDialogButton.Primary
+            DefaultButton = ContentDialogButton.Primary
         };
 
         // 校验不通过时阻止对话框关闭，让用户继续调整选择。
@@ -105,7 +105,7 @@ public partial class MoreFeaturesOptionsSettingsPage : SettingsPageBase
             options = built;
         };
 
-        if (await dialog.ShowAsync(owner) != FAContentDialogResult.Primary || options == null)
+        if (await dialog.ShowAsync(owner) != ContentDialogResult.Primary || options == null)
         {
             return null;
         }
@@ -135,7 +135,7 @@ public partial class MoreFeaturesOptionsSettingsPage : SettingsPageBase
                 Title = "选择保存导出文件的文件夹",
                 AllowMultiple = false
             }, owner);
-            if (folders.Count == 0 || string.IsNullOrWhiteSpace(folders[0]) || filePicker.IsBookmark(folders[0]))
+            if (folders.Count == 0 || string.IsNullOrWhiteSpace(folders[0]) || !Path.IsPathFullyQualified(folders[0]))
             {
                 return null;
             }
@@ -311,12 +311,12 @@ public partial class MoreFeaturesOptionsSettingsPage : SettingsPageBase
 
     private static async Task ShowMemoryCleanupMessageAsync(string title, string message)
     {
-        var dialog = new FAContentDialog
+        var dialog = new ContentDialog
         {
             Title = title,
             Content = message,
             PrimaryButtonText = "确定",
-            DefaultButton = FAContentDialogButton.Primary
+            DefaultButton = ContentDialogButton.Primary
         };
 
         await dialog.ShowAsync();

@@ -1,7 +1,7 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="using:SystemTools.Controls"
-        xmlns:classIslandControls="clr-namespace:ClassIsland.Core.Controls;assembly=ClassIsland.Core">
+        xmlns:ui="using:FluentAvalonia.UI.Controls">
     <Style Selector="controls|SettingsPageLazy">
         <Setter Property="Template">
             <ControlTemplate>
@@ -11,10 +11,13 @@
                                       VerticalAlignment="Stretch"
                                       HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
                                       VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
-                    <classIslandControls:ExpressiveLoadingIndicator x:Name="PART_LoadingIndicator"
-                                                                    Margin="8"
-                                                                    HorizontalAlignment="Center"
-                                                                    VerticalAlignment="Center" />
+                    <ui:ProgressRing x:Name="PART_LoadingIndicator"
+                                     Width="28"
+                                     Height="28"
+                                     Margin="8"
+                                     IsIndeterminate="True"
+                                     HorizontalAlignment="Center"
+                                     VerticalAlignment="Center" />
                 </Panel>
             </ControlTemplate>
         </Setter>

@@ -102,19 +102,13 @@ public static class AiActionSecurityPolicy
     internal static readonly IReadOnlyDictionary<string, string> ExtraAllowedAppSettingDisplayNames =
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            // 外观与主界面独立覆盖
-            ["MainWindowTheme"] = "主界面独立主题",
-            ["IsMainWindowThemeOverrideEnabled"] = "启用主界面独立主题覆盖",
-            ["MainWindowColorSource"] = "主界面独立主题色来源",
-            ["IsMainWindowColorSourceOverrideEnabled"] = "启用主界面独立主题色覆盖",
+            // 外观
             ["ColorSource"] = "主题色来源",
             ["SecondaryColor"] = "辅助强调色",
             ["IsCustomBackgroundColorEnabled"] = "启用自定义背景颜色",
             ["BackgroundColor"] = "自定义背景颜色",
             ["IsCustomForegroundColorEnabled"] = "启用自定义前景文字颜色",
             ["CustomForegroundColor"] = "自定义前景文字颜色",
-            ["IsMainWindowBackgroundMaterialEnabled"] = "启用主界面背景材质",
-            ["MainWindowBackgroundMaterialType"] = "主界面背景材质类型",
             ["MainWindowFont"] = "主界面字体",
             ["MainWindowBodyFontSize"] = "主界面正文字号",
             ["MainWindowLargeFontSize"] = "主界面大号字号",

@@ -139,7 +139,7 @@ public partial class IconExpressionEditor : UserControl
             if (files.Count == 0 || IconExpression != expressionBeforeBrowsing)
                 return;
             var path = files[0];
-            if (PlatformServices.FilePickerService.IsBookmark(path) || !System.IO.Path.IsPathFullyQualified(path))
+            if (!System.IO.Path.IsPathFullyQualified(path))
             {
                 _viewModel.Message = "无法直接引用这张图片。请先将它保存到本地，再输入图片路径。";
                 return;

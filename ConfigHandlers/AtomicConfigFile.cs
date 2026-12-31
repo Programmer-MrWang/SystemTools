@@ -4,6 +4,7 @@ using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 
 namespace SystemTools.ConfigHandlers;
@@ -48,10 +49,20 @@ internal static class AtomicConfigFile
         IntPtr lpFileInformation,
         uint dwBufferSize);
 
+    private static readonly Lazy<JsonSerializerOptions> WriteIndentedOptions = new(() =>
+    {
+        _ = ConfigureFileHelper.IsBackupEnabled;
+        return new JsonSerializerOptions(JsonSerializerOptions.Default)
+        {
+            WriteIndented = true
+        };
+    });
+
     public static byte[] SerializeJsonToUtf8Bytes<T>(T value, bool writeIndented = false)
     {
+        _ = ConfigureFileHelper.IsBackupEnabled;
         using var memoryStream = new MemoryStream();
-        ConfigureFileHelper.SaveConfig(memoryStream, value, writeIndented);
+        JsonSerializer.Serialize(memoryStream, value, writeIndented ? WriteIndentedOptions.Value : JsonSerializerOptions.Default);
         return memoryStream.ToArray();
     }
 

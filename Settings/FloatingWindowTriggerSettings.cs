@@ -41,7 +41,7 @@ public class FloatingWindowTriggerSettings : TriggerSettingsControlBase<Floating
             TextWrapping = TextWrapping.Wrap
         });
 
-        _nameTextBox = new TextBox { PlaceholderText = "例如：按钮1" };
+        _nameTextBox = new TextBox { Watermark = "例如：按钮1" };
         _nameTextBox.TextChanged += (_, _) => { Settings.ButtonName = _nameTextBox.Text ?? string.Empty; };
         panel.Children.Add(_nameTextBox);
 

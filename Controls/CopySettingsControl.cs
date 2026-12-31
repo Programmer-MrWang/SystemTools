@@ -1,4 +1,4 @@
-﻿using Avalonia.Controls;
+using Avalonia.Controls;
 using Avalonia.Data;
 using Avalonia.Platform.Storage;
 using ClassIsland.Core.Abstractions.Controls;
@@ -56,7 +56,7 @@ public class CopySettingsControl : ActionSettingsControlBase<CopySettings>
         });
         _sourcePathBox = new Avalonia.Controls.TextBox
         {
-            PlaceholderText = "源文件/文件夹路径"
+            Watermark = "源文件/文件夹路径"
         };
         _sourcePathBox.TextChanged += (s, e) => Settings.SourcePath = _sourcePathBox.Text ?? "";
         panel.Children.Add(_sourcePathBox);
@@ -77,7 +77,7 @@ public class CopySettingsControl : ActionSettingsControlBase<CopySettings>
         });
         _destinationPathBox = new Avalonia.Controls.TextBox
         {
-            PlaceholderText = "目标文件夹路径"
+            Watermark = "目标文件夹路径"
         };
         _destinationPathBox.TextChanged += (s, e) => Settings.DestinationPath = _destinationPathBox.Text ?? "";
         panel.Children.Add(_destinationPathBox);

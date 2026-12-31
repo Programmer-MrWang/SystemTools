@@ -191,12 +191,12 @@ public partial class PluginDebugSettingsPage : SettingsPageBase
             return;
         }
 
-        var dialog = new FAContentDialog
+        var dialog = new ContentDialog
         {
             Title = title,
             Content = message,
             PrimaryButtonText = "确定",
-            DefaultButton = FAContentDialogButton.Primary
+            DefaultButton = ContentDialogButton.Primary
         };
 
         await dialog.ShowAsync(topLevel);

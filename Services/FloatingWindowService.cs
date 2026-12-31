@@ -451,7 +451,7 @@ public class FloatingWindowService
             Height = 64,
             ShowActivated = false,
             Topmost = _configHandler.Data.FloatingWindowLayer == 1,
-            WindowDecorations = WindowDecorations.None,
+            SystemDecorations = SystemDecorations.None,
             Background = Brushes.Transparent,
             TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent },
             CanResize = false,

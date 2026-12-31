@@ -6,6 +6,7 @@ using System.ComponentModel;
 using System.Linq;
 using Avalonia.Controls;
 using Avalonia.Input.Platform;
+using SystemTools.Helpers;
 using SystemTools.Models.ComponentSettings;
 using RoutedEventArgs = Avalonia.Interactivity.RoutedEventArgs;
 
@@ -122,7 +123,7 @@ public partial class ClipboardContentComponent : ComponentBase<ClipboardContentS
                 return;
             }
 
-            var text = await ClipboardExtensions.TryGetTextAsync(clipboard);
+            var text = await AvaloniaClipboardCompat.TryGetTextAsync(clipboard);
             if (!_isLoaded || loadGeneration != _loadGeneration)
             {
                 return;

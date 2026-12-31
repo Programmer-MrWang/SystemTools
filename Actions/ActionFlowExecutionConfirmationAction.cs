@@ -29,8 +29,8 @@ public class ActionFlowExecutionConfirmationAction(
     private const string StopActionFlowResult = "stopActionFlow";
     private const string InterruptedResult = "interrupted";
 
-    private FATaskDialog? _activeDialog;
-    private FATaskDialog? _activeDelayDialog;
+    private TaskDialog? _activeDialog;
+    private TaskDialog? _activeDelayDialog;
     private bool _isDelayDialogOpen;
 
     protected override async Task OnInvoke()
@@ -96,17 +96,17 @@ public class ActionFlowExecutionConfirmationAction(
                     ? "未命名自动化"
                     : Settings.PromptName.Trim();
 
-                var dialog = new FATaskDialog
+                var dialog = new TaskDialog
                 {
                     XamlRoot = mainWindow,
                     Title = "SystemTools - 行动流执行确认",
                     Header = "行动流执行确认",
                     SubHeader = $"即将执行自动化“{promptName}”，是否执行？",
-                    IconSource = new FAFontIconSource { Glyph = "\uE01D" }
+                    IconSource = new FontIconSource { Glyph = "\uE01D" }
                 };
-                dialog.Buttons.Add(new FATaskDialogButton("停止行动流", StopActionFlowResult));
-                dialog.Buttons.Add(new FATaskDialogButton("延迟执行", DelayResult));
-                dialog.Buttons.Add(new FATaskDialogButton("立即执行", ContinueResult)
+                dialog.Buttons.Add(new TaskDialogButton("停止行动流", StopActionFlowResult));
+                dialog.Buttons.Add(new TaskDialogButton("延迟执行", DelayResult));
+                dialog.Buttons.Add(new TaskDialogButton("立即执行", ContinueResult)
                 {
                     IsDefault = true
                 });
@@ -155,7 +155,7 @@ public class ActionFlowExecutionConfirmationAction(
         return resultSource.Task;
     }
 
-    private async Task HandleDelayRequestAsync(FATaskDialog parentDialog, Action<int> setDelaySeconds)
+    private async Task HandleDelayRequestAsync(TaskDialog parentDialog, Action<int> setDelaySeconds)
     {
         _isDelayDialogOpen = true;
         try
@@ -179,7 +179,7 @@ public class ActionFlowExecutionConfirmationAction(
         }
     }
 
-    private async Task<int?> ShowDelayDialogAsync(FATaskDialog parentDialog)
+    private async Task<int?> ShowDelayDialogAsync(TaskDialog parentDialog)
     {
         if (TopLevel.GetTopLevel(parentDialog) is not Window parentWindow)
         {
@@ -200,17 +200,17 @@ public class ActionFlowExecutionConfirmationAction(
         content.Children.Add(new TextBlock { Text = "延迟秒数" });
         content.Children.Add(secondsInput);
 
-        var dialog = new FATaskDialog
+        var dialog = new TaskDialog
         {
             XamlRoot = parentWindow,
             Title = "SystemTools - 延迟执行",
             Header = "延迟执行",
             SubHeader = "设置多少秒后继续执行该行动流。",
             Content = content,
-            IconSource = new FAFontIconSource { Glyph = "\uE01D" }
+            IconSource = new FontIconSource { Glyph = "\uE01D" }
         };
-        dialog.Buttons.Add(new FATaskDialogButton("取消", CancelDelayResult));
-        dialog.Buttons.Add(new FATaskDialogButton("确认", ConfirmDelayResult)
+        dialog.Buttons.Add(new TaskDialogButton("取消", CancelDelayResult));
+        dialog.Buttons.Add(new TaskDialogButton("确认", ConfirmDelayResult)
         {
             IsDefault = true
         });
@@ -249,7 +249,7 @@ public class ActionFlowExecutionConfirmationAction(
         }
     }
 
-    private static void RestoreDialogPosition(FATaskDialog dialog, Window owner)
+    private static void RestoreDialogPosition(TaskDialog dialog, Window owner)
     {
         if (TopLevel.GetTopLevel(dialog) is not Window window)
         {
@@ -294,7 +294,7 @@ public class ActionFlowExecutionConfirmationAction(
             area.Y + (area.Height - heightPx) / 2);
     }
 
-    private static void CenterDialogOverOwner(FATaskDialog dialog, Window owner)
+    private static void CenterDialogOverOwner(TaskDialog dialog, Window owner)
     {
         if (TopLevel.GetTopLevel(dialog) is not Window window)
         {
@@ -326,7 +326,7 @@ public class ActionFlowExecutionConfirmationAction(
             Math.Clamp(desiredY, area.Y, Math.Max(area.Y, area.Bottom - heightPx)));
     }
 
-    private static void RestoreDelayDialogPosition(FATaskDialog dialog, Window owner)
+    private static void RestoreDelayDialogPosition(TaskDialog dialog, Window owner)
     {
         if (TopLevel.GetTopLevel(dialog) is not Window window)
         {
@@ -357,7 +357,7 @@ public class ActionFlowExecutionConfirmationAction(
         CenterDialogOverOwner(dialog, owner);
     }
 
-    private static void RememberDialogPosition(FATaskDialog dialog)
+    private static void RememberDialogPosition(TaskDialog dialog)
     {
         if (TopLevel.GetTopLevel(dialog) is not Window window ||
             GlobalConstants.MainConfig is not { } config)
@@ -370,7 +370,7 @@ public class ActionFlowExecutionConfirmationAction(
         config.Save();
     }
 
-    private static void RememberDelayDialogPosition(FATaskDialog dialog)
+    private static void RememberDelayDialogPosition(TaskDialog dialog)
     {
         if (TopLevel.GetTopLevel(dialog) is not Window window ||
             GlobalConstants.MainConfig is not { } config)

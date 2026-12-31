@@ -516,7 +516,7 @@ public class AdvancedShutdownAction(ILogger<AdvancedShutdownAction> logger) : Ac
             CanResize = false,
             Topmost = true,
             ShowInTaskbar = false,
-            WindowDecorations = WindowDecorations.None,
+            SystemDecorations = SystemDecorations.None,
             Background = Brushes.Transparent, 
             TransparencyLevelHint = [WindowTransparencyLevel.Transparent],
             Content = new Border

@@ -21,20 +21,20 @@
         <ScrollViewer>
             <StackPanel>
 
-                <controls:FASettingsExpander
+                <controls:SettingsExpander
                     Header="延迟检测网址"
                     Description="要检测的网址,默认 https://baidu.com"
                     IconSource="{ci:FluentIconSource &#xEAB6;}">
-                    <controls:FASettingsExpander.Footer>
+                    <controls:SettingsExpander.Footer>
                         <TextBox MinWidth="200"
                                  Text="{Binding Settings.PingUrl, Mode=TwoWay}" />
-                    </controls:FASettingsExpander.Footer>
-                </controls:FASettingsExpander>
+                    </controls:SettingsExpander.Footer>
+                </controls:SettingsExpander>
 
-                <controls:FASettingsExpander
+                <controls:SettingsExpander
                     Description="选择网络延迟检测方式"
                     IconSource="{ci:FluentIconSource &#xE923;}">
-                    <controls:FASettingsExpander.Header>
+                    <controls:SettingsExpander.Header>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <TextBlock Text="检测模式" 
                                        VerticalAlignment="Center"/>
@@ -47,9 +47,9 @@
                                                Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                             </Button>
                         </StackPanel>
-                    </controls:FASettingsExpander.Header>
+                    </controls:SettingsExpander.Header>
     
-                    <controls:FASettingsExpander.Footer>
+                    <controls:SettingsExpander.Footer>
                         <ComboBox MinWidth="120"
                                   SelectedItem="{Binding Settings.DetectMode, Mode=TwoWay}">
                             <ComboBox.Items>
@@ -63,18 +63,18 @@
                                 </DataTemplate>
                             </ComboBox.ItemTemplate>
                         </ComboBox>
-                    </controls:FASettingsExpander.Footer>
-                </controls:FASettingsExpander>
+                    </controls:SettingsExpander.Footer>
+                </controls:SettingsExpander>
 
-                <controls:FASettingsExpander
+                <controls:SettingsExpander
                     Header="前缀文本内容"
                     Description="显示在延迟数值前的前缀文字"
                     IconSource="{ci:FluentIconSource &#xF171;}">
-                    <controls:FASettingsExpander.Footer>
+                    <controls:SettingsExpander.Footer>
                         <TextBox MinWidth="150"
                                  Text="{Binding Settings.DisplayText, Mode=TwoWay}" />
-                    </controls:FASettingsExpander.Footer>
-                </controls:FASettingsExpander>
+                    </controls:SettingsExpander.Footer>
+                </controls:SettingsExpander>
 
                 <Label HorizontalAlignment="Center"
                        Foreground="{DynamicResource MaterialDesignBodyLight}">

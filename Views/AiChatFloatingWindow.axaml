@@ -14,7 +14,7 @@
         ShowInTaskbar="False"
         Topmost="True"
         WindowStartupLocation="CenterScreen"
-        WindowDecorations="None"
+        SystemDecorations="None"
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaTitleBarHeightHint="0"
         TransparencyLevelHint="AcrylicBlur"
@@ -441,7 +441,7 @@
                                  Background="Transparent"
                                  BorderThickness="0"
                                  Foreground="{DynamicResource AiChatSurfaceForegroundBrush}"
-                                 PlaceholderText="{Binding InputPlaceholder}"
+                                 Watermark="{Binding InputPlaceholder}"
                                  Text="{Binding InputText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                  KeyDown="MessageInput_OnKeyDown" />
 

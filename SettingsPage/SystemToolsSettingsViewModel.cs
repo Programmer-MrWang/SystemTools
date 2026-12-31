@@ -69,7 +69,7 @@ public partial class FloatingTriggerItem : ObservableObject
     /// <summary>
     /// 图标表达式解析出的图标源，供 IconSourceElement 显示。兼容旧版 /uXXXX 配置。
     /// </summary>
-    public FluentAvalonia.UI.Controls.FAIconSource? IconSource =>
+    public FluentAvalonia.UI.Controls.IconSource? IconSource =>
         SystemTools.Services.FloatingWindowIconProvider.TryResolveIconSource(Icon);
 
     partial void OnIconChanged(string value) { OnPropertyChanged(nameof(IconSource)); }

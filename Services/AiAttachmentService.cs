@@ -136,7 +136,7 @@ public static class AiAttachmentService
         }
 
         using var encoded = new MemoryStream();
-        bitmap.Save(encoded, PngBitmapEncoderOptions.Default);
+        bitmap.Save(encoded);
         var data = encoded.ToArray();
         if (data.LongLength > MaximumAttachmentBytes)
         {

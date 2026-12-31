@@ -56,7 +56,7 @@
                     CornerRadius="4"
                     Margin="0,0,0,12"
                     PointerPressed="PluginCard_OnPointerPressed">
-                <controls:FASettingsExpanderItem>
+                <controls:SettingsExpanderItem>
                     <Grid HorizontalAlignment="Stretch" Margin="12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
@@ -123,7 +123,7 @@
                             </Button>
                         </StackPanel>
                     </Grid>
-                </controls:FASettingsExpanderItem>
+                </controls:SettingsExpanderItem>
             </Border>
 
             <!-- 标签页 -->
@@ -151,34 +151,34 @@
                     <Border Grid.Row="1" BorderThickness="0">
                         <StackPanel>
                             <StackPanel IsVisible="{Binding IsHelpTab}">
-                                <controls:FASettingsExpander Header="Lyricify Lite 适配帮助"
+                                <controls:SettingsExpander Header="Lyricify Lite 适配帮助"
                                                            Description="点击查看 Lyricify Lite 适配说明"
                                                            IconSource="{ci:FluentIconSource &#xE236;}"
                                                            Click="OnLyricifyLiteHelpClick"
                                                            HorizontalAlignment="Stretch"
                                                            ActionIconSource="{ci:FluentIconSource &#xEC2E;} "
                                                            IsClickEnabled="True"/>
-                                <controls:FASettingsExpander Header="反馈渠道" IconSource="{ci:FluentIconSource &#xE3F6;}"
+                                <controls:SettingsExpander Header="反馈渠道" IconSource="{ci:FluentIconSource &#xE3F6;}"
                                                             IsExpanded="True">
-                                    <controls:FASettingsExpanderItem
+                                    <controls:SettingsExpanderItem
                                         Click="UriNavigationCommands_OnClick"
                                         CommandParameter="https://github.com/Programmer-MrWang/SystemTools/issues/new"
                                         Content="问题反馈/功能建议"
                                         ActionIconSource="{ci:FluentIconSource &#xEC2E;} "
                                         IsClickEnabled="True"/>
-                                    <controls:FASettingsExpanderItem
+                                    <controls:SettingsExpanderItem
                                         Click="UriNavigationCommands_OnClick"
                                         CommandParameter="https://v.wjx.cn/vm/rjA0NBq.aspx#"
                                         Content="调研问卷"
                                         ActionIconSource="{ci:FluentIconSource &#xEC2E;} "
                                         IsClickEnabled="True"/>
-                                    <controls:FASettingsExpanderItem
+                                    <controls:SettingsExpanderItem
                                         Click="UriNavigationCommands_OnClick"
                                         CommandParameter="https://qm.qq.com/q/fEUW3A9zR6"
                                         Content="插件社群"
                                         ActionIconSource="{ci:FluentIconSource &#xEC2E;} "
                                         IsClickEnabled="True"/>
-                                </controls:FASettingsExpander>
+                                </controls:SettingsExpander>
                             </StackPanel>
 
                             <mdxaml:MarkdownScrollViewer 

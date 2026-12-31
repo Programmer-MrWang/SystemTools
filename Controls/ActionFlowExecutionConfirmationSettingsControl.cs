@@ -25,7 +25,7 @@ public class ActionFlowExecutionConfirmationSettingsControl
 
         _promptNameTextBox = new TextBox
         {
-            PlaceholderText = "请输入将在确认窗口中显示的自动化名称",
+            Watermark = "请输入将在确认窗口中显示的自动化名称",
             AcceptsReturn = false
         };
         panel.Children.Add(_promptNameTextBox);

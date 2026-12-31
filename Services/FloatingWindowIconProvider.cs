@@ -16,7 +16,7 @@ namespace SystemTools.Services;
 /// <summary>
 /// 悬浮窗图标统一入口。完全采用 ClassIsland 的图标表达式协议：
 /// 配置只保存字符串表达式（如 fluent("…")、lucide("…")、img("C:\…")），
-/// 渲染时解析为 <see cref="FAIconSource"/>，并兼容旧版 /uXXXX 与单个字形字符。
+/// 渲染时解析为 <see cref="IconSource"/>，并兼容旧版 /uXXXX 与单个字形字符。
 /// </summary>
 public static class FloatingWindowIconProvider
 {
@@ -87,10 +87,10 @@ public static class FloatingWindowIconProvider
     }
 
     /// <summary>
-    /// 解析图标表达式为 <see cref="FAIconSource"/>。支持表达式、单个字形字符和旧版 /uXXXX 标记。
+    /// 解析图标表达式为 <see cref="IconSource"/>。支持表达式、单个字形字符和旧版 /uXXXX 标记。
     /// 解析失败或为空时返回 null。
     /// </summary>
-    public static FAIconSource? TryResolveIconSource(string? raw)
+    public static IconSource? TryResolveIconSource(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw))
         {
@@ -188,7 +188,7 @@ public static class FloatingWindowIconProvider
             case "img":
             {
                 EnsureImageExpressionHandler();
-                return new FAIconSourceElement
+                return new IconSourceElement
                 {
                     IconSource = TryResolveIconSource(value),
                     Width = size,
@@ -206,7 +206,7 @@ public static class FloatingWindowIconProvider
 
     private static Control CreateFontIcon(Control icon, string glyph, double size, IBrush? foreground)
     {
-        if (icon is FAFontIcon fontIcon)
+        if (icon is FontIcon fontIcon)
         {
             fontIcon.Glyph = glyph;
             fontIcon.FontSize = size;

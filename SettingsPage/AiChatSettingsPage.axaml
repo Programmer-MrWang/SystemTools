@@ -390,7 +390,7 @@
                                      TextWrapping="Wrap"
                                      Background="Transparent"
                                      BorderThickness="0"
-                                     PlaceholderText="{Binding InputPlaceholder}"
+                                     Watermark="{Binding InputPlaceholder}"
                                      Text="{Binding InputText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                      KeyDown="MessageInput_OnKeyDown" />
 

@@ -16,6 +16,7 @@ using ClassIsland.Core.Attributes;
 using ClassIsland.Shared;
 using FluentAvalonia.UI.Controls;
 using SystemTools.ConfigHandlers;
+using SystemTools.Helpers;
 using SystemTools.Models;
 using SystemTools.Services;
 using SystemTools.Shared;
@@ -138,12 +139,12 @@ public partial class AiChatSettingsPage : SettingsPageBase
         try
         {
             var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-            if (clipboard is null || await clipboard.TryGetTextAsync() is not null)
+            if (clipboard is null || await AvaloniaClipboardCompat.TryGetTextAsync(clipboard) is not null)
             {
                 return false;
             }
 
-            using var bitmap = await clipboard.TryGetBitmapAsync();
+            using var bitmap = await AvaloniaClipboardCompat.TryGetBitmapAsync(clipboard);
             if (bitmap is null)
             {
                 return false;
@@ -250,7 +251,7 @@ public partial class AiChatSettingsPage : SettingsPageBase
 
     private static IReadOnlyList<IStorageFile> GetDroppedFiles(DragEventArgs e)
     {
-        return e.DataTransfer.TryGetFiles()?.OfType<IStorageFile>().ToArray() ?? [];
+        return e.Data.GetFiles()?.OfType<IStorageFile>().ToArray() ?? [];
     }
 
     private async void CopyMessageButton_OnClick(object? sender, RoutedEventArgs e)
@@ -364,17 +365,17 @@ public partial class AiChatSettingsPage : SettingsPageBase
             return;
         }
 
-        var dialog = new FAContentDialog
+        var dialog = new ContentDialog
         {
             Title = "删除对话",
             Content = $"确定要删除“{conversation.Title}”吗？此操作无法撤销。",
             PrimaryButtonText = "删除",
             CloseButtonText = "取消",
-            DefaultButton = FAContentDialogButton.Close
+            DefaultButton = ContentDialogButton.Close
         };
 
         var result = await dialog.ShowAsync(TopLevel.GetTopLevel(this));
-        if (result == FAContentDialogResult.Primary)
+        if (result == ContentDialogResult.Primary)
         {
             await ViewModel.DeleteConversationAsync(conversation);
         }
@@ -483,7 +484,7 @@ public partial class AiChatSettingsPage : SettingsPageBase
             warningText += $"\n注意：点击允许后还将弹出 ClassIsland {AiActionSecurityPolicy.GetAuthorizeLevelDisplayName(preview.RequiredAuthorizeLevel)}身份验证。";
         }
 
-        var dialog = new FAContentDialog
+        var dialog = new ContentDialog
         {
             Title = "允许 AI 修改 ClassIsland 档案？",
             Content = new StackPanel
@@ -518,10 +519,10 @@ public partial class AiChatSettingsPage : SettingsPageBase
             },
             PrimaryButtonText = "允许并保存",
             CloseButtonText = "取消",
-            DefaultButton = FAContentDialogButton.Close
+            DefaultButton = ContentDialogButton.Close
         };
 
-        return await dialog.ShowAsync(topLevel) == FAContentDialogResult.Primary;
+        return await dialog.ShowAsync(topLevel) == ContentDialogResult.Primary;
     }
 
     private Task<bool> ConfirmActionExecutionAsync(ActionExecutionPreview preview)
@@ -564,7 +565,7 @@ public partial class AiChatSettingsPage : SettingsPageBase
             warningText += $"\n注意：点击允许后还将弹出 ClassIsland {AiActionSecurityPolicy.GetAuthorizeLevelDisplayName(preview.RequiredAuthorizeLevel)}身份验证。";
         }
 
-        var dialog = new FAContentDialog
+        var dialog = new ContentDialog
         {
             Title = preview.Items.Count == 1
                 ? "允许 AI 执行此行动？"
@@ -601,10 +602,10 @@ public partial class AiChatSettingsPage : SettingsPageBase
             },
             PrimaryButtonText = "允许执行",
             CloseButtonText = "取消",
-            DefaultButton = FAContentDialogButton.Close
+            DefaultButton = ContentDialogButton.Close
         };
 
-        return await dialog.ShowAsync(topLevel) == FAContentDialogResult.Primary;
+        return await dialog.ShowAsync(topLevel) == ContentDialogResult.Primary;
     }
 
     private void ViewModel_OnConversationContentChanged(object? sender, EventArgs e)

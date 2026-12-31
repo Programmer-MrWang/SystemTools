@@ -285,7 +285,7 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
                 MaxWidth = 520
             }
         };
-        var dialog = new FAContentDialog
+        var dialog = new ContentDialog
         {
             Title = "AI 服务使用协议",
             Content = new StackPanel
@@ -307,14 +307,14 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
             },
             CloseButtonText = "取消",
             PrimaryButtonText = "确定",
-            DefaultButton = FAContentDialogButton.Close,
+            DefaultButton = ContentDialogButton.Close,
             IsPrimaryButtonEnabled = false
         };
 
         agreementCheckBox.IsCheckedChanged += (_, _) =>
             dialog.IsPrimaryButtonEnabled = agreementCheckBox.IsChecked == true;
 
-        return await dialog.ShowAsync(TopLevel.GetTopLevel(this)) == FAContentDialogResult.Primary;
+        return await dialog.ShowAsync(TopLevel.GetTopLevel(this)) == ContentDialogResult.Primary;
     }
 
     private async void GetAiModelsButton_OnClick(object? sender, RoutedEventArgs e)
@@ -365,12 +365,12 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
 
     private static async Task ShowAiMessageAsync(string title, string message)
     {
-        var dialog = new FAContentDialog
+        var dialog = new ContentDialog
         {
             Title = title,
             Content = message,
             PrimaryButtonText = "确定",
-            DefaultButton = FAContentDialogButton.Primary
+            DefaultButton = ContentDialogButton.Primary
         };
 
         await dialog.ShowAsync();
@@ -410,12 +410,12 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
 
     private async Task ShowFfmpegNotFoundDialogAsync()
     {
-        var dialog = new FAContentDialog
+        var dialog = new ContentDialog
         {
             Title = "提示",
             Content = "请您先下载本插件专用的ffmpeg模块！",
             PrimaryButtonText = "确定",
-            DefaultButton = FAContentDialogButton.Primary
+            DefaultButton = ContentDialogButton.Primary
         };
 
         await dialog.ShowAsync();
@@ -464,12 +464,12 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
             {
                 SetFaceRecognitionEnabledWithoutRestart(false);
                 toggle.IsChecked = false;
-                var dialog = new FAContentDialog
+                var dialog = new ContentDialog
                 {
                     Title = "提示",
                     Content = "请先下载或导入新版 YuNet + SFace 人脸识别模型及运行时依赖！",
                     PrimaryButtonText = "确定",
-                    DefaultButton = FAContentDialogButton.Primary
+                    DefaultButton = ContentDialogButton.Primary
                 };
                 await dialog.ShowAsync(TopLevel.GetTopLevel(this));
             }
@@ -491,7 +491,7 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
                     var confirmText = isServerManaged
                         ? "当前处于集控模式。关闭本机开关不会修改服务器下发的凭据，且需要通过管理员身份验证。确定继续吗？"
                         : "关闭后将移除已保存的本地人脸识别凭据。如果人脸识别是某项凭据的唯一验证方式，该凭据将被清空以避免无法进入设置。确定继续吗？";
-                    var confirmDialog = new FAContentDialog
+                    var confirmDialog = new ContentDialog
                     {
                         Title = "确认关闭人脸识别验证？",
                         Content = new TextBlock
@@ -502,11 +502,11 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
                         },
                         PrimaryButtonText = isServerManaged ? "确认关闭" : "确认关闭并清理",
                         CloseButtonText = "取消",
-                        DefaultButton = FAContentDialogButton.Close
+                        DefaultButton = ContentDialogButton.Close
                     };
 
                     var result = await confirmDialog.ShowAsync(TopLevel.GetTopLevel(this));
-                    if (result != FAContentDialogResult.Primary)
+                    if (result != ContentDialogResult.Primary)
                     {
                         toggle.IsChecked = true;
                         return;
@@ -595,7 +595,7 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
             var confirmText = isServerManaged
                 ? "将仅删除人脸识别模型与 OpenCvSharp 运行时（不会影响 FFmpeg、语音识别或主题缓存，也不会修改集控服务器凭据）。若当前凭据包含人脸识别，需通过身份验证。确定继续吗？"
                 : "将仅删除人脸识别模型与 OpenCvSharp 运行时（不会影响 FFmpeg、语音识别或主题缓存）。若人脸识别功能当前已开启，也将同步关闭并清理本地人脸凭据。";
-            var confirmDialog = new FAContentDialog
+            var confirmDialog = new ContentDialog
             {
                 Title = "确认删除人脸识别依赖？",
                 Content = new TextBlock
@@ -606,10 +606,10 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
                 },
                 PrimaryButtonText = "确认删除",
                 CloseButtonText = "取消",
-                DefaultButton = FAContentDialogButton.Close
+                DefaultButton = ContentDialogButton.Close
             };
 
-            if (await confirmDialog.ShowAsync(TopLevel.GetTopLevel(this)) != FAContentDialogResult.Primary)
+            if (await confirmDialog.ShowAsync(TopLevel.GetTopLevel(this)) != ContentDialogResult.Primary)
             {
                 return;
             }
@@ -666,7 +666,7 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
 
     private async Task ShowErrorDetailDialogAsync(string detail)
     {
-        var dialog = new FAContentDialog
+        var dialog = new ContentDialog
         {
             Title = "错误",
             Content = new TextBlock
@@ -676,7 +676,7 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
                 MaxWidth = 520
             },
             PrimaryButtonText = "确定",
-            DefaultButton = FAContentDialogButton.Primary
+            DefaultButton = ContentDialogButton.Primary
         };
         await dialog.ShowAsync(TopLevel.GetTopLevel(this));
     }
@@ -706,7 +706,7 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
                     var confirmText = isServerManaged
                         ? "当前处于集控模式。关闭本机开关不会修改服务器下发的凭据，且需要通过管理员身份验证。确定继续吗？"
                         : "关闭后将移除已保存的本地 Windows Hello 凭据。如果 Windows Hello 是某项凭据的唯一验证方式，该凭据将被清空以避免无法进入设置。确定继续吗？";
-                    var confirmDialog = new FAContentDialog
+                    var confirmDialog = new ContentDialog
                     {
                         Title = "确认关闭 Windows Hello 验证器？",
                         Content = new TextBlock
@@ -717,11 +717,11 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
                         },
                         PrimaryButtonText = isServerManaged ? "确认关闭" : "确认关闭并清理",
                         CloseButtonText = "取消",
-                        DefaultButton = FAContentDialogButton.Close
+                        DefaultButton = ContentDialogButton.Close
                     };
 
                     var confirmResult = await confirmDialog.ShowAsync(TopLevel.GetTopLevel(this));
-                    if (confirmResult != FAContentDialogResult.Primary)
+                    if (confirmResult != ContentDialogResult.Primary)
                     {
                         toggle.IsChecked = true;
                         return;
@@ -749,7 +749,7 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
                 SetWindowsHelloEnabledWithoutRestart(false);
                 toggle.IsChecked = false;
 
-                var dialog = new FAContentDialog
+                var dialog = new ContentDialog
                 {
                     Title = "无法启用 Windows Hello 验证器",
                     Content = new TextBlock
@@ -766,11 +766,11 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
                         WindowsHelloSupportStatus.HelloNotConfigured
                         ? "取消"
                         : null,
-                    DefaultButton = FAContentDialogButton.Primary
+                    DefaultButton = ContentDialogButton.Primary
                 };
 
                 var result = await dialog.ShowAsync(TopLevel.GetTopLevel(this));
-                if (result == FAContentDialogResult.Primary &&
+                if (result == ContentDialogResult.Primary &&
                     support.Status is WindowsHelloSupportStatus.FaceNotEnrolled or
                         WindowsHelloSupportStatus.HelloNotConfigured)
                 {
@@ -806,24 +806,24 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
 
     private async Task ShowErrorDialogAsync()
     {
-        var dialog = new FAContentDialog
+        var dialog = new ContentDialog
         {
             Title = "错误",
             Content = "下载出错，请重试！",
             PrimaryButtonText = "确定",
-            DefaultButton = FAContentDialogButton.Primary
+            DefaultButton = ContentDialogButton.Primary
         };
         await dialog.ShowAsync();
     }
 
     private async Task ShowMd5ErrorDialogAsync()
     {
-        var dialog = new FAContentDialog
+        var dialog = new ContentDialog
         {
             Title = "错误",
             Content = "下载文件MD5校验错误，请重新下载！",
             PrimaryButtonText = "确定",
-            DefaultButton = FAContentDialogButton.Primary
+            DefaultButton = ContentDialogButton.Primary
         };
         await dialog.ShowAsync();
     }
@@ -930,7 +930,7 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
             return true;
         }
 
-        var dialog = new FAContentDialog
+        var dialog = new ContentDialog
         {
             Title = "语音识别模型提示",
             Content = new TextBlock
@@ -941,14 +941,14 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
             },
             PrimaryButtonText = "继续下载",
             CloseButtonText = "取消",
-            DefaultButton = FAContentDialogButton.Close
+            DefaultButton = ContentDialogButton.Close
         };
 
         var owner = TopLevel.GetTopLevel(this);
         var result = owner is null
             ? await dialog.ShowAsync()
             : await dialog.ShowAsync(owner);
-        return result == FAContentDialogResult.Primary;
+        return result == ContentDialogResult.Primary;
     }
 
     private async void OnDownloadVoskWorkerClick(object? sender, RoutedEventArgs e)

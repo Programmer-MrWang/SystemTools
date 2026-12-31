@@ -21,10 +21,10 @@
         DataContext="{Binding RelativeSource={RelativeSource Mode=FindAncestor, AncestorType=local:BetterCarouselContainerSettingsControl}}">
         <ScrollViewer>
             <StackPanel>
-                <controls:FASettingsExpander Header="轮换模式"
+                <controls:SettingsExpander Header="轮换模式"
                                            Description="设定容器轮换组件的顺序行为"
                                            IconSource="{ci:FluentIconSource &#xEFCD;}">
-                    <controls:FASettingsExpander.Footer>
+                    <controls:SettingsExpander.Footer>
                         <ComboBox Width="140"
                                   SelectedItem="{Binding Settings.RotationMode, Mode=TwoWay}"
                                   ItemsSource="{Binding RotationModes}">
@@ -34,21 +34,21 @@
                                 </DataTemplate>
                             </ComboBox.ItemTemplate>
                         </ComboBox>
-                    </controls:FASettingsExpander.Footer>
-                </controls:FASettingsExpander>
+                    </controls:SettingsExpander.Footer>
+                </controls:SettingsExpander>
 
-                <controls:FASettingsExpander Header="启用动画"
+                <controls:SettingsExpander Header="启用动画"
                                            Description="启用后，在轮换组件时播放过渡动画"
                                            IconSource="{ci:FluentIconSource &#xEDC1;}"
                                            IsExpanded="True">
-                    <controls:FASettingsExpander.Footer>
+                    <controls:SettingsExpander.Footer>
                         <ToggleSwitch IsChecked="{Binding Settings.IsAnimationEnabled, Mode=TwoWay}" />
-                    </controls:FASettingsExpander.Footer>
-                    <controls:FASettingsExpanderItem Content="动画样式"
+                    </controls:SettingsExpander.Footer>
+                    <controls:SettingsExpanderItem Content="动画样式"
                                                    Description="切换组件时使用的动画样式"
                                                    IconSource="{ci:FluentIconSource &#xF06B;}"
                                                    IsVisible="{Binding Settings.IsAnimationEnabled}">
-                        <controls:FASettingsExpanderItem.Footer>
+                        <controls:SettingsExpanderItem.Footer>
                             <ComboBox Width="140"
                                       SelectedItem="{Binding Settings.AnimationStyle, Mode=TwoWay}"
                                       ItemsSource="{Binding AnimationStyles}">
@@ -58,14 +58,14 @@
                                     </DataTemplate>
                                 </ComboBox.ItemTemplate>
                             </ComboBox>
-                        </controls:FASettingsExpanderItem.Footer>
-                    </controls:FASettingsExpanderItem>
-                </controls:FASettingsExpander>
+                        </controls:SettingsExpanderItem.Footer>
+                    </controls:SettingsExpanderItem>
+                </controls:SettingsExpander>
 
-                <controls:FASettingsExpander Header="显示进度条"
+                <controls:SettingsExpander Header="显示进度条"
                                            Description="显示当前组件剩余显示时长的进度条"
                                            IconSource="{ci:FluentIconSource &#xE093;}">
-                    <controls:FASettingsExpander.Footer>
+                    <controls:SettingsExpander.Footer>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <ToggleSwitch IsChecked="{Binding Settings.ShowProgressBar, Mode=TwoWay}" />
                             <ComboBox Width="140"
@@ -79,27 +79,27 @@
                                 </ComboBox.ItemTemplate>
                             </ComboBox>
                         </StackPanel>
-                    </controls:FASettingsExpander.Footer>
-                </controls:FASettingsExpander>
+                    </controls:SettingsExpander.Footer>
+                </controls:SettingsExpander>
 
-                <controls:FASettingsExpander Header="降低进度条精度"
+                <controls:SettingsExpander Header="降低进度条精度"
                                            Description="开启后进度条每秒刷新一次，降低刷新频率"
                                            IconSource="{ci:FluentIconSource &#xEDC1;}"
                                            IsVisible="{Binding Settings.ShowProgressBar}">
-                    <controls:FASettingsExpander.Footer>
+                    <controls:SettingsExpander.Footer>
                         <ToggleSwitch IsChecked="{Binding Settings.ReduceProgressBarPrecision, Mode=TwoWay}" />
-                    </controls:FASettingsExpander.Footer>
-                </controls:FASettingsExpander>
+                    </controls:SettingsExpander.Footer>
+                </controls:SettingsExpander>
 
-                <controls:FASettingsExpander Header="添加分隔符样式"
+                <controls:SettingsExpander Header="添加分隔符样式"
                                            Description="在容器左右两侧固定显示“&lt;”和“&gt;”"
                                            IconSource="{ci:FluentIconSource &#xEEDF;}">
-                    <controls:FASettingsExpander.Footer>
+                    <controls:SettingsExpander.Footer>
                         <ToggleSwitch IsChecked="{Binding Settings.ShowSideSeparators, Mode=TwoWay}" />
-                    </controls:FASettingsExpander.Footer>
-                </controls:FASettingsExpander>
+                    </controls:SettingsExpander.Footer>
+                </controls:SettingsExpander>
 
-                <controls:FASettingsExpander Header="设置组件显示时长"
+                <controls:SettingsExpander Header="设置组件显示时长"
                                            Description="分别设置每个组件的显示秒数"
                                            IconSource="{ci:FluentIconSource &#xF361;}"
                                            IsExpanded="True">
@@ -134,7 +134,7 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
                     </StackPanel>
-                </controls:FASettingsExpander>
+                </controls:SettingsExpander>
                 <Label HorizontalAlignment="Center"
                        Foreground="{DynamicResource MaterialDesignBodyLight}">
                     Added by SystemTools

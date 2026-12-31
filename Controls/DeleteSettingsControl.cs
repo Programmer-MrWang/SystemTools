@@ -1,4 +1,4 @@
-﻿using Avalonia.Controls;
+using Avalonia.Controls;
 using Avalonia.Data;
 using Avalonia.Platform.Storage;
 using ClassIsland.Core.Abstractions.Controls;
@@ -55,7 +55,7 @@ public class DeleteSettingsControl : ActionSettingsControlBase<DeleteSettings>
         });
         _targetPathBox = new Avalonia.Controls.TextBox
         {
-            PlaceholderText = "要删除的文件/文件夹路径"
+            Watermark = "要删除的文件/文件夹路径"
         };
         _targetPathBox.TextChanged += (s, e) => Settings.TargetPath = _targetPathBox.Text ?? "";
         panel.Children.Add(_targetPathBox);

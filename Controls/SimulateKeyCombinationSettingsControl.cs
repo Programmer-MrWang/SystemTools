@@ -267,7 +267,7 @@ public class SimulateKeyCombinationSettingsControl : ActionSettingsControlBase<K
             row.Children.Add(new TextBox
             {
                 Text = string.IsNullOrWhiteSpace(key.KeyName) ? string.Empty : $"{key.KeyName} ({key.KeyCode})",
-                PlaceholderText = "未录入",
+                Watermark = "未录入",
                 Width = 180,
                 IsReadOnly = true
             });

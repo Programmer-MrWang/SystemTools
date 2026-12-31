@@ -1,4 +1,4 @@
-﻿using Avalonia;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Data;
@@ -83,7 +83,7 @@ public class CameraCaptureSettingsControl : ActionSettingsControlBase<CameraCapt
 
         _deviceNameBox = new TextBox
         {
-            PlaceholderText = "也可手动输入摄像头设备名（兼容旧版配置）"
+            Watermark = "也可手动输入摄像头设备名（兼容旧版配置）"
         };
         _deviceNameBox.TextChanged += OnDeviceNameTextChanged;
         panel.Children.Add(_deviceNameBox);
@@ -96,7 +96,7 @@ public class CameraCaptureSettingsControl : ActionSettingsControlBase<CameraCapt
 
         _folderPathBox = new TextBox
         {
-            PlaceholderText = "点击\"浏览...\"以选择保存文件夹",
+            Watermark = "点击\"浏览...\"以选择保存文件夹",
             IsReadOnly = true
         };
         panel.Children.Add(_folderPathBox);

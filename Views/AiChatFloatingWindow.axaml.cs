@@ -19,6 +19,7 @@ using Avalonia.VisualTree;
 using ClassIsland.Shared;
 using FluentAvalonia.UI.Controls;
 using SystemTools.ConfigHandlers;
+using SystemTools.Helpers;
 using SystemTools.Models;
 using SystemTools.Services;
 using SystemTools.Shared;
@@ -516,12 +517,12 @@ public partial class AiChatFloatingWindow : Window
             }
 
             // Text keeps the TextBox's normal paste behavior even if another format is also present.
-            if (await clipboard.TryGetTextAsync() is not null)
+            if (await AvaloniaClipboardCompat.TryGetTextAsync(clipboard) is not null)
             {
                 return false;
             }
 
-            using var bitmap = await clipboard.TryGetBitmapAsync();
+            using var bitmap = await AvaloniaClipboardCompat.TryGetBitmapAsync(clipboard);
             if (bitmap is null)
             {
                 return false;
@@ -630,7 +631,7 @@ public partial class AiChatFloatingWindow : Window
 
     private static IReadOnlyList<IStorageFile> GetDroppedFiles(DragEventArgs e)
     {
-        return e.DataTransfer.TryGetFiles()?.OfType<IStorageFile>().ToArray() ?? [];
+        return e.Data.GetFiles()?.OfType<IStorageFile>().ToArray() ?? [];
     }
 
     private async void CopyMessageButton_OnClick(object? sender, RoutedEventArgs e)
@@ -795,7 +796,7 @@ public partial class AiChatFloatingWindow : Window
             warningText += $"\n注意：点击允许后还将弹出 ClassIsland {AiActionSecurityPolicy.GetAuthorizeLevelDisplayName(preview.RequiredAuthorizeLevel)}身份验证。";
         }
 
-        var dialog = new FAContentDialog
+        var dialog = new ContentDialog
         {
             Title = "允许 AI 修改 ClassIsland 档案？",
             Content = new StackPanel
@@ -830,10 +831,10 @@ public partial class AiChatFloatingWindow : Window
             },
             PrimaryButtonText = "允许并保存",
             CloseButtonText = "取消",
-            DefaultButton = FAContentDialogButton.Close
+            DefaultButton = ContentDialogButton.Close
         };
 
-        return await dialog.ShowAsync(topLevel) == FAContentDialogResult.Primary;
+        return await dialog.ShowAsync(topLevel) == ContentDialogResult.Primary;
     }
 
     private Task<bool> ConfirmActionExecutionAsync(ActionExecutionPreview preview)
@@ -876,7 +877,7 @@ public partial class AiChatFloatingWindow : Window
             warningText += $"\n注意：点击允许后还将弹出 ClassIsland {AiActionSecurityPolicy.GetAuthorizeLevelDisplayName(preview.RequiredAuthorizeLevel)}身份验证。";
         }
 
-        var dialog = new FAContentDialog
+        var dialog = new ContentDialog
         {
             Title = preview.Items.Count == 1
                 ? "允许 AI 执行此行动？"
@@ -913,10 +914,10 @@ public partial class AiChatFloatingWindow : Window
             },
             PrimaryButtonText = "允许执行",
             CloseButtonText = "取消",
-            DefaultButton = FAContentDialogButton.Close
+            DefaultButton = ContentDialogButton.Close
         };
 
-        return await dialog.ShowAsync(topLevel) == FAContentDialogResult.Primary;
+        return await dialog.ShowAsync(topLevel) == ContentDialogResult.Primary;
     }
 
     private void ViewModel_OnConversationContentChanged(object? sender, EventArgs e)

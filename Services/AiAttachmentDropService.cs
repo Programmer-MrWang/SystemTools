@@ -27,16 +27,16 @@ public static class AiAttachmentDropService
 
         try
         {
-            var dialog = new FAContentDialog
+            var dialog = new ContentDialog
             {
                 Title = result.Accepted.Count == 1 ? "确认上传此附件？" : $"确认上传这 {result.Accepted.Count} 个附件？",
                 Content = new AiAttachmentDropConfirmation(result),
                 PrimaryButtonText = "添加",
                 CloseButtonText = "取消",
-                DefaultButton = FAContentDialogButton.Primary
+                DefaultButton = ContentDialogButton.Primary
             };
 
-            if (await dialog.ShowAsync(owner) == FAContentDialogResult.Primary)
+            if (await dialog.ShowAsync(owner) == ContentDialogResult.Primary)
             {
                 return result;
             }

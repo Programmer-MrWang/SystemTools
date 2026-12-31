@@ -1,4 +1,4 @@
-﻿<ci:SettingsPageBase x:Class="SystemTools.SystemToolsSettingsPage"
+<ci:SettingsPageBase x:Class="SystemTools.SystemToolsSettingsPage"
                      xmlns="https://github.com/avaloniaui"
                      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                      xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
@@ -54,7 +54,7 @@
                              Grid.Row="1"
                              Margin="16,0,16,8"
                              TextChanged="OnFeatureSearchTextBoxTextChanged"
-                             PlaceholderText="搜索启用功能…" />
+                             Watermark="搜索启用功能…" />
 
                     <Border Grid.Row="2"
                             Margin="16,0,16,12"
@@ -164,31 +164,31 @@
                     <Label VerticalAlignment="Center" FontSize="28">功能 · 主设置</Label>
                 </StackPanel>
 
-                <controls:FASettingsExpander IconSource="{ci:FluentIconSource &#xE079;}"
+                <controls:SettingsExpander IconSource="{ci:FluentIconSource &#xE079;}"
                                            Header="启用功能选项"
                                            Description="选择需要本插件要启用的功能">
-                    <controls:FASettingsExpander.Footer>
+                    <controls:SettingsExpander.Footer>
                         <StackPanel Orientation="Horizontal">
                             <Button Content="管理启用的功能..."
                                     Width="165"
                                     Click="OnManageFeaturesClick" />
                         </StackPanel>
-                    </controls:FASettingsExpander.Footer>
-                </controls:FASettingsExpander>
+                    </controls:SettingsExpander.Footer>
+                </controls:SettingsExpander>
 
-                <controls:FASettingsExpander IconSource="{ci:FluentIconSource &#xE508;}"
+                <controls:SettingsExpander IconSource="{ci:FluentIconSource &#xE508;}"
                                            Header="实验性功能"
                                            Description="启用后可以使用实验性功能，不保证其稳定性。">
-                    <controls:FASettingsExpander.Footer>
+                    <controls:SettingsExpander.Footer>
                         <StackPanel Orientation="Horizontal">
                             <controls1:ExperimentalBadge IsVisible="{Binding Settings.IsExperimentalModeActivated}" />
                             <ToggleSwitch
                                 IsChecked="{Binding ViewModel.Settings.EnableExperimentalFeatures, Mode=TwoWay}" />
                         </StackPanel>
-                    </controls:FASettingsExpander.Footer>
-                </controls:FASettingsExpander>
+                    </controls:SettingsExpander.Footer>
+                </controls:SettingsExpander>
                 
-                <controls:FASettingsExpander IconSource="{ci:FluentIconSource &#xE28E;}"
+                <controls:SettingsExpander IconSource="{ci:FluentIconSource &#xE28E;}"
                                            Header="更多功能选项……"
                                            Description="在这里启用相对小众的 / 正处于预览阶段的更多功能"
                                            ActionIconSource="{ci:FluentIconSource &#xEC2E;}"
@@ -196,37 +196,37 @@
                                            Click="OnOpenMoreFeaturesClick" />
                 
 
-                <controls:FASettingsExpander IconSource="{ci:FluentIconSource &#xEA37;}"
+                <controls:SettingsExpander IconSource="{ci:FluentIconSource &#xEA37;}"
                                            Header="启用悬浮窗功能"
                                            Description="关闭后将禁用悬浮窗相关全部功能">
-                    <controls:FASettingsExpander.Footer>
+                    <controls:SettingsExpander.Footer>
                         <ToggleSwitch IsChecked="{Binding ViewModel.Settings.EnableFloatingWindowFeature, Mode=TwoWay}"
                                       Click="OnFloatingFeatureToggleClick" />
-                    </controls:FASettingsExpander.Footer>
-                </controls:FASettingsExpander>
+                    </controls:SettingsExpander.Footer>
+                </controls:SettingsExpander>
 
-                <controls:FASettingsExpander IconSource="{ci:FluentIconSource &#xF005;}"
+                <controls:SettingsExpander IconSource="{ci:FluentIconSource &#xF005;}"
                                              Header="AI 服务"
                                              Description="配置兼容 OpenAI 格式的 AI 服务，供插件功能调用。">
-                    <controls:FASettingsExpander.Footer>
+                    <controls:SettingsExpander.Footer>
                         <ToggleSwitch IsChecked="{Binding Config.EnableAiService, Mode=OneWay}"
                                       Click="AiServiceToggle_OnClick" />
-                    </controls:FASettingsExpander.Footer>
+                    </controls:SettingsExpander.Footer>
 
-                    <controls:FASettingsExpanderItem Content="供应商名称"
+                    <controls:SettingsExpanderItem Content="供应商名称"
                                                      Description="用于标识当前配置的 AI 服务供应商。"
                                                      IsEnabled="{Binding Config.EnableAiService}">
-                        <controls:FASettingsExpanderItem.Footer>
+                        <controls:SettingsExpanderItem.Footer>
                             <TextBox Width="300"
-                                     PlaceholderText="OpenAI"
+                                     Watermark="OpenAI"
                                      Text="{Binding Config.AiProviderName, Mode=TwoWay}" />
-                        </controls:FASettingsExpanderItem.Footer>
-                    </controls:FASettingsExpanderItem>
+                        </controls:SettingsExpanderItem.Footer>
+                    </controls:SettingsExpanderItem>
 
-                    <controls:FASettingsExpanderItem Content="API Key"
+                    <controls:SettingsExpanderItem Content="API Key"
                                                      Description="请求服务时使用的 Bearer API 密钥。"
                                                      IsEnabled="{Binding Config.EnableAiService}">
-                        <controls:FASettingsExpanderItem.Footer>
+                        <controls:SettingsExpanderItem.Footer>
                             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                 <Button Width="28"
                                         Height="28"
@@ -243,26 +243,26 @@
                                         ToolTip.Tip="注意：更换电脑设备后 api key 将自动清除，届时需要重新输入" />
                                 <TextBox Width="300"
                                          PasswordChar="*"
-                                         PlaceholderText="sk-..."
+                                         Watermark="sk-..."
                                          Text="{Binding Config.AiApiKey, Mode=TwoWay}" />
                             </StackPanel>
-                        </controls:FASettingsExpanderItem.Footer>
-                    </controls:FASettingsExpanderItem>
+                        </controls:SettingsExpanderItem.Footer>
+                    </controls:SettingsExpanderItem>
 
-                    <controls:FASettingsExpanderItem Content="API 请求地址"
+                    <controls:SettingsExpanderItem Content="API 请求地址"
                                                      Description="兼容 OpenAI 的 API 基址，例如 https://api.openai.com/v1。"
                                                      IsEnabled="{Binding Config.EnableAiService}">
-                        <controls:FASettingsExpanderItem.Footer>
+                        <controls:SettingsExpanderItem.Footer>
                             <TextBox Width="300"
-                                     PlaceholderText="https://api.openai.com/v1"
+                                     Watermark="https://api.openai.com/v1"
                                      Text="{Binding Config.AiApiUrl, Mode=TwoWay}" />
-                        </controls:FASettingsExpanderItem.Footer>
-                    </controls:FASettingsExpanderItem>
+                        </controls:SettingsExpanderItem.Footer>
+                    </controls:SettingsExpanderItem>
 
-                    <controls:FASettingsExpanderItem Content="模型"
+                    <controls:SettingsExpanderItem Content="模型"
                                                      Description="从供应商获取可用模型并选择默认模型。"
                                                      IsEnabled="{Binding Config.EnableAiService}">
-                        <controls:FASettingsExpanderItem.Footer>
+                        <controls:SettingsExpanderItem.Footer>
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <ComboBox Width="200"
                                           ItemsSource="{Binding AvailableAiModels}"
@@ -272,35 +272,35 @@
                                         Content="获取模型"
                                         Click="GetAiModelsButton_OnClick" />
                             </StackPanel>
-                        </controls:FASettingsExpanderItem.Footer>
-                    </controls:FASettingsExpanderItem>
+                        </controls:SettingsExpanderItem.Footer>
+                    </controls:SettingsExpanderItem>
 
-                    <controls:FASettingsExpanderItem Content="语音唤醒 AI"
+                    <controls:SettingsExpanderItem Content="语音唤醒 AI"
                                                      Description="检测唤醒词后进入连续语音对话。"
                                                      IconSource="{ci:FluentIconSource &#xED53;}"
                                                      IsEnabled="{Binding Config.EnableAiService}">
-                        <controls:FASettingsExpanderItem.Footer>
+                        <controls:SettingsExpanderItem.Footer>
                             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                 <controls1:ExperimentalBadge />
                                 <ToggleSwitch IsChecked="{Binding Config.EnableVoiceWakeAi, Mode=OneWay}"
                                               Click="VoiceWakeAiToggle_OnClick" />
                             </StackPanel>
-                        </controls:FASettingsExpanderItem.Footer>
-                    </controls:FASettingsExpanderItem>
+                        </controls:SettingsExpanderItem.Footer>
+                    </controls:SettingsExpanderItem>
 
-                    <controls:FASettingsExpanderItem Content="AI 唤醒词"
+                    <controls:SettingsExpanderItem Content="AI 唤醒词"
                                                      Description="用于进入语音对话的关键词，默认为“你好ci”。"
                                                      IsEnabled="{Binding Config.EnableAiService}">
-                        <controls:FASettingsExpanderItem.Footer>
+                        <controls:SettingsExpanderItem.Footer>
                             <TextBox Width="260"
-                                     PlaceholderText="你好ci"
+                                     Watermark="你好ci"
                                      Text="{Binding Config.AiWakeWord, Mode=TwoWay}" />
-                        </controls:FASettingsExpanderItem.Footer>
-                    </controls:FASettingsExpanderItem>
+                        </controls:SettingsExpanderItem.Footer>
+                    </controls:SettingsExpanderItem>
 
-                    <controls:FASettingsExpanderItem Content="当前使用模型"
+                    <controls:SettingsExpanderItem Content="当前使用模型"
                                                      Description="读取当前语音识别模型的认证信息。">
-                        <controls:FASettingsExpanderItem.Footer>
+                        <controls:SettingsExpanderItem.Footer>
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <Button MinWidth="132"
                                         Content="检查当前使用模型"
@@ -311,13 +311,13 @@
                                            TextWrapping="Wrap"
                                            IsVisible="False" />
                             </StackPanel>
-                        </controls:FASettingsExpanderItem.Footer>
-                    </controls:FASettingsExpanderItem>
+                        </controls:SettingsExpanderItem.Footer>
+                    </controls:SettingsExpanderItem>
                     
-                    <controls:FASettingsExpanderItem Content="AI 对话悬浮窗样式"
+                    <controls:SettingsExpanderItem Content="AI 对话悬浮窗样式"
                                                      Description="选择 语音对话窗口 和“行动”显示AI对话框 使用的背景材质。"
                                                      IconSource="{ci:FluentIconSource &#xED53;}">
-                        <controls:FASettingsExpanderItem.Footer>
+                        <controls:SettingsExpanderItem.Footer>
                             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                 <controls1:ExperimentalBadge />
                                 <ComboBox Width="180"
@@ -326,44 +326,44 @@
                                     <ComboBoxItem Content="液态玻璃" />
                                 </ComboBox>
                             </StackPanel>
-                        </controls:FASettingsExpanderItem.Footer>
-                    </controls:FASettingsExpanderItem>
-                </controls:FASettingsExpander>
+                        </controls:SettingsExpanderItem.Footer>
+                    </controls:SettingsExpanderItem>
+                </controls:SettingsExpander>
 
-                <controls:FASettingsExpander IconSource="{ci:FluentIconSource &#xE4E2;}"
+                <controls:SettingsExpander IconSource="{ci:FluentIconSource &#xE4E2;}"
                                            Header="启用扩展功能"
                                            Description="启用需要下载依赖的更多可选功能">
 
-                    <controls:FASettingsExpanderItem Content="启用需要添加 FFmpeg 依赖的功能"
+                    <controls:SettingsExpanderItem Content="启用需要添加 FFmpeg 依赖的功能"
                                                      IconSource="{ci:FluentIconSource &#xEBCC;}">
-                        <controls:FASettingsExpanderItem.Footer>
+                        <controls:SettingsExpanderItem.Footer>
                             <ToggleSwitch IsChecked="{Binding ViewModel.Settings.EnableFfmpegFeatures, Mode=TwoWay}"
                                           Click="OnFfmpegToggleClick" />
-                        </controls:FASettingsExpanderItem.Footer>
-                    </controls:FASettingsExpanderItem>
+                        </controls:SettingsExpanderItem.Footer>
+                    </controls:SettingsExpanderItem>
 
-                    <controls:FASettingsExpanderItem Content="下载插件所需 FFmpeg 依赖">
-                        <controls:FASettingsExpanderItem.Footer>
+                    <controls:SettingsExpanderItem Content="下载插件所需 FFmpeg 依赖">
+                        <controls:SettingsExpanderItem.Footer>
                             <Button Content="点击下载（190 MB）"
                                     Width="165"
                                     Click="OnDownloadFfmpegClick"
                                     IsEnabled="{Binding ViewModel.IsFfmpegDownloadEnabled}" />
-                        </controls:FASettingsExpanderItem.Footer>
-                    </controls:FASettingsExpanderItem>
+                        </controls:SettingsExpanderItem.Footer>
+                    </controls:SettingsExpanderItem>
 
-                    <controls:FASettingsExpanderItem Content="启用人脸识别验证功能"
+                    <controls:SettingsExpanderItem Content="启用人脸识别验证功能"
                                                      Description="使用新一代轻量 YuNet + SFace ONNX 模型本地识别。建议同时添加 ClassIsland「密码」解锁作为备用。"
                                                      IconSource="{ci:FluentIconSource &#xED2B;}">
-                        <controls:FASettingsExpanderItem.Footer>
+                        <controls:SettingsExpanderItem.Footer>
                             <ToggleSwitch
                                 IsChecked="{Binding ViewModel.Settings.EnableFaceRecognition, Mode=OneWay}"
                                 Click="OnFaceRecognitionToggleClick" />
-                        </controls:FASettingsExpanderItem.Footer>
-                    </controls:FASettingsExpanderItem>
+                        </controls:SettingsExpanderItem.Footer>
+                    </controls:SettingsExpanderItem>
 
-                    <controls:FASettingsExpanderItem Content="人脸识别模型及运行时（YuNet + SFace ONNX）"
+                    <controls:SettingsExpanderItem Content="人脸识别模型及运行时（YuNet + SFace ONNX）"
                                                      Description="{Binding ViewModel.FaceDependencyStatusText}">
-                        <controls:FASettingsExpanderItem.Footer>
+                        <controls:SettingsExpanderItem.Footer>
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <Button Content="{Binding ViewModel.FaceDownloadButtonText}"
                                         Click="OnDownloadFaceModelsClick"
@@ -376,13 +376,13 @@
                                         IsEnabled="{Binding ViewModel.IsFaceModelsDeleteEnabled}"
                                         IsVisible="{Binding ViewModel.IsFaceModelsDeleteEnabled}" />
                             </StackPanel>
-                        </controls:FASettingsExpanderItem.Footer>
-                    </controls:FASettingsExpanderItem>
+                        </controls:SettingsExpanderItem.Footer>
+                    </controls:SettingsExpanderItem>
 
-                    <controls:FASettingsExpanderItem Content="默认人脸识别摄像头"
+                    <controls:SettingsExpanderItem Content="默认人脸识别摄像头"
                                                      Description="指定人脸识别解锁默认使用的摄像头（例如前置摄像头而非展台）。修改后即时生效。"
                                                      IconSource="{ci:FluentIconSource &#xE722;}">
-                        <controls:FASettingsExpanderItem.Footer>
+                        <controls:SettingsExpanderItem.Footer>
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <ComboBox Width="240"
                                           ItemsSource="{Binding ViewModel.AvailableFaceCameras}"
@@ -397,39 +397,39 @@
                                 <Button Content="刷新"
                                         Click="OnRefreshFaceCamerasClick" />
                             </StackPanel>
-                        </controls:FASettingsExpanderItem.Footer>
-                    </controls:FASettingsExpanderItem>
+                        </controls:SettingsExpanderItem.Footer>
+                    </controls:SettingsExpanderItem>
 
-                    <controls:FASettingsExpanderItem Content="人脸识别预览水平镜像"
+                    <controls:SettingsExpanderItem Content="人脸识别预览水平镜像"
                                                      Description="仅影响取景预览方向，不影响实际特征识别。展台摄像头场景可关闭。">
-                        <controls:FASettingsExpanderItem.Footer>
+                        <controls:SettingsExpanderItem.Footer>
                             <ToggleSwitch IsChecked="{Binding Config.FaceRecognitionMirrorPreview, Mode=TwoWay}" />
-                        </controls:FASettingsExpanderItem.Footer>
-                    </controls:FASettingsExpanderItem>
+                        </controls:SettingsExpanderItem.Footer>
+                    </controls:SettingsExpanderItem>
 
-                    <controls:FASettingsExpanderItem Content="启用 Windows Hello 人脸识别验证器"
+                    <controls:SettingsExpanderItem Content="启用 Windows Hello 人脸识别验证器"
                                                      Description="使用 Windows 安全界面验证；需先为当前用户录入 Windows Hello 人脸。系统可能回退到指纹或 PIN。"
                                                      IconSource="{ci:FluentIconSource &#xEED5;}">
-                        <controls:FASettingsExpanderItem.Footer>
+                        <controls:SettingsExpanderItem.Footer>
                             <ToggleSwitch IsChecked="{Binding ViewModel.Settings.EnableWindowsHello, Mode=OneWay}"
                                           Click="OnWindowsHelloToggleClick" />
-                        </controls:FASettingsExpanderItem.Footer>
-                    </controls:FASettingsExpanderItem>
+                        </controls:SettingsExpanderItem.Footer>
+                    </controls:SettingsExpanderItem>
 
-                    <controls:FASettingsExpanderItem Content="下载语音识别服务"
+                    <controls:SettingsExpanderItem Content="下载语音识别服务"
                                                      Description="下载并安装语音识别所需的 VoskWorker 依赖。"
                                                      IconSource="{ci:FluentIconSource &#xED53;}">
-                        <controls:FASettingsExpanderItem.Footer>
+                        <controls:SettingsExpanderItem.Footer>
                             <Button Content="点击下载（52 MB）"
                                     Width="165"
                                     Click="OnDownloadVoskWorkerClick"
                                     IsEnabled="{Binding ViewModel.IsVoskWorkerDownloadEnabled}" />
-                        </controls:FASettingsExpanderItem.Footer>
-                    </controls:FASettingsExpanderItem>
+                        </controls:SettingsExpanderItem.Footer>
+                    </controls:SettingsExpanderItem>
 
-                    <controls:FASettingsExpanderItem Content="下载语音识别模型"
+                    <controls:SettingsExpanderItem Content="下载语音识别模型"
                                                      Description="下载受 SystemTools 认证的模型文件。注意：仅能选择下载一个">
-                        <controls:FASettingsExpanderItem.Footer>
+                        <controls:SettingsExpanderItem.Footer>
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <ComboBox Width="280"
                                           ItemsSource="{Binding SpeechRecognitionModels}"
@@ -446,8 +446,8 @@
                                         Click="OnSpeechRecognitionModelActionClick"
                                         IsEnabled="{Binding ViewModel.IsSpeechRecognitionActionEnabled}" />
                             </StackPanel>
-                        </controls:FASettingsExpanderItem.Footer>
-                    </controls:FASettingsExpanderItem>
+                        </controls:SettingsExpanderItem.Footer>
+                    </controls:SettingsExpanderItem>
 
                     <StackPanel IsVisible="{Binding ViewModel.ShowDownloadProgress}"
                                 Margin="12,0,12,12"
@@ -470,7 +470,7 @@
                                      Maximum="100"
                                      Height="4" />
                     </StackPanel>
-                </controls:FASettingsExpander>
+                </controls:SettingsExpander>
 
                 <TextBlock Text="Programmer_Wang ©2026"
                            Foreground="Gray"

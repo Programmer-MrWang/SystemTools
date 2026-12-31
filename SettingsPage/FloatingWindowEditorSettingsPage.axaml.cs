@@ -58,8 +58,7 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
     private Point? _floatingDragStartPoint;
     private Border? _floatingDragSourceBorder;
     private PointerPressedEventArgs? _floatingDragPressedArgs;
-    private static readonly DataFormat<string> FloatingTriggerButtonIdFormat =
-        DataFormat.CreateStringApplicationFormat("FloatingTriggerButtonId");
+    private const string FloatingTriggerButtonIdFormat = "FloatingTriggerButtonId";
 
     // ===== 规则集 Drawer 状态 =====
     private enum RulesetTargetType { Button, Row, Window }
@@ -339,10 +338,10 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
     private async void OnAddFloatingWindowProfileClick(object? sender, RoutedEventArgs e)
     {
         var textBox = new TextBox { Text = "" };
-        var dialogResult = await new FAContentDialog
+        var dialogResult = await new ContentDialog
         {
             Title = "新建悬浮窗配置方案",
-            DefaultButton = FAContentDialogButton.Primary,
+            DefaultButton = ContentDialogButton.Primary,
             PrimaryButtonText = "创建",
             SecondaryButtonText = "取消",
             Content = new Field
@@ -353,7 +352,7 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
             }
         }.ShowAsync();
 
-        if (dialogResult != FAContentDialogResult.Primary)
+        if (dialogResult != ContentDialogResult.Primary)
         {
             return;
         }
@@ -366,7 +365,7 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
 
         if (!FloatingWindowProfileManager.IsValidProfileName(createProfileName))
         {
-            await new FAContentDialog
+            await new ContentDialog
             {
                 Title = "无法创建配置方案",
                 Content = "请使用有效的文件名，避免路径分隔符、末尾的点或空格以及 Windows 保留名称。",
@@ -389,7 +388,7 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
             Debug.WriteLine($"[SystemTools] 创建悬浮窗配置失败: {ex}");
-            await new FAContentDialog
+            await new ContentDialog
             {
                 Title = "无法创建配置方案",
                 Content = "配置方案未能保存。请检查名称、文件夹写入权限和磁盘空间，然后重试。",
@@ -827,20 +826,20 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
             return;
         }
 
-        var data = new DataTransfer();
-        data.Add(DataTransferItem.Create(FloatingTriggerButtonIdFormat, buttonId));
+        var data = new DataObject();
+        data.Set(FloatingTriggerButtonIdFormat, buttonId);
 
         _floatingDragSourceBorder = null;
         _floatingDragStartPoint = null;
         var isTouchOrPen = e.Pointer.Type is PointerType.Touch or PointerType.Pen;
-        await DragDrop.DoDragDropAsync(_floatingDragPressedArgs, data, DragDropEffects.Move);
+        await DragDrop.DoDragDrop(_floatingDragPressedArgs, data, DragDropEffects.Move);
         _floatingDragPressedArgs = null;
         e.Handled = isTouchOrPen;
     }
 
     private static bool TryGetDragButtonId(DragEventArgs e, out string buttonId)
     {
-        buttonId = e.DataTransfer.TryGetValue(FloatingTriggerButtonIdFormat) ?? string.Empty;
+        buttonId = e.Data.Get(FloatingTriggerButtonIdFormat) as string ?? string.Empty;
         return !string.IsNullOrWhiteSpace(buttonId);
     }
 

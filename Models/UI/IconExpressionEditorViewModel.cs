@@ -30,7 +30,7 @@ internal partial class IconExpressionEditorViewModel : ObservableObject
     [ObservableProperty] private string _imagePath = "";
     [ObservableProperty] private string _query = "";
     [ObservableProperty] private int _selectedType;
-    [ObservableProperty] private FAIconSource _preview = new FluentIconSource(FluentIcons.IconsRegular);
+    [ObservableProperty] private IconSource _preview = new FluentIconSource(FluentIcons.IconsRegular);
     [ObservableProperty] private string _message = "";
     [ObservableProperty] private bool _isBrowsing;
     [ObservableProperty] private IReadOnlyList<IconExpressionEditorItem> _filteredIcons = [];

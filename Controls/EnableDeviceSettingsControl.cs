@@ -22,7 +22,7 @@ public class EnableDeviceSettingsControl : ActionSettingsControlBase<EnableDevic
 
         _deviceIdBox = new TextBox
         {
-            PlaceholderText = "输入设备实例路径"
+            Watermark = "输入设备实例路径"
         };
         panel.Children.Add(_deviceIdBox);
 

@@ -35,7 +35,7 @@ public class BackgroundPlayAudioSettingsControl : ActionSettingsControlBase<Back
 
         _audioPathBox = new TextBox
         {
-            PlaceholderText = "点击“浏览...”选择音频文件",
+            Watermark = "点击“浏览...”选择音频文件",
             Width = 320,
             IsReadOnly = true
         };

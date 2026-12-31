@@ -38,6 +38,9 @@ public partial class AiVoiceConversationOverlayWindow : Window
     private readonly double _initialWidth;
     private readonly double _initialHeight;
     private LiquidGlassButtonSettings _approvalSettings;
+    private readonly GlassCapture? _glassCapture;
+    private LiquidGlassSettings _glassSettings;
+    private bool? _glassLight;
     private bool _isDark;
     private double _opacity;
     private int _appearanceStyle;
@@ -69,7 +72,9 @@ public partial class AiVoiceConversationOverlayWindow : Window
         double opacity,
         double cornerRadius,
         int appearanceStyle,
-        LiquidGlassButtonSettings approvalButtonSettings)
+        LiquidGlassButtonSettings approvalButtonSettings,
+        MainWindowBackgroundCaptureService? backgroundCaptureService = null,
+        LiquidGlassSettings? glassSettings = null)
     {
         InitializeComponent();
         Position = position;
@@ -84,6 +89,13 @@ public partial class AiVoiceConversationOverlayWindow : Window
         _cornerRadius = Math.Max(0, cornerRadius) + MainWindowCornerRadiusOffset;
         _appearanceStyle = appearanceStyle;
         _approvalSettings = approvalButtonSettings;
+        _glassSettings = glassSettings ?? new LiquidGlassSettings();
+        if (backgroundCaptureService != null)
+            _glassCapture = new GlassCapture(backgroundCaptureService, light =>
+            {
+                _glassLight = light;
+                ApplyTheme(_isDark, _opacity);
+            });
         _heightAnimationTimer = new DispatcherTimer(
             TimeSpan.FromMilliseconds(16),
             DispatcherPriority.Render,
@@ -326,8 +338,10 @@ public partial class AiVoiceConversationOverlayWindow : Window
 
     public void UpdateAppearance(bool isDark, double opacity) => ApplyTheme(isDark, opacity);
 
-    public void UpdateLiquidGlassAppearance(int appearanceStyle, LiquidGlassButtonSettings approvalButtonSettings)
+    public void UpdateLiquidGlassAppearance(int appearanceStyle, LiquidGlassButtonSettings approvalButtonSettings,
+        LiquidGlassSettings glassSettings)
     {
+        _glassSettings = glassSettings;
         _appearanceStyle = appearanceStyle;
         _approvalSettings = approvalButtonSettings;
         ApplyTheme(_isDark, _opacity);
@@ -590,6 +604,17 @@ public partial class AiVoiceConversationOverlayWindow : Window
     {
         _isDark = isDark;
         _opacity = opacity;
+        var useLiquidGlass = _appearanceStyle == GlassStyle.Optical;
+        if (useLiquidGlass)
+        {
+            if (_glassLight.HasValue) isDark = !_glassLight.Value;
+            _glassCapture?.Configure(this, LiquidGlassSurface, _glassSettings, _cornerRadius, panel: true);
+        }
+        else
+        {
+            _glassCapture?.Stop();
+            _glassLight = null;
+        }
         RequestedThemeVariant = isDark ? ThemeVariant.Dark : ThemeVariant.Light;
         if (!double.IsFinite(opacity))
         {
@@ -620,10 +645,9 @@ public partial class AiVoiceConversationOverlayWindow : Window
             };
 
         var foreground = isDark ? Colors.White : Color.FromRgb(20, 27, 38);
-        var useLiquidGlass = _appearanceStyle == GlassStyle.Lightweight;
-        LiquidGlassSurface.SetMaterial(isDark ? GlassMaterial.PanelDark : GlassMaterial.PanelLight, _cornerRadius);
-        ApplyApprovalButton(DenyApprovalButtonGlass, isDark ? GlassMaterial.ButtonDark : GlassMaterial.ButtonLight);
-        ApplyApprovalButton(ApproveApprovalButtonGlass, GlassMaterial.Accent);
+        LiquidGlassSurface.SetMaterial(!isDark, _cornerRadius);
+        ApplyApprovalButton(DenyApprovalButtonGlass, false);
+        ApplyApprovalButton(ApproveApprovalButtonGlass, true);
         LiquidGlassSurface.IsVisible = useLiquidGlass;
         RootBorder.CornerRadius = new CornerRadius(_cornerRadius);
         RootBorder.Background = useLiquidGlass ? Brushes.Transparent : background;
@@ -643,15 +667,17 @@ public partial class AiVoiceConversationOverlayWindow : Window
         ApprovalDetailsText.Foreground = new SolidColorBrush(foreground);
         ApprovalWarningText.Foreground = new SolidColorBrush(foreground);
         DenyApprovalGlassButton.Foreground = new SolidColorBrush(foreground);
-        ApproveApprovalGlassButton.Foreground = Brushes.White;
+        ApproveApprovalGlassButton.Foreground = new SolidColorBrush(foreground);
         ClassicApprovalButtons.IsVisible = !useLiquidGlass;
         LiquidGlassApprovalButtons.IsVisible = useLiquidGlass;
         Waveform.SetDarkTheme(isDark);
     }
 
-    private void ApplyApprovalButton(GlassButton button, GlassMaterial material)
+    private void ApplyApprovalButton(GlassButton button, bool selected)
     {
-        button.SetMaterial(material, 999, _approvalSettings.ShadowEnabled);
+        button.Source = LiquidGlassSurface;
+        button.Selected = selected;
+        button.ShadowEnabled = _approvalSettings.ShadowEnabled;
         button.ScaleDip = _approvalSettings.ScaleDip;
         button.HighlightEnabled = _approvalSettings.InteractiveHighlightEnabled;
     }

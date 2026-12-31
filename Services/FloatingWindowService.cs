@@ -20,7 +20,6 @@ using SystemTools.Controls.Glass;
 using Windows.Win32;
 using Windows.Win32.Foundation;
 using Windows.Win32.UI.WindowsAndMessaging;
-using DrawingRectangle = System.Drawing.Rectangle;
 
 namespace SystemTools.Services;
 
@@ -48,13 +47,13 @@ public class FloatingWindowService
 
     private readonly MainConfigHandler _configHandler;
     private readonly FloatingWindowProfileManager _profileManager;
-    private readonly FloatingGlassCapture _glassCapture;
+    private readonly GlassCapture _glassCapture;
+    private readonly SolidColorBrush _glassForeground = new(Colors.White);
     private readonly Dictionary<FloatingWindowTrigger, FloatingWindowEntry> _entries = new();
     private Window? _window;
     private Grid? _windowRoot;
     private StackPanel? _stackPanel;
     private Border? _windowContainer;
-    private Border? _edgeLayer;
     private GlassSurface? _liquidGlassSurface;
 
     private readonly DispatcherTimer _deferredButtonRefreshTimer;
@@ -121,7 +120,7 @@ public class FloatingWindowService
     {
         _configHandler = configHandler;
         _profileManager = profileManager;
-        _glassCapture = new FloatingGlassCapture(backgroundCaptureService, UpdateAdaptiveBackgroundTheme);
+        _glassCapture = new GlassCapture(backgroundCaptureService, UpdateAdaptiveBackgroundTheme);
         _deferredButtonRefreshTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
             Interval = GlassButtonStateRefreshDelay
@@ -334,6 +333,9 @@ public class FloatingWindowService
 
     private ThemeVariant ResolveWindowThemeVariant()
     {
+        if (IsLiquidGlassRequested() && _adaptiveBackgroundThemeVariant != null &&
+            _configHandler.Data.FloatingWindowTheme is FollowClassIslandTheme or AdaptiveBackgroundTheme)
+            return _adaptiveBackgroundThemeVariant;
         return _configHandler.Data.FloatingWindowTheme switch
         {
             LightTheme => ThemeVariant.Light,
@@ -386,7 +388,6 @@ public class FloatingWindowService
 
         _allowWindowClose = false;
         _stackPanel = new StackPanel { Margin = new Thickness(6), Spacing = 6 };
-        _edgeLayer = new Border { IsHitTestVisible = false };
         _liquidGlassSurface = new GlassSurface
         {
             IsVisible = false,
@@ -408,7 +409,6 @@ public class FloatingWindowService
                 : default,
             Children =
             {
-                _edgeLayer,
                 _liquidGlassSurface,
                 _windowContainer
             }
@@ -430,9 +430,7 @@ public class FloatingWindowService
 
         _window.Loaded += OnWindowLoaded;
         _window.Opened += OnWindowOpened;
-        _window.PositionChanged += OnWindowPositionChanged;
         _window.SizeChanged += OnWindowSizeChanged;
-        _window.ScalingChanged += (_, _) => UpdateLiquidGlassCaptureLoop();
         _window.AddHandler(InputElement.PointerPressedEvent, OnPointerPressed, RoutingStrategies.Tunnel, true);
         _window.AddHandler(InputElement.PointerMovedEvent, OnPointerMoved, RoutingStrategies.Tunnel, true);
         _window.AddHandler(InputElement.PointerReleasedEvent, OnPointerReleased, RoutingStrategies.Tunnel, true);
@@ -457,16 +455,6 @@ public class FloatingWindowService
         };
 
         _window.Show();
-    }
-
-    private void OnWindowPositionChanged(object? sender, PixelPointEventArgs e)
-    {
-        if (!ReferenceEquals(sender, _window))
-        {
-            return;
-        }
-
-        UpdateLiquidGlassCaptureLoop();
     }
 
     private void OnWindowSizeChanged(object? sender, SizeChangedEventArgs e)
@@ -585,7 +573,7 @@ public class FloatingWindowService
 
     private void OnConfigPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(MainConfigData.FloatingWindowTheme))
+        if (e.PropertyName is nameof(MainConfigData.FloatingWindowTheme) or nameof(MainConfigData.FloatingWindowAppearanceStyle))
         {
             _adaptiveBackgroundThemeVariant = null;
         }
@@ -616,65 +604,33 @@ public class FloatingWindowService
     private void UpdateLiquidGlassCaptureLoop()
     {
         var config = _configHandler.Data;
+        bool glass = IsLiquidGlassRequested();
+        if (_isStopped || _window is not { IsVisible: true } window || _liquidGlassSurface is not { } surface ||
+            (!glass && config.FloatingWindowTheme != AdaptiveBackgroundTheme))
+        {
+            _glassCapture.Stop();
+            return;
+        }
+
+        bool? fixedLight = config.FloatingWindowTheme switch
+        {
+            LightTheme => true,
+            DarkTheme => false,
+            _ => null
+        };
         var settings = config.FloatingWindowLiquidGlass;
-        bool adaptive = config.FloatingWindowTheme == AdaptiveBackgroundTheme;
-        bool edge = config.FloatingWindowAppearanceStyle == GlassStyle.Edge &&
-                    settings.RefractionAmount > 0 && settings.RefractionHeight > 0;
-        if ((!adaptive && !edge) || _isStopped || _isDraggingWindow || _window is not { IsVisible: true } window ||
-            _edgeLayer is not { } layer || window.WindowState == WindowState.Minimized)
-        {
-            _glassCapture.Stop();
-            return;
-        }
-
-        var handle = window.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-        var dpi = window.RenderScaling;
-        var gutter = IsLiquidGlassRequested() ? LiquidGlassOuterGutter : 0;
-        int width = (int)Math.Round((window.ClientSize.Width - 2 * gutter) * dpi);
-        int height = (int)Math.Round((window.ClientSize.Height - 2 * gutter) * dpi);
-        if (handle == IntPtr.Zero || width < 4 || height < 4)
-        {
-            _glassCapture.Stop();
-            return;
-        }
-
-        var origin = window.PointToScreen(new Point(gutter, gutter));
-        double scale = Math.Clamp(config.FloatingWindowScale, 0.5, 2) * dpi;
-        edge &= GlassEdgeMap.Fits(width, height) && settings.RefractionHeight * scale >= 1;
-        if (!edge && !adaptive)
-        {
-            _glassCapture.Stop();
-            return;
-        }
-
-        var area = new DrawingRectangle(origin.X, origin.Y, width, height);
-        if (!edge)
-        {
-            // Only a small central sample is needed for the optional adaptive theme.
-            int w = Math.Min(160, width), h = Math.Min(90, height);
-            area = new DrawingRectangle(area.X + (width - w) / 2, area.Y + (height - h) / 2, w, h);
-        }
-        if (!window.Screens.All.Any(s => s.Bounds.X <= area.X && s.Bounds.Y <= area.Y &&
-                                      s.Bounds.Right >= area.Right && s.Bounds.Bottom >= area.Bottom))
-        {
-            _glassCapture.Stop();
-            return;
-        }
-
-        _glassCapture.Configure(layer, new FloatingGlassCapture.Request(handle, area,
-            settings.CornerRadius * scale, edge ? settings.RefractionHeight * scale : 0,
-            settings.RefractionAmount * scale, (int)settings.BackdropRefreshIntervalMs, adaptive));
+        double scale = Math.Clamp(config.FloatingWindowScale, .5, 2);
+        _glassCapture.Configure(window, surface, settings, settings.CornerRadius * scale,
+            scale, light: fixedLight, themeOnly: !glass);
     }
 
-    private void UpdateAdaptiveBackgroundTheme(double luminance)
+    private void UpdateAdaptiveBackgroundTheme(bool light)
     {
-        if (_configHandler.Data.FloatingWindowTheme != AdaptiveBackgroundTheme) return;
-        var previous = ResolveWindowThemeVariant();
-        double threshold = BackgroundLuminanceCalculator.DarkThreshold;
-        if (_adaptiveBackgroundThemeVariant != null && Math.Abs(luminance - threshold) < 12) return;
-        _adaptiveBackgroundThemeVariant = luminance < threshold ? ThemeVariant.Dark : ThemeVariant.Light;
-        if (previous == _adaptiveBackgroundThemeVariant) return;
-        RefreshWindowButtons();
+        var previous = IsLightTheme();
+        _adaptiveBackgroundThemeVariant = light ? ThemeVariant.Light : ThemeVariant.Dark;
+        if (previous == light) return;
+        _glassForeground.Color = light ? Color.FromRgb(20, 22, 25) : Colors.White;
+        if (!IsLiquidGlassRequested()) RefreshWindowButtons();
         ApplyLiquidGlassAppearance();
     }
 
@@ -695,8 +651,7 @@ public class FloatingWindowService
 
         _windowRoot.Margin = glass ? new Thickness(LiquidGlassOuterGutter) : default;
         _liquidGlassSurface.IsVisible = glass;
-        _liquidGlassSurface.SetMaterial(light ? GlassMaterial.FrameLight : GlassMaterial.FrameDark,
-            radius, config.FloatingWindowShadowEnabled);
+        _liquidGlassSurface.SetMaterial(light, radius, config.FloatingWindowShadowEnabled);
         _windowContainer.CornerRadius = new CornerRadius(radius);
         _windowContainer.Background = glass ? Brushes.Transparent :
             CreateFallbackWindowBrush(light, Math.Clamp(config.FloatingWindowOpacity, 10, 100) / 100.0);
@@ -871,7 +826,6 @@ public class FloatingWindowService
         _windowRoot = null;
         _stackPanel = null;
         _windowContainer = null;
-        _edgeLayer = null;
         _liquidGlassSurface = null;
         _touchDragHandle = null;
         _windowBoundsClampQueued = false;
@@ -895,8 +849,9 @@ public class FloatingWindowService
         var iconSize = Math.Clamp(config.FloatingWindowIconSize, 15, 50) * scale;
         var textSize = Math.Clamp(config.FloatingWindowTextSize, 8, 30) * scale;
         var isLightTheme = IsLightTheme();
-        var contentForeground = isLightTheme ? Brushes.Black : Brushes.White;
         var useLiquidGlass = IsLiquidGlassRequested();
+        _glassForeground.Color = isLightTheme ? Color.FromRgb(20, 22, 25) : Colors.White;
+        IBrush contentForeground = useLiquidGlass ? _glassForeground : isLightTheme ? Brushes.Black : Brushes.White;
 
         if (_lastButtonLayoutStyle != config.FloatingWindowAppearanceStyle ||
             double.IsNaN(_lastButtonLayoutScale) ||
@@ -908,7 +863,7 @@ public class FloatingWindowService
         }
 
         _stackPanel.Orientation = Orientation.Vertical;
-        _stackPanel.Spacing = (useLiquidGlass ? 8 : 6) * scale;
+        _stackPanel.Spacing = (useLiquidGlass ? 4 : 6) * scale;
         _stackPanel.Margin = new Thickness((useLiquidGlass ? 12 : 6) * scale);
         _stackPanel.HorizontalAlignment = HorizontalAlignment.Center;
 
@@ -920,13 +875,13 @@ public class FloatingWindowService
             var rowPanel = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
-                Spacing = (useLiquidGlass ? 8 : 6) * scale,
+                Spacing = (useLiquidGlass ? 4 : 6) * scale,
                 HorizontalAlignment = HorizontalAlignment.Center
             };
 
             foreach (var entry in row.Entries)
             {
-                var buttonForeground = useLiquidGlass && entry.IsRevertStyleActive ? Brushes.White : contentForeground;
+                var buttonForeground = contentForeground;
                 var iconBlock = FloatingWindowIconProvider.CreateIconControl(
                     entry.Icon, iconSize, buttonForeground);
 
@@ -1002,13 +957,13 @@ public class FloatingWindowService
                     var glassButton = new GlassButton
                     {
                         Child = button,
+                        Source = _liquidGlassSurface,
+                        Selected = entry.IsRevertStyleActive,
+                        ShadowEnabled = config.FloatingWindowShadowEnabled,
                         ScaleDip = config.FloatingWindowGlassButtonScaleDip,
                         HorizontalAlignment = HorizontalAlignment.Center,
                         VerticalAlignment = VerticalAlignment.Center
                     };
-                    glassButton.SetMaterial(entry.IsRevertStyleActive ? GlassMaterial.Accent :
-                        isLightTheme ? GlassMaterial.ButtonLight : GlassMaterial.ButtonDark,
-                        999, config.FloatingWindowShadowEnabled);
                     buttonHost = glassButton;
                 }
 
@@ -1042,9 +997,13 @@ public class FloatingWindowService
                 };
 
                 button.Click += (_, _) => entry.TriggerAction();
+                if (useLiquidGlass && rowPanel.Children.Count > 0)
+                    rowPanel.Children.Add(GlassSeparator(true, scale));
                 rowPanel.Children.Add(buttonHost);
             }
 
+            if (useLiquidGlass && _stackPanel.Children.Count > 0)
+                _stackPanel.Children.Add(GlassSeparator(false, scale));
             _stackPanel.Children.Add(rowPanel);
         }
 
@@ -1212,7 +1171,7 @@ public class FloatingWindowService
             }
 
             _dragInitiated = true;
-            if (_configHandler.Data.FloatingWindowAppearanceStyle != GlassStyle.Edge &&
+            if (!IsLiquidGlassRequested() &&
                 _configHandler.Data.FloatingWindowTheme != AdaptiveBackgroundTheme)
             {
                 if (_lastPressedArgs != null)
@@ -1316,13 +1275,21 @@ public class FloatingWindowService
         UpdateLiquidGlassCaptureLoop();
     }
 
+    private Border GlassSeparator(bool vertical, double scale) => new()
+    {
+        Background = _glassForeground,
+        IsHitTestVisible = false,
+        Opacity = .16,
+        Width = vertical ? .75 : double.NaN,
+        Height = vertical ? double.NaN : .75,
+        Margin = vertical ? new Thickness(0, 9 * scale) : new Thickness(10 * scale, 0)
+    };
+
     private Border CreateTouchDragHandle(double scale, IBrush foreground)
     {
         var handle = new Border
         {
-            Background = IsLiquidGlassRequested()
-                ? new SolidColorBrush(Color.FromArgb(36, 255, 255, 255))
-                : Brushes.Transparent,
+            Background = Brushes.Transparent,
             CornerRadius = new CornerRadius(999),
             HorizontalAlignment = HorizontalAlignment.Center,
             Padding = new Thickness(13 * scale, 5 * scale),

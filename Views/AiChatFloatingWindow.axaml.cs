@@ -33,6 +33,7 @@ public partial class AiChatFloatingWindow : Window
     private AiConversation? _displayedConversation;
     private readonly IDisposable _windowStateSubscription;
     private readonly MainConfigHandler _configHandler;
+    private readonly GlassCapture _glassCapture;
 
     public static readonly DirectProperty<AiChatFloatingWindow, bool> IsLiquidGlassContentVisibleProperty =
         AvaloniaProperty.RegisterDirect<AiChatFloatingWindow, bool>(
@@ -72,7 +73,8 @@ public partial class AiChatFloatingWindow : Window
             IAppHost.GetService<MainConfigHandler>(),
             IAppHost.GetService<SystemToolsNotificationProvider>(),
             IAppHost.GetService<ClassIslandProfileAiService>(),
-            IAppHost.GetService<ClassIslandActionAiService>())
+            IAppHost.GetService<ClassIslandActionAiService>(),
+            IAppHost.GetService<MainWindowBackgroundCaptureService>())
     {
     }
 
@@ -85,9 +87,12 @@ public partial class AiChatFloatingWindow : Window
         MainConfigHandler configHandler,
         SystemToolsNotificationProvider notificationProvider,
         ClassIslandProfileAiService profileAiService,
-        ClassIslandActionAiService actionAiService)
+        ClassIslandActionAiService actionAiService,
+        MainWindowBackgroundCaptureService backgroundCaptureService)
     {
         _configHandler = configHandler;
+        _glassCapture = new GlassCapture(backgroundCaptureService, light =>
+            RequestedThemeVariant = light ? ThemeVariant.Light : ThemeVariant.Dark);
         ViewModel = new AiChatSettingsViewModel(
             store,
             aiService,
@@ -148,15 +153,21 @@ public partial class AiChatFloatingWindow : Window
     {
         if (_isDisposed) return;
         var config = _configHandler.Data;
-        var glass = config.AiConversationFloatingWindowStyle == GlassStyle.Lightweight;
+        var glass = config.AiConversationFloatingWindowStyle == GlassStyle.Optical;
         IsLiquidGlassContentVisible = glass;
         IsClassicConversationSurfaceVisible = !glass;
         var radius = glass ? config.AiConversationLiquidGlass.CornerRadius : 12;
         RootBorder.CornerRadius = new CornerRadius(radius);
         FrostedBackgroundBorder.IsVisible = !glass;
         LiquidGlassSurface.IsVisible = glass;
-        LiquidGlassSurface.SetMaterial(ActualThemeVariant == ThemeVariant.Dark
-            ? GlassMaterial.PanelDark : GlassMaterial.PanelLight, radius);
+        LiquidGlassSurface.SetMaterial(ActualThemeVariant != ThemeVariant.Dark, radius);
+        if (glass)
+            _glassCapture.Configure(this, LiquidGlassSurface, config.AiConversationLiquidGlass, radius, panel: true);
+        else
+        {
+            _glassCapture.Stop();
+            RequestedThemeVariant = ThemeVariant.Default;
+        }
         var hint = glass ? WindowTransparencyLevel.Transparent : WindowTransparencyLevel.AcrylicBlur;
         if (TransparencyLevelHint.Count != 1 || TransparencyLevelHint[0] != hint)
             TransparencyLevelHint = new[] { hint };
@@ -696,6 +707,7 @@ public partial class AiChatFloatingWindow : Window
         if (!_isDisposed)
         {
             _isDisposed = true;
+            _glassCapture.Stop();
             _configHandler.Data.PropertyChanged -= Config_OnPropertyChanged;
             ActualThemeVariantChanged -= OnThemeChanged;
             ViewModel.ConversationContentChanged -= ViewModel_OnConversationContentChanged;

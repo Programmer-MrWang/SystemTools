@@ -273,8 +273,9 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
     {
         int style = ViewModel.Settings.FloatingWindowAppearanceStyle;
         LiquidGlassRadiusSettingItem.IsEnabled = style != GlassStyle.Classic;
-        LiquidGlassRefractionSettingItem.IsEnabled = style == GlassStyle.Edge;
-        LiquidGlassRefreshIntervalSettingItem.IsEnabled = style == GlassStyle.Edge;
+        LiquidGlassBlurSettingItem.IsEnabled = style == GlassStyle.Optical;
+        LiquidGlassRefractionSettingItem.IsEnabled = style == GlassStyle.Optical;
+        LiquidGlassRefreshIntervalSettingItem.IsEnabled = style == GlassStyle.Optical;
         LiquidGlassButtonElasticitySettingItem.IsEnabled = style != GlassStyle.Classic;
         FloatingWindowTransparencySettingItem.IsEnabled = style == GlassStyle.Classic;
     }

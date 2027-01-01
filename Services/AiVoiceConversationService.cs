@@ -1720,15 +1720,17 @@ public sealed class AiVoiceConversationService(
     internal sealed class CaptureTurn(
         TimeSpan silenceDuration,
         TimeSpan? noSpeechTimeout = null,
-        TimeSpan? maxTurnDuration = null)
+        TimeSpan? maxTurnDuration = null,
+        TimeProvider? timeProvider = null)
     {
+        private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
         private readonly TimeSpan _noSpeechTimeout = noSpeechTimeout ?? AiVoiceConversationService.NoSpeechTimeout;
         private readonly TimeSpan _maxTurnDuration = maxTurnDuration ?? AiVoiceConversationService.MaxTurnDuration;
         private readonly object _lock = new();
         private string _committed = string.Empty;
         private string _partial = string.Empty;
         private string? _error;
-        private DateTime _lastActivityUtc;
+        private long _lastActivityTimestamp;
         private bool _hasActivity;
         private bool _discarded;
 
@@ -1765,7 +1767,7 @@ public sealed class AiVoiceConversationService(
                 }
 
                 _hasActivity = true;
-                _lastActivityUtc = DateTime.UtcNow;
+                _lastActivityTimestamp = _clock.GetTimestamp();
             }
         }
 
@@ -1813,49 +1815,46 @@ public sealed class AiVoiceConversationService(
                 if (shouldRefreshActivity)
                 {
                     _hasActivity = true;
-                    _lastActivityUtc = DateTime.UtcNow;
+                    _lastActivityTimestamp = _clock.GetTimestamp();
                 }
+            }
+        }
+
+        internal TurnWaitResult? CheckCompletion(long started)
+        {
+            lock (_lock)
+            {
+                if (_discarded) return TurnWaitResult.Discarded;
+                if (_error is not null) throw new InvalidOperationException(_error);
+
+                // Use elapsed time so changing the system clock cannot extend or shorten a turn.
+                var now = _clock.GetTimestamp();
+                if (_hasActivity && _clock.GetElapsedTime(_lastActivityTimestamp, now) >= silenceDuration)
+                {
+                    return TurnWaitResult.SilenceAfterSpeech;
+                }
+
+                var elapsed = _clock.GetElapsedTime(started, now);
+                if (!_hasActivity && elapsed >= _noSpeechTimeout)
+                {
+                    return TurnWaitResult.NoSpeechTimeout;
+                }
+
+                return elapsed >= _maxTurnDuration ? TurnWaitResult.MaxDurationReached : null;
             }
         }
 
         public async Task<TurnWaitResult> WaitForSilenceAsync(CancellationToken cancellationToken)
         {
-            var startedUtc = DateTime.UtcNow;
+            var started = _clock.GetTimestamp();
+            var pollDelay = silenceDuration < TimeSpan.FromMilliseconds(100)
+                ? TimeSpan.FromMilliseconds(15)
+                : TimeSpan.FromMilliseconds(100);
             while (true)
             {
-                var now = DateTime.UtcNow;
-                lock (_lock)
-                {
-                    if (_discarded)
-                    {
-                        return TurnWaitResult.Discarded;
-                    }
-
-                    if (_error is not null)
-                    {
-                        throw new InvalidOperationException(_error);
-                    }
-
-                    if (_hasActivity && now - _lastActivityUtc >= silenceDuration)
-                    {
-                        return TurnWaitResult.SilenceAfterSpeech;
-                    }
-
-                    if (!_hasActivity && now - startedUtc >= _noSpeechTimeout)
-                    {
-                        return TurnWaitResult.NoSpeechTimeout;
-                    }
-
-                    if (now - startedUtc >= _maxTurnDuration)
-                    {
-                        return TurnWaitResult.MaxDurationReached;
-                    }
-                }
-
-                var pollDelay = silenceDuration < TimeSpan.FromMilliseconds(100)
-                    ? TimeSpan.FromMilliseconds(15)
-                    : TimeSpan.FromMilliseconds(100);
-                await Task.Delay(pollDelay, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (CheckCompletion(started) is { } result) return result;
+                await Task.Delay(pollDelay, _clock, cancellationToken);
             }
         }
 

@@ -21,6 +21,7 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
         " 若请求包含图片或 PDF，请检查所选模型和兼容端点是否支持相应多模态内容。";
 
     private static readonly TimeSpan DefaultModelsRequestTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan DefaultConnectionTestTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan DefaultNonStreamingRequestTimeout = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan DefaultStreamingHeadersTimeout = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan DefaultStreamingReadIdleTimeout = TimeSpan.FromSeconds(90);
@@ -101,6 +102,48 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
             .Distinct(StringComparer.Ordinal)
             .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+    }
+
+    public async Task<AiConnectionTestResult> TestConnectionAsync(
+        string? model = null,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureEnabled();
+        var (selectedModel, payload) = CreateChatCompletionPayload(
+            [new AiChatMessage("user", "连接测试：请仅回复 OK")],
+            model,
+            stream: false,
+            tools: null);
+
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        using var request = CreateRequest(HttpMethod.Post, "chat/completions");
+        request.Content = JsonContent.Create(payload, options: SerializerOptions);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(DefaultConnectionTestTimeout);
+        using var response = await SendWithTimeoutAsync(
+            request,
+            timeoutCts,
+            cancellationToken,
+            "连接测试超时（20 秒），请检查 API 地址、网络或代理设置。");
+        var responseBody = await ReadAsStringWithTimeoutAsync(
+            response.Content,
+            timeoutCts,
+            cancellationToken,
+            "读取连接测试响应超时。");
+        EnsureSuccess(response, responseBody);
+        var result = ParseChatCompletionResponse(responseBody, selectedModel);
+        stopwatch.Stop();
+
+        var preview = (result.Content ?? string.Empty).Trim().ReplaceLineEndings(" ");
+        if (preview.Length > 60)
+        {
+            preview = preview[..60] + "…";
+        }
+
+        return new AiConnectionTestResult(
+            string.IsNullOrWhiteSpace(result.Model) ? selectedModel : result.Model,
+            stopwatch.ElapsedMilliseconds,
+            string.IsNullOrWhiteSpace(preview) ? "（无文本内容）" : preview);
     }
 
     public async Task<AiChatCompletionResult> CompleteChatAsync(
@@ -1047,10 +1090,10 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
         return request;
     }
 
-    private Uri BuildEndpoint(string relativePath)
+    internal static Uri NormalizeBaseApiUri(string configuredUrl)
     {
-        var configuredUrl = _configHandler.Data.AiApiUrl.Trim();
-        if (!Uri.TryCreate(configuredUrl, UriKind.Absolute, out var baseUri) ||
+        var trimmed = (configuredUrl ?? string.Empty).Trim();
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var baseUri) ||
             (baseUri.Scheme != Uri.UriSchemeHttp && baseUri.Scheme != Uri.UriSchemeHttps))
         {
             throw new InvalidOperationException("API 请求地址必须是有效的 HTTP 或 HTTPS 绝对地址。");
@@ -1061,8 +1104,26 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
             throw new InvalidOperationException("API 请求地址不能包含查询参数或片段。");
         }
 
-        var baseUrl = configuredUrl.TrimEnd('/') + "/";
-        return new Uri(new Uri(baseUrl, UriKind.Absolute), relativePath);
+        var path = baseUri.AbsolutePath.TrimEnd('/');
+        if (path.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
+        {
+            path = path[..^"/chat/completions".Length].TrimEnd('/');
+        }
+        else if (path.EndsWith("/models", StringComparison.OrdinalIgnoreCase))
+        {
+            path = path[..^"/models".Length].TrimEnd('/');
+        }
+
+        var builder = new UriBuilder(baseUri)
+        {
+            Path = string.IsNullOrEmpty(path) ? "/" : path + "/"
+        };
+        return builder.Uri;
+    }
+
+    private Uri BuildEndpoint(string relativePath)
+    {
+        return new Uri(NormalizeBaseApiUri(_configHandler.Data.AiApiUrl), relativePath);
     }
 
     private static void EnsureSuccess(

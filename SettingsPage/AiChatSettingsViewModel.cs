@@ -1293,7 +1293,8 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
                     }
 
                     streamedContent.Append(update.ContentDelta);
-                    if (!hasRenderedStreamedContent || renderTimer.ElapsedMilliseconds >= 40)
+                    var renderIntervalMs = GetStreamingRenderIntervalMs(streamedContent.Length);
+                    if (!hasRenderedStreamedContent || renderTimer.ElapsedMilliseconds >= renderIntervalMs)
                     {
                         await UpdateAssistantStreamingContentAsync(
                             assistantMessage,
@@ -1554,6 +1555,14 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
             }
         }
     }
+
+    internal static int GetStreamingRenderIntervalMs(int contentLength) => contentLength switch
+    {
+        <= 500 => 60,
+        <= 1500 => 120,
+        <= 4000 => 200,
+        _ => 300
+    };
 
     private static string? BuildToolSideEffectFallbackSummary(
         bool profileStateIsUncertain,

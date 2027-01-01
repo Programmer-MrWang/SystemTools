@@ -264,15 +264,18 @@
                                                      IsEnabled="{Binding Config.EnableAiService}">
                         <controls:SettingsExpanderItem.Footer>
                             <StackPanel Orientation="Horizontal" Spacing="8">
-                                <AutoCompleteBox Width="220"
+                                <AutoCompleteBox Width="200"
                                                  ItemsSource="{Binding AvailableAiModels}"
                                                  Text="{Binding Config.AiModel, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
                                                  FilterMode="ContainsOrdinal"
                                                  MinimumPrefixLength="0"
                                                  Watermark="可手填或点击获取模型" />
-                                <Button Width="92"
+                                <Button Width="84"
                                         Content="获取模型"
                                         Click="GetAiModelsButton_OnClick" />
+                                <Button Width="84"
+                                        Content="测试连接"
+                                        Click="TestAiConnectionButton_OnClick" />
                             </StackPanel>
                         </controls:SettingsExpanderItem.Footer>
                     </controls:SettingsExpanderItem>
@@ -297,6 +300,33 @@
                             <TextBox Width="260"
                                      Watermark="你好ci"
                                      Text="{Binding Config.AiWakeWord, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
+                        </controls:SettingsExpanderItem.Footer>
+                    </controls:SettingsExpanderItem>
+
+                    <controls:SettingsExpanderItem Content="唤醒词识别严格度"
+                                                     Description="数值越低越容易唤醒；嘈杂教室可适当调高以减少误触发。"
+                                                     IsEnabled="{Binding Config.EnableAiService}">
+                        <controls:SettingsExpanderItem.Footer>
+                            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                <Slider Width="180"
+                                        Minimum="0.1"
+                                        Maximum="0.9"
+                                        TickFrequency="0.05"
+                                        IsSnapToTickEnabled="True"
+                                        Value="{Binding Config.AiWakeWordConfidenceThreshold, Mode=TwoWay}" />
+                                <TextBlock Width="40"
+                                           VerticalAlignment="Center"
+                                           TextAlignment="Right"
+                                           Text="{Binding Config.AiWakeWordConfidenceThreshold, StringFormat='{}{0:F2}'}" />
+                            </StackPanel>
+                        </controls:SettingsExpanderItem.Footer>
+                    </controls:SettingsExpanderItem>
+
+                    <controls:SettingsExpanderItem Content="语音唤醒提示音"
+                                                     Description="唤醒词匹配成功时播放一声轻柔提示音，提示已开始响应。"
+                                                     IsEnabled="{Binding Config.EnableAiService}">
+                        <controls:SettingsExpanderItem.Footer>
+                            <ToggleSwitch IsChecked="{Binding Config.EnableAiWakeTone, Mode=TwoWay}" />
                         </controls:SettingsExpanderItem.Footer>
                     </controls:SettingsExpanderItem>
 

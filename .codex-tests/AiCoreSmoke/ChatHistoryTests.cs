@@ -190,7 +190,7 @@ internal static partial class Program
             Assert(JsonSerializer.Serialize(scenario.Reopen()) == original, $"Persisted history changed {stage}.");
         }
 
-        foreach (var outcome in new[] { "HTTP 500", "cancel", "partial", "success" })
+        foreach (var outcome in new[] { "HTTP 500", "cancel", "partial", "length", "content_filter", "success" })
         {
             var started = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -203,6 +203,12 @@ internal static partial class Program
                 {
                     context.Response.StatusCode = 500;
                     context.Response.Close();
+                }
+                else if (outcome is "length" or "content_filter")
+                {
+                    var truncated = new { choices = new[] { new { delta = new { content = "fragment" }, finish_reason = outcome } } };
+                    await WriteSseAsync(context.Response, "data: " + JsonSerializer.Serialize(truncated) + "\n\n" +
+                        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
                 }
                 else
                 {

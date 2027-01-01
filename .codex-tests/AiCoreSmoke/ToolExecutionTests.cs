@@ -26,9 +26,11 @@ internal static partial class Program
                      ("complete", AiToolOutcome.ProfileSaved), ("partial", AiToolOutcome.ProfileSaved),
                      ("cancel", AiToolOutcome.ProfileSaved), ("retry", AiToolOutcome.ProfileSaved),
                      ("denied", AiToolOutcome.ProfileDenied), ("rollback", AiToolOutcome.ProfileRolledBack),
-                     ("uncertain", AiToolOutcome.ProfileUncertain)
+                     ("uncertain", AiToolOutcome.ProfileUncertain), ("retryDenied", AiToolOutcome.ProfileDenied),
+                     ("retryRollback", AiToolOutcome.ProfileRolledBack)
                  })
         {
+            var retry = mode.StartsWith("retry", StringComparison.Ordinal);
             var profile = new Profile { Name = "original" };
             profile.ClassPlanGroups.TryAdd(ClassPlanGroup.DefaultGroupGuid, new ClassPlanGroup { Name = "default" });
             profile.ClassPlanGroups.TryAdd(ClassPlanGroup.GlobalGroupGuid, new ClassPlanGroup { Name = "global", IsGlobal = true });
@@ -38,12 +40,12 @@ internal static partial class Program
                 () =>
                 {
                     saves++;
-                    if (mode == "uncertain" || mode == "rollback" && saves == 1)
+                    if (mode == "uncertain" || expected == AiToolOutcome.ProfileRolledBack && saves == 1)
                         throw new IOException("simulated write failure");
                 },
                 () => false, () => new ManagementPolicy(), () => new ManagementCredentialConfig(),
                 NullLogger<ClassIslandProfileAiService>.Instance);
-            using var scenario = new ChatScenario(service, confirmProfile: _ => Task.FromResult(mode != "denied"));
+            using var scenario = new ChatScenario(service, confirmProfile: _ => Task.FromResult(expected != AiToolOutcome.ProfileDenied));
             var chat = scenario.Chat;
             var read = await service.ExecuteToolAsync(
                 new AiToolCall("read", ClassIslandProfileAiService.ReadProfileToolName, "{}"),
@@ -85,11 +87,12 @@ internal static partial class Program
                     return;
                 }
                 await release.Task.WaitAsync(TimeSpan.FromSeconds(10));
-                await SendTextAsync(context.Response, mode == "complete" ? "done" : "I was", mode == "complete");
+                var complete = mode is "complete" or "retryDenied" or "retryRollback";
+                await SendTextAsync(context.Response, complete ? "done" : "I was", complete);
             };
 
             Task generation;
-            if (mode == "retry")
+            if (retry)
             {
                 scenario.Conversation.Messages.Add(new AiConversationMessage { Content = "change profile" });
                 var old = new AiConversationMessage { Role = "assistant", Content = "original reply" };
@@ -107,7 +110,7 @@ internal static partial class Program
                 scenario.Store.Save();
                 var saved = scenario.Reopen().Messages[0];
                 Assert(saved.ToolExecutions is [{ Outcome: var actual }] && actual == expected, $"Missing result during {mode}.");
-                Assert(saved.ToolExecutions!.Single().IsRetry == (mode == "retry"), "Wrong source of execution.");
+                Assert(saved.ToolExecutions!.Single().IsRetry == retry, "Wrong source of execution.");
                 if (mode == "cancel")
                 {
                     await partialSeen.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -123,12 +126,17 @@ internal static partial class Program
             var history = scenario.Reopen().Messages;
             Assert(history[0].ToolExecutions?.Single().Outcome == expected && history[0].HasToolExecutions &&
                    history[0].ToolExecutionText.Contains(AiToolExecution.Describe(expected)), $"Lost {mode} after reload.");
-            var expectedSaves = mode switch { "denied" => 0, "rollback" or "uncertain" => 2, _ => 1 };
+            var expectedSaves = expected switch
+            {
+                AiToolOutcome.ProfileDenied => 0,
+                AiToolOutcome.ProfileRolledBack or AiToolOutcome.ProfileUncertain => 2,
+                _ => 1
+            };
             Assert(saves == expectedSaves, $"Unexpected save count during {mode}.");
             Assert(history.Count == 2 && history[1].Content == (mode switch
             {
                 "complete" => "done",
-                "retry" => "original reply",
+                _ when retry => "original reply",
                 _ => "I was"
             }), $"Reply mismatch after {mode}.");
             var json = File.ReadAllText(Path.Combine(scenario.Folder, "AiConversations.json"));

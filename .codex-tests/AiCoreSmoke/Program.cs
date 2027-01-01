@@ -573,6 +573,15 @@ internal static partial class Program
                 await foreach (var _ in service.StreamChatCompletionWithToolsAsync(messages, tools)) { }
             }, "finish_reason=length must reject tool calls.");
 
+            server.Handler = ctx => WriteSseAsync(ctx.Response,
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"t\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n" +
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"content_filter\"}]}\n\n" +
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+            await AssertThrowsAsync<InvalidDataException>(async () =>
+            {
+                await foreach (var _ in service.StreamChatCompletionWithToolsAsync(messages, tools)) { }
+            }, "An interrupted tool call must not execute, even with leading tool_calls and trailing stop.");
+
             // 5. Streaming: truncated JSON tool args must still be rejected.
             server.Handler = async ctx =>
                 await WriteSseAsync(ctx.Response,

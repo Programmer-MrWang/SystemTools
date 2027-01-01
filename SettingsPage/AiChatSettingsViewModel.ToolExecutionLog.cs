@@ -20,6 +20,7 @@ public partial class AiChatSettingsViewModel
 
         public bool ActionApproved { get; private set; }
         public bool ActionDenied => _outcomes.Contains(AiToolOutcome.ActionsDenied);
+        public bool KeepOriginalOnRetry => NeedsAttention || ActionDenied || _outcomes.Contains(AiToolOutcome.ProfileDenied);
         public bool NeedsAttention => _outcomes.Any(x => x is
             AiToolOutcome.ProfileRolledBack or AiToolOutcome.ProfileUncertain or
             AiToolOutcome.ActionsPartial or AiToolOutcome.ActionsUncertain or AiToolOutcome.ActionsFailed);

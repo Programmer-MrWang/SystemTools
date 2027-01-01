@@ -821,6 +821,11 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
             completed = executeLocally
                 ? await ExecuteLocalRouteAsync(assistant, localRoute!, execution, token)
                 : await GenerateResponseAsync(assistant, request, localRoute, execution, token);
+            if (pending is not null && completed && execution.KeepOriginalOnRetry)
+            {
+                completed = false;
+                StatusText = $"{execution.Summary}。已保留原对话。";
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -1279,6 +1284,12 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
                     await UpdateAssistantStreamingContentAsync(
                         assistantMessage,
                         streamedContent.ToString());
+                }
+
+                if (OpenAiCompatibleService.IsIncompleteFinishReason(result.FinishReason))
+                {
+                    if (streamedContent.Length == 0) streamedContent.Append(result.Content);
+                    throw new InvalidDataException($"AI 服务提前结束了回复（{result.FinishReason}）。");
                 }
 
                 var toolCalls = result.ToolCalls ?? [];

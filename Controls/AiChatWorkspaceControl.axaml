@@ -89,7 +89,7 @@
                           VerticalScrollBarVisibility="Auto"
                           Loaded="MessageScrollViewer_OnLoaded"
                           ScrollChanged="MessageScrollViewer_OnScrollChanged">
-                <ItemsControl ItemsSource="{Binding SelectedConversation.Messages}" Margin="8,8,8,16">
+                <ItemsControl ItemsSource="{Binding VisibleMessages}" Margin="8,8,8,16">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
                             <Grid Margin="0,5">

@@ -553,14 +553,8 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
             _store.Touch(conversation);
             TrySaveStore();
 
-            if (executeLocally)
-            {
-                await ExecuteLocalRouteForConversationAsync(conversation, localRoute!);
-            }
-            else
-            {
-                await GenerateResponseForConversationAsync(conversation, systemPrompt, localRoute);
-            }
+            await GenerateResponseForConversationAsync(
+                conversation, systemPrompt, localRoute, executeLocally: executeLocally);
         }
     }
 
@@ -589,105 +583,54 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         message.IsEditing = false;
     }
 
-    public async Task CommitEditedUserMessageAsync(AiConversationMessage message)
+    public Task CommitEditedUserMessageAsync(AiConversationMessage message)
     {
         ThrowIfDisposed();
-        var conversation = SelectedConversation;
-        if (IsGenerating || conversation is null || !message.IsUser)
+        if (!message.IsUser || SelectedConversation is not { } conversation)
         {
-            return;
+            return Task.CompletedTask;
         }
 
-        var messageIndex = conversation.Messages.IndexOf(message);
         var editedText = message.DraftContent.Trim();
-        if (messageIndex < 0 ||
-            (string.IsNullOrWhiteSpace(editedText) && message.Attachments.Count == 0))
+        if (editedText.Length == 0 && message.Attachments.Count == 0)
         {
             StatusText = "消息内容不能为空";
-            return;
+            return Task.CompletedTask;
         }
 
-        if (!TryLoadSystemPrompt(out var systemPrompt))
-        {
-            return;
-        }
-
-        var generationLease = _operationGate.TryAcquireGeneration(this);
-        if (generationLease is null)
-        {
-            StatusText = "另一个聊天窗口正在处理附件或生成回复，请稍后再试";
-            return;
-        }
-
-        using (generationLease)
-        {
-            message.Content = editedText;
-            message.DraftContent = editedText;
-            message.IsEditing = false;
-            var removedAttachments = RemoveMessagesAfter(conversation, messageIndex);
-            if (!_useTransientConversation && removedAttachments.Count > 0)
-            {
-                _store.ScheduleDeleteAttachments(removedAttachments);
-            }
-
-            if (conversation.Messages.Take(messageIndex).All(x => !x.IsUser))
-            {
-                conversation.Title = CreateConversationTitle(
-                    string.IsNullOrWhiteSpace(editedText)
-                        ? message.Attachments[0].FileName
-                        : editedText);
-            }
-
-            _store.Touch(conversation);
-            TrySaveStore();
-            StatusText = string.Empty;
-            var localRoute = TryResolveLocalRoute(editedText, message.Attachments.Count);
-            await GenerateResponseForConversationAsync(conversation, systemPrompt, localRoute);
-        }
+        return RegenerateAsync(conversation, conversation.Messages.IndexOf(message), editedText);
     }
 
-    public async Task RetryAssistantMessageAsync(AiConversationMessage assistantMessage)
+    public Task RetryAssistantMessageAsync(AiConversationMessage assistantMessage)
     {
         ThrowIfDisposed();
-        var conversation = SelectedConversation;
-        if (IsGenerating || conversation is null || !assistantMessage.IsAssistant)
+        if (!assistantMessage.IsAssistant || SelectedConversation is not { } conversation)
+        {
+            return Task.CompletedTask;
+        }
+
+        var index = conversation.Messages.IndexOf(assistantMessage);
+        return RegenerateAsync(conversation, FindPreviousUserMessageIndex(conversation, index), null);
+    }
+
+    private async Task RegenerateAsync(AiConversation conversation, int index, string? edit)
+    {
+        if (IsGenerating || index < 0 || !TryLoadSystemPrompt(out var systemPrompt))
         {
             return;
         }
 
-        var assistantIndex = conversation.Messages.IndexOf(assistantMessage);
-        var userMessageIndex = FindPreviousUserMessageIndex(conversation, assistantIndex);
-        if (assistantIndex < 0 || userMessageIndex < 0)
-        {
-            return;
-        }
-
-        if (!TryLoadSystemPrompt(out var systemPrompt))
-        {
-            return;
-        }
-
-        var generationLease = _operationGate.TryAcquireGeneration(this);
-        if (generationLease is null)
+        using var lease = _operationGate.TryAcquireGeneration(this);
+        if (lease is null)
         {
             StatusText = "另一个聊天窗口正在处理附件或生成回复，请稍后再试";
             return;
         }
 
-        using (generationLease)
-        {
-            var userMessage = conversation.Messages[userMessageIndex];
-            var localRoute = TryResolveLocalRoute(userMessage.Content, userMessage.Attachments.Count);
-            var removedAttachments = RemoveMessagesAfter(conversation, userMessageIndex);
-            if (!_useTransientConversation && removedAttachments.Count > 0)
-            {
-                _store.ScheduleDeleteAttachments(removedAttachments);
-            }
-            _store.Touch(conversation);
-            TrySaveStore();
-            StatusText = string.Empty;
-            await GenerateResponseForConversationAsync(conversation, systemPrompt, localRoute);
-        }
+        var pending = new PendingRegeneration(conversation, index, edit);
+        var route = TryResolveLocalRoute(pending.Request.Content, pending.Request.Attachments.Count);
+        StatusText = string.Empty;
+        await GenerateResponseForConversationAsync(conversation, systemPrompt, route, pending);
     }
 
     private LocalActionRoute? TryResolveLocalRoute(string userText, int attachmentCount)
@@ -748,32 +691,7 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         attachment.Dispose();
     }
 
-    private async Task ExecuteLocalRouteForConversationAsync(
-        AiConversation conversation,
-        LocalActionRoute route)
-    {
-        var assistantMessage = new AiConversationMessage
-        {
-            Role = "assistant",
-            IsStreaming = true,
-            ActivityText = "正在准备行动..."
-        };
-        conversation.Messages.Add(assistantMessage);
-
-        _generationCancellation?.Dispose();
-        _generationCancellation = new CancellationTokenSource();
-        _generatingConversation = conversation;
-        IsGenerating = true;
-        _generationTask = ExecuteLocalRouteAsync(
-            conversation,
-            assistantMessage,
-            route,
-            _generationCancellation.Token);
-        await _generationTask;
-    }
-
-    private async Task ExecuteLocalRouteAsync(
-        AiConversation conversation,
+    private async Task<bool> ExecuteLocalRouteAsync(
         AiConversationMessage assistantMessage,
         LocalActionRoute route,
         CancellationToken cancellationToken)
@@ -819,90 +737,126 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
             await UpdateAssistantContentAsync(assistantMessage, reply);
             StatusText = reply;
         }
-        finally
-        {
-            await RunOnUiThreadAsync(() =>
-            {
-                assistantMessage.ActivityText = string.Empty;
-                assistantMessage.IsStreaming = false;
-                if (string.IsNullOrWhiteSpace(assistantMessage.Content))
-                {
-                    conversation.Messages.Remove(assistantMessage);
-                }
-
-                _store.Touch(conversation);
-                IsGenerating = false;
-            });
-
-            TrySaveStore();
-            _generatingConversation = null;
-            _generationCancellation?.Dispose();
-            _generationCancellation = null;
-
-            if (hasCompleted && IsClassIslandNotificationSharingEnabled &&
-                !_suppressClassIslandNotificationSharing && reply.Length > 0)
-            {
-                try
-                {
-                    await RunOnUiThreadAsync(
-                        () => _notificationProvider.ShowAiReplyNotification(reply));
-                }
-                catch (Exception ex)
-                {
-                    StatusText = $"行动已执行，但通知发送失败：{ex.Message}";
-                }
-            }
-        }
+        return hasCompleted;
     }
 
-    private async Task GenerateResponseForConversationAsync(
+    private Task GenerateResponseForConversationAsync(
         AiConversation conversation,
         string systemPrompt,
-        LocalActionRoute? localRoute = null)
+        LocalActionRoute? localRoute,
+        PendingRegeneration? pending = null,
+        bool executeLocally = false)
     {
-        AiChatMessage[] requestMessages;
-        try
-        {
-            var systemMessages = new List<AiChatMessage>
-            {
-                new("system", systemPrompt)
-            };
-            if (localRoute is not null)
-            {
-                systemMessages.Add(new AiChatMessage("system", localRoute.ContextMessage));
-            }
+        var cancellation = new CancellationTokenSource();
+        _generationCancellation = cancellation;
+        _generatingConversation = conversation;
+        IsGenerating = true;
+        _generationTask = RunGenerationAsync(conversation, systemPrompt, localRoute, pending, executeLocally, cancellation);
+        return _generationTask;
+    }
 
-            requestMessages = await BuildRequestMessagesAsync(
-                systemMessages,
-                conversation.Messages,
-                _store);
-        }
-        catch (Exception ex)
-        {
-            StatusText = $"无法读取历史附件：{ex.Message}";
-            return;
-        }
-
-        var assistantMessage = new AiConversationMessage
+    private async Task RunGenerationAsync(
+        AiConversation conversation,
+        string systemPrompt,
+        LocalActionRoute? localRoute,
+        PendingRegeneration? pending,
+        bool executeLocally,
+        CancellationTokenSource cancellation)
+    {
+        var assistant = new AiConversationMessage
         {
             Role = "assistant",
             IsStreaming = true,
-            ActivityText = "正在理解请求..."
+            ActivityText = executeLocally ? "正在准备行动..." : "正在理解请求..."
         };
-        conversation.Messages.Add(assistantMessage);
+        var messages = pending?.Messages ?? conversation.Messages;
+        var completed = false;
+        var token = cancellation.Token;
+        try
+        {
+            AiChatMessage[] request = [];
+            if (!executeLocally)
+            {
+                var systemMessages = new List<AiChatMessage> { new("system", systemPrompt) };
+                if (!string.IsNullOrWhiteSpace(localRoute?.ContextMessage))
+                {
+                    systemMessages.Add(new AiChatMessage("system", localRoute.ContextMessage));
+                }
 
-        _generationCancellation?.Dispose();
-        _generationCancellation = new CancellationTokenSource();
-        _generatingConversation = conversation;
-        IsGenerating = true;
+                try
+                {
+                    request = await BuildRequestMessagesAsync(systemMessages, messages, _store, cancellationToken: token);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    StatusText = $"无法读取历史附件：{ex.Message}";
+                    return;
+                }
+            }
 
-        _generationTask = GenerateResponseAsync(
-            conversation,
-            assistantMessage,
-            requestMessages,
-            localRoute,
-            _generationCancellation.Token);
-        await _generationTask;
+            token.ThrowIfCancellationRequested();
+            messages.Add(assistant);
+            if (pending is not null)
+            {
+                assistant.PropertyChanged += OnMessagePropertyChanged;
+                SetPreview(pending);
+            }
+
+            completed = executeLocally
+                ? await ExecuteLocalRouteAsync(assistant, localRoute!, token)
+                : await GenerateResponseAsync(assistant, request, localRoute, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            StatusText = "已停止生成";
+        }
+        finally
+        {
+            try
+            {
+                await RunOnUiThreadAsync(() =>
+                {
+                    assistant.ActivityText = string.Empty;
+                    assistant.IsStreaming = false;
+                    if (pending is not null)
+                    {
+                        assistant.PropertyChanged -= OnMessagePropertyChanged;
+                        completed = completed && !token.IsCancellationRequested && !_isDisposed &&
+                                    pending.TryCommit(assistant, this);
+                        SetPreview(null);
+                    }
+                    else if (string.IsNullOrWhiteSpace(assistant.Content))
+                    {
+                        conversation.Messages.Remove(assistant);
+                    }
+
+                    if (pending is null || completed)
+                    {
+                        _store.Touch(conversation);
+                        TrySaveStore();
+                    }
+                });
+            }
+            finally
+            {
+                _generatingConversation = null;
+                _generationCancellation = null;
+                cancellation.Dispose();
+                await RunOnUiThreadAsync(() => IsGenerating = false);
+            }
+        }
+
+        if (completed && IsClassIslandNotificationSharingEnabled && !_suppressClassIslandNotificationSharing)
+        {
+            try
+            {
+                await RunOnUiThreadAsync(() => _notificationProvider.ShowAiReplyNotification(assistant.Content));
+            }
+            catch (Exception ex)
+            {
+                StatusText = $"回复已生成，但通知发送失败：{ex.Message}";
+            }
+        }
     }
 
     public void StopGeneration()
@@ -954,6 +908,7 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         StoreComposerDraft(oldValue);
         DetachConversation(oldValue);
         AttachConversation(newValue);
+        OnPropertyChanged(nameof(VisibleMessages));
         RestoreComposerDraft(newValue);
         TrySetActiveConversation(newValue);
         OnPropertyChanged(nameof(HasMessages));
@@ -1226,8 +1181,7 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(HasStatus));
     }
 
-    private async Task GenerateResponseAsync(
-        AiConversation conversation,
+    private async Task<bool> GenerateResponseAsync(
         AiConversationMessage assistantMessage,
         AiChatMessage[] requestMessages,
         LocalActionRoute? localRoute,
@@ -1507,53 +1461,21 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
                                 ? $"行动已获允许且可能已经执行，但请求未完整结束：{ex.Message}"
                                 : $"请求失败：{ex.Message}";
         }
-        finally
+        if (!generationCompleted && string.IsNullOrWhiteSpace(assistantMessage.Content))
         {
-            var sideEffectSummary = BuildToolSideEffectFallbackSummary(
+            var summary = BuildToolSideEffectFallbackSummary(
                 profileStateIsUncertain,
                 profileWriteWasRolledBack,
                 profileWasModified,
                 actionExecutionCompleted,
                 actionExecutionWasAuthorized);
-            await RunOnUiThreadAsync(() =>
+            if (summary is not null)
             {
-                assistantMessage.ActivityText = string.Empty;
-                assistantMessage.IsStreaming = false;
-                if (string.IsNullOrWhiteSpace(assistantMessage.Content))
-                {
-                    if (sideEffectSummary is not null)
-                    {
-                        assistantMessage.Content = sideEffectSummary;
-                    }
-                    else
-                    {
-                        conversation.Messages.Remove(assistantMessage);
-                    }
-                }
-
-                _store.Touch(conversation);
-                IsGenerating = false;
-            });
-
-            TrySaveStore();
-            _generatingConversation = null;
-            _generationCancellation?.Dispose();
-            _generationCancellation = null;
-
-            if (generationCompleted && IsClassIslandNotificationSharingEnabled &&
-                !_suppressClassIslandNotificationSharing)
-            {
-                try
-                {
-                    await RunOnUiThreadAsync(
-                        () => _notificationProvider.ShowAiReplyNotification(content.ToString()));
-                }
-                catch (Exception ex)
-                {
-                    StatusText = $"AI 回复已生成，但通知发送失败：{ex.Message}";
-                }
+                await UpdateAssistantContentAsync(assistantMessage, summary);
             }
         }
+
+        return generationCompleted;
     }
 
     internal static int GetStreamingRenderIntervalMs(int contentLength) => contentLength switch

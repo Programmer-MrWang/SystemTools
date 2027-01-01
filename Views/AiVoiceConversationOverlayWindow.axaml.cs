@@ -25,6 +25,7 @@ public partial class AiVoiceConversationOverlayWindow : Window
 
     private bool _allowClose;
     private bool _exitAnimationStarted;
+    private Task? _exitAnimationTask;
     private bool _entranceAnimationRunning;
     private bool _heightAnimationRunning;
     private bool _transcriptMeasurePending;
@@ -363,15 +364,26 @@ public partial class AiVoiceConversationOverlayWindow : Window
 
     public void CloseFromOwner()
     {
-        if (_allowClose || _exitAnimationStarted)
+        _ = CloseFromOwnerAsync();
+    }
+
+    public Task CloseFromOwnerAsync()
+    {
+        if (_allowClose)
         {
-            return;
+            return Task.CompletedTask;
+        }
+
+        if (_exitAnimationStarted && _exitAnimationTask is not null)
+        {
+            return _exitAnimationTask;
         }
 
         _exitAnimationStarted = true;
         ResolveApproval(false, restoreConversation: false);
         StopHeightAnimation();
-        _ = PlayExitAsync();
+        _exitAnimationTask = PlayExitAsync();
+        return _exitAnimationTask;
     }
 
     private async Task PlayExitAsync()

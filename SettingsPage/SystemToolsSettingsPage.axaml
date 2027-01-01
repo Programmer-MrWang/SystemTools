@@ -260,14 +260,16 @@
                     </controls:SettingsExpanderItem>
 
                     <controls:SettingsExpanderItem Content="模型"
-                                                     Description="从供应商获取可用模型并选择默认模型。"
+                                                     Description="可从供应商获取模型列表后选择，也可直接手动输入模型 ID。"
                                                      IsEnabled="{Binding Config.EnableAiService}">
                         <controls:SettingsExpanderItem.Footer>
                             <StackPanel Orientation="Horizontal" Spacing="8">
-                                <ComboBox Width="200"
-                                          ItemsSource="{Binding AvailableAiModels}"
-                                          SelectedItem="{Binding Config.AiModel, Mode=TwoWay}"
-                                          PlaceholderText="请先获取模型" />
+                                <AutoCompleteBox Width="220"
+                                                 ItemsSource="{Binding AvailableAiModels}"
+                                                 Text="{Binding Config.AiModel, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                                                 FilterMode="ContainsOrdinal"
+                                                 MinimumPrefixLength="0"
+                                                 Watermark="可手填或点击获取模型" />
                                 <Button Width="92"
                                         Content="获取模型"
                                         Click="GetAiModelsButton_OnClick" />
@@ -294,7 +296,7 @@
                         <controls:SettingsExpanderItem.Footer>
                             <TextBox Width="260"
                                      Watermark="你好ci"
-                                     Text="{Binding Config.AiWakeWord, Mode=TwoWay}" />
+                                     Text="{Binding Config.AiWakeWord, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
                         </controls:SettingsExpanderItem.Footer>
                     </controls:SettingsExpanderItem>
 

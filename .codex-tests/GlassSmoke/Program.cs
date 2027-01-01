@@ -1,3 +1,4 @@
+/* 液态玻璃已停用，保留实现供后续维护。
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -151,3 +152,4 @@ foreach (var settings in new[] { profile, panel })
     Array.Sort(ms);
     Console.WriteLine($"[CPU only] {settings.Size} median {ms[20]:F2} ms, p95 {ms[38]:F2} ms");
 }
+*/

@@ -45,7 +45,7 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
             IAppHost.GetService<FloatingWindowService>());
         DataContext = this;
         InitializeComponent();
-        UpdateLiquidGlassSettingsAvailability();
+        // UpdateLiquidGlassSettingsAvailability();
     }
 
     public SystemToolsSettingsViewModel ViewModel { get; }
@@ -122,7 +122,7 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
 
         if (refreshUiState)
         {
-            UpdateLiquidGlassSettingsAvailability();
+            // UpdateLiquidGlassSettingsAvailability();
         }
     }
 
@@ -233,16 +233,20 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
         {
             return;
         }
+        /*
         if (e.PropertyName is nameof(MainConfigData.FloatingWindowAppearanceStyle)
             or nameof(MainConfigData.FloatingWindowTheme))
         {
             UpdateLiquidGlassSettingsAvailability();
         }
+        */
 
         if (e.PropertyName is nameof(MainConfigData.FloatingWindowTheme)
+            /*
             or nameof(MainConfigData.FloatingWindowAppearanceStyle)
             or nameof(MainConfigData.FloatingWindowLiquidGlass)
             or nameof(MainConfigData.FloatingWindowGlassButtonScaleDip)
+            */
             or nameof(MainConfigData.FloatingWindowScale)
             or nameof(MainConfigData.FloatingWindowIconSize)
             or nameof(MainConfigData.FloatingWindowTextSize)
@@ -269,6 +273,7 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
         }
     }
 
+    /*
     private void UpdateLiquidGlassSettingsAvailability()
     {
         int style = ViewModel.Settings.FloatingWindowAppearanceStyle;
@@ -279,6 +284,7 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
         LiquidGlassButtonElasticitySettingItem.IsEnabled = style != GlassStyle.Classic;
         FloatingWindowTransparencySettingItem.IsEnabled = style == GlassStyle.Classic;
     }
+    */
 
     private void OnViewModelProfileChanged(object? sender, EventArgs e)
     {

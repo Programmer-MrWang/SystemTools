@@ -1,3 +1,4 @@
+/* 液态玻璃已停用，保留实现供后续维护。
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
@@ -99,3 +100,4 @@ internal sealed class GlassDesktopSource : IDisposable
         IntPtr dest, int x, int y, int w, int h, IntPtr source, int sx, int sy, int sw, int sh, uint operation);
     [DllImport("gdi32.dll")] private static extern bool GdiFlush();
 }
+*/

@@ -346,8 +346,11 @@ internal static class Program
                     {
                         handler.Data.FloatingWindowOpacity = 10 + ((workerId * 11 + i) % 91);
                         handler.Data.FloatingWindowScale = i % 7 == 0 ? double.NaN : 0.5 + ((i % 15) * 0.1);
+                        /*
                         handler.Data.FloatingWindowGlassButtonScaleDip = i % 9 == 0 ? double.PositiveInfinity : (i % 12);
                         handler.Data.FloatingWindowLiquidGlass.RefractionAmount = i % 20;
+                        */
+                        handler.Data.FloatingWindowIconSize = 15 + i % 30;
                         handler.Data.AiApiKey = $"sk-stress-{workerId}-{i}";
                         lock (dictLock)
                         {
@@ -375,7 +378,8 @@ internal static class Program
             // Final deterministic marker to verify disk matches final memory state.
             handler.Data.FloatingWindowOpacity = 64;
             handler.Data.FloatingWindowScale = 1.25;
-            handler.Data.FloatingWindowGlassButtonScaleDip = 4.5;
+            // handler.Data.FloatingWindowGlassButtonScaleDip = 4.5;
+            handler.Data.FloatingWindowIconSize = 27;
             handler.Data.AiApiKey = "sk-final-marker-value";
             handler.Save();
 
@@ -393,7 +397,8 @@ internal static class Program
             var finalJson = JsonNode.Parse(File.ReadAllText(mainJsonPath))!.AsObject();
             Assert(finalJson["floatingWindowOpacity"]!.GetValue<int>() == 64, "Final opacity mismatch on disk.");
             Assert(Math.Abs(finalJson["floatingWindowScale"]!.GetValue<double>() - 1.25) < 0.001, "Final scale mismatch on disk.");
-            Assert(Math.Abs(finalJson["floatingWindowGlassButtonScaleDip"]!.GetValue<double>() - 4.5) < 0.001, "Final glass scale mismatch on disk.");
+            // Assert(Math.Abs(finalJson["floatingWindowGlassButtonScaleDip"]!.GetValue<double>() - 4.5) < 0.001, "Final glass scale mismatch on disk.");
+            Assert(finalJson["floatingWindowIconSize"]!.GetValue<int>() == 27, "Final icon size mismatch on disk.");
 
             using (var reloaded = CreateMainConfigHandler(dir, null, TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(200)))
             {
@@ -447,8 +452,12 @@ internal static class Program
             Assert(Math.Abs(handler.Data.FloatingWindowScale - 1.0) < 0.001, "NaN scale should fall back to 1.0.");
             handler.Data.FloatingWindowScale = double.NegativeInfinity;
             Assert(Math.Abs(handler.Data.FloatingWindowScale - 1.0) < 0.001, "Infinity scale should fall back to 1.0.");
+            /*
             handler.Data.FloatingWindowGlassButtonScaleDip = double.NaN;
             Assert(Math.Abs(handler.Data.FloatingWindowGlassButtonScaleDip - 3.5) < 0.001, "NaN glass scale should fall back to 3.5.");
+            */
+            handler.Data.FloatingWindowIconSize = int.MaxValue;
+            Assert(handler.Data.FloatingWindowIconSize == 50, "Icon size should be capped at 50.");
             handler.Save();
 
             // Verify failure logs never include exception messages / secrets.

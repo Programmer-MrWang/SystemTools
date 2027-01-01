@@ -17,10 +17,7 @@ public sealed class MainWindowBackgroundCaptureService(
     private const uint WdaNone = 0x00000000;
     private const uint WdaExcludeFromCapture = 0x00000011;
     // WDA_EXCLUDEFROMCAPTURE (0x11) is only supported on Windows 10 2004 (build 19041) and later.
-    // On older builds SetWindowDisplayAffinity silently accepts the value but does nothing, so the
-    // captured frame would contain the floating window itself and the liquid-glass surface would
-    // show a feedback loop. Guard every capture entry point so callers deterministically fall back
-    // to the non-capturing material instead.
+    // Older builds may accept the flag without excluding the window from theme samples.
     private static readonly bool s_isCaptureExclusionSupported =
         OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041);
     private readonly SemaphoreSlim _captureLock = new(1, 1);
@@ -76,7 +73,7 @@ public sealed class MainWindowBackgroundCaptureService(
             if (changed && !SetWindowDisplayAffinity(windowHandle, WdaExcludeFromCapture))
             {
                 logger.LogDebug(
-                    "Unable to exclude a liquid glass window from capture. Error code: {ErrorCode}.",
+                    "Unable to exclude the floating window from theme sampling. Error code: {ErrorCode}.",
                     Marshal.GetLastWin32Error());
                 return null;
             }
@@ -242,7 +239,7 @@ public sealed class MainWindowBackgroundCaptureService(
                 !SetWindowDisplayAffinity(windowHandle, state.OriginalAffinity))
             {
                 logger.LogDebug(
-                    "Unable to restore a liquid glass window capture affinity. Error code: {ErrorCode}.",
+                    "Unable to restore the floating window capture affinity. Error code: {ErrorCode}.",
                     Marshal.GetLastWin32Error());
             }
         }

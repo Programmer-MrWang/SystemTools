@@ -314,6 +314,7 @@
                         </controls:FASettingsExpanderItem.Footer>
                     </controls:FASettingsExpanderItem>
                     
+                    <!--
                     <controls:FASettingsExpanderItem Content="AI 对话悬浮窗样式"
                                                      Description="语音与文字对话共用材质。液态玻璃会在本机采样窗口下的画面，录屏可能看不到窗口。需要录课时请选择磨砂效果。"
                                                      IconSource="{ci:FluentIconSource &#xED53;}">
@@ -328,6 +329,7 @@
                             </StackPanel>
                         </controls:FASettingsExpanderItem.Footer>
                     </controls:FASettingsExpanderItem>
+                    -->
                 </controls:FASettingsExpander>
 
                 <controls:FASettingsExpander IconSource="{ci:FluentIconSource &#xE4E2;}"

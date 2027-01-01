@@ -11,12 +11,14 @@ namespace SystemTools.ConfigHandlers;
 
 public class MainConfigData : INotifyPropertyChanged
 {
+    /*
     public MainConfigData()
     {
         _aiConversationLiquidGlass.PropertyChanged += OnLiquidGlassSettingsPropertyChanged;
         _aiConversationApprovalButtonGlass.PropertyChanged += OnApprovalButtonGlassSettingsPropertyChanged;
         _floatingWindowLiquidGlass.PropertyChanged += OnFloatingWindowLiquidGlassSettingsPropertyChanged;
     }
+    */
 
     public event EventHandler? RestartPropertyChanged;
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -360,6 +362,7 @@ public class MainConfigData : INotifyPropertyChanged
         }
     }
 
+    /*
     int _aiConversationFloatingWindowStyle;
 
     [JsonPropertyName("aiConversationFloatingWindowStyle")]
@@ -408,6 +411,7 @@ public class MainConfigData : INotifyPropertyChanged
             OnPropertyChanged();
         }
     }
+    */
 
     string _aiProviderName = "OpenAI";
 
@@ -953,6 +957,7 @@ public class MainConfigData : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
     }
 
+    /*
     private int _floatingWindowAppearanceStyle = 1;
 
     [JsonPropertyName("floatingWindowAppearanceStyle")]
@@ -1011,4 +1016,5 @@ public class MainConfigData : INotifyPropertyChanged
 
     private static LiquidGlassSettings CreateFloatingWindowLiquidGlassDefaults() =>
         new() { CornerRadius = 34, BlurRadius = 3.5 };
+    */
 }

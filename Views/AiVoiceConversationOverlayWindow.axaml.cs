@@ -10,9 +10,11 @@ using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Threading;
+/*
 using SystemTools.Controls.Glass;
 using SystemTools.ConfigHandlers;
 using SystemTools.Services;
+*/
 
 namespace SystemTools.Views;
 
@@ -37,6 +39,7 @@ public partial class AiVoiceConversationOverlayWindow : Window
     private readonly PixelPoint _initialPosition;
     private readonly double _initialWidth;
     private readonly double _initialHeight;
+    /*
     private LiquidGlassButtonSettings _approvalSettings;
     private readonly GlassCapture? _glassCapture;
     private LiquidGlassSettings _glassSettings;
@@ -44,6 +47,7 @@ public partial class AiVoiceConversationOverlayWindow : Window
     private bool _isDark;
     private double _opacity;
     private int _appearanceStyle;
+    */
     private double _defaultExpandedHeight;
     private double _transcriptHeightDelta;
     private double _approvalHeightDelta;
@@ -58,9 +62,12 @@ public partial class AiVoiceConversationOverlayWindow : Window
             1,
             isDark: false,
             opacity: 0.5,
+            /*
             cornerRadius: 8.0,
             appearanceStyle: 0,
             new LiquidGlassButtonSettings())
+            */
+            cornerRadius: 8.0)
     {
     }
 
@@ -70,11 +77,14 @@ public partial class AiVoiceConversationOverlayWindow : Window
         double height,
         bool isDark,
         double opacity,
+        /*
         double cornerRadius,
         int appearanceStyle,
         LiquidGlassButtonSettings approvalButtonSettings,
         MainWindowBackgroundCaptureService? backgroundCaptureService = null,
         LiquidGlassSettings? glassSettings = null)
+        */
+        double cornerRadius)
     {
         InitializeComponent();
         Position = position;
@@ -87,6 +97,7 @@ public partial class AiVoiceConversationOverlayWindow : Window
         _targetHeight = Height;
         Topmost = true;
         _cornerRadius = Math.Max(0, cornerRadius) + MainWindowCornerRadiusOffset;
+        /*
         _appearanceStyle = appearanceStyle;
         _approvalSettings = approvalButtonSettings;
         _glassSettings = glassSettings ?? new LiquidGlassSettings();
@@ -96,6 +107,7 @@ public partial class AiVoiceConversationOverlayWindow : Window
                 _glassLight = light;
                 ApplyTheme(_isDark, _opacity);
             });
+        */
         _heightAnimationTimer = new DispatcherTimer(
             TimeSpan.FromMilliseconds(16),
             DispatcherPriority.Render,
@@ -338,6 +350,7 @@ public partial class AiVoiceConversationOverlayWindow : Window
 
     public void UpdateAppearance(bool isDark, double opacity) => ApplyTheme(isDark, opacity);
 
+    /*
     public void UpdateLiquidGlassAppearance(int appearanceStyle, LiquidGlassButtonSettings approvalButtonSettings,
         LiquidGlassSettings glassSettings)
     {
@@ -346,6 +359,7 @@ public partial class AiVoiceConversationOverlayWindow : Window
         _approvalSettings = approvalButtonSettings;
         ApplyTheme(_isDark, _opacity);
     }
+    */
 
     public void CloseFromOwner()
     {
@@ -602,6 +616,7 @@ public partial class AiVoiceConversationOverlayWindow : Window
 
     private void ApplyTheme(bool isDark, double opacity)
     {
+        /*
         _isDark = isDark;
         _opacity = opacity;
         var useLiquidGlass = _appearanceStyle == GlassStyle.Optical;
@@ -615,6 +630,7 @@ public partial class AiVoiceConversationOverlayWindow : Window
             _glassCapture?.Stop();
             _glassLight = null;
         }
+        */
         RequestedThemeVariant = isDark ? ThemeVariant.Dark : ThemeVariant.Light;
         if (!double.IsFinite(opacity))
         {
@@ -645,11 +661,14 @@ public partial class AiVoiceConversationOverlayWindow : Window
             };
 
         var foreground = isDark ? Colors.White : Color.FromRgb(20, 27, 38);
+        /*
         LiquidGlassSurface.SetMaterial(!isDark, _cornerRadius);
         ApplyApprovalButton(DenyApprovalButtonGlass, false);
         ApplyApprovalButton(ApproveApprovalButtonGlass, true);
         LiquidGlassSurface.IsVisible = useLiquidGlass;
+        */
         RootBorder.CornerRadius = new CornerRadius(_cornerRadius);
+        /*
         RootBorder.Background = useLiquidGlass ? Brushes.Transparent : background;
         RootBorder.BorderBrush = useLiquidGlass
             ? Brushes.Transparent
@@ -659,6 +678,11 @@ public partial class AiVoiceConversationOverlayWindow : Window
                 foreground.G,
                 foreground.B));
         RootBorder.BorderThickness = useLiquidGlass ? new Thickness(0) : new Thickness(1);
+        */
+        RootBorder.Background = background;
+        RootBorder.BorderBrush = new SolidColorBrush(Color.FromArgb(
+            (byte)Math.Min(210, alpha + 20), foreground.R, foreground.G, foreground.B));
+        RootBorder.BorderThickness = new Thickness(1);
         StatusText.Foreground = new SolidColorBrush(foreground);
         DetailText.Foreground = new SolidColorBrush(foreground);
         TranscriptText.Foreground = new SolidColorBrush(foreground);
@@ -666,13 +690,16 @@ public partial class AiVoiceConversationOverlayWindow : Window
         ApprovalSummaryText.Foreground = new SolidColorBrush(foreground);
         ApprovalDetailsText.Foreground = new SolidColorBrush(foreground);
         ApprovalWarningText.Foreground = new SolidColorBrush(foreground);
+        /*
         DenyApprovalGlassButton.Foreground = new SolidColorBrush(foreground);
         ApproveApprovalGlassButton.Foreground = new SolidColorBrush(foreground);
         ClassicApprovalButtons.IsVisible = !useLiquidGlass;
         LiquidGlassApprovalButtons.IsVisible = useLiquidGlass;
+        */
         Waveform.SetDarkTheme(isDark);
     }
 
+    /*
     private void ApplyApprovalButton(GlassButton button, bool selected)
     {
         button.Source = LiquidGlassSurface;
@@ -681,6 +708,7 @@ public partial class AiVoiceConversationOverlayWindow : Window
         button.ScaleDip = _approvalSettings.ScaleDip;
         button.HighlightEnabled = _approvalSettings.InteractiveHighlightEnabled;
     }
+    */
 
     private void DenyApprovalButton_OnClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
         => ResolveApproval(false);

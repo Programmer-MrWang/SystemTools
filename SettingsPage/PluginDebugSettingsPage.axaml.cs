@@ -4,9 +4,9 @@ using ClassIsland.Core.Abstractions.Controls;
 using ClassIsland.Core.Attributes;
 using ClassIsland.Shared;
 using FluentAvalonia.UI.Controls;
-using SystemTools.ConfigHandlers;
+// using SystemTools.ConfigHandlers;
 using SystemTools.Services;
-using SystemTools.Shared;
+// using SystemTools.Shared;
 
 namespace SystemTools;
 
@@ -19,10 +19,12 @@ namespace SystemTools;
     true)]
 public partial class PluginDebugSettingsPage : SettingsPageBase
 {
+    /*
     public LiquidGlassSettings Glass => GlobalConstants.MainConfig!.Data.AiConversationLiquidGlass;
 
     public LiquidGlassButtonSettings ApprovalButtonGlass =>
         GlobalConstants.MainConfig!.Data.AiConversationApprovalButtonGlass;
+    */
 
     public PluginDebugSettingsPage()
     {

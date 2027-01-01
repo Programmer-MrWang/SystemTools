@@ -180,7 +180,7 @@
 
     <ItemGroup>
       <InternalsVisibleTo Include="RulesetAndHotkeySmoke" />
-      <InternalsVisibleTo Include="GlassSmoke" />
+      <!-- <InternalsVisibleTo Include="GlassSmoke" /> -->
     </ItemGroup>
 
     <ItemGroup>

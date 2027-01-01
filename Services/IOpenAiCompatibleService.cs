@@ -40,7 +40,8 @@ public sealed record AiChatCompletionResult(
 
 public sealed record AiChatStreamUpdate(
     string ContentDelta,
-    AiChatCompletionResult? Completion = null);
+    AiChatCompletionResult? Completion = null,
+    bool IsReasoning = false);
 
 public interface IOpenAiCompatibleService
 {

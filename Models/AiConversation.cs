@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
 
@@ -60,6 +62,24 @@ public sealed class AiConversationMessage : INotifyPropertyChanged
     public Guid Id { get; set; } = Guid.NewGuid();
 
     public ObservableCollection<AiAttachment> Attachments { get; set; } = [];
+
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<AiToolExecution>? ToolExecutions { get; private set; }
+
+    [JsonIgnore]
+    public bool HasToolExecutions => ToolExecutions is { Count: > 0 };
+
+    [JsonIgnore]
+    public string ToolExecutionText => ToolExecutions is null ? string.Empty :
+        string.Join(Environment.NewLine, ToolExecutions.Select(entry => entry.Format(Id)));
+
+    internal void AppendToolExecutions(IEnumerable<AiToolExecution> entries)
+    {
+        ToolExecutions = [.. ToolExecutions ?? [], .. entries];
+        OnPropertyChanged(nameof(HasToolExecutions));
+        OnPropertyChanged(nameof(ToolExecutionText));
+    }
 
     public void InitializeRuntimeState()
     {

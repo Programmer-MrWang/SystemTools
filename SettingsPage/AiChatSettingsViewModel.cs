@@ -694,6 +694,7 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
     private async Task<bool> ExecuteLocalRouteAsync(
         AiConversationMessage assistantMessage,
         LocalActionRoute route,
+        ToolExecutionLog execution,
         CancellationToken cancellationToken)
     {
         var reply = string.Empty;
@@ -702,14 +703,15 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         {
             var result = await _actionAiService.ExecuteLocalRouteAsync(
                 route,
-                _confirmActionExecutionAsync,
+                execution.ConfirmActionAsync,
                 cancellationToken);
             var status = TryGetToolStatus(result);
+            await execution.RecordActionAsync(status);
             var message = TryGetToolMessage(result);
             reply = status switch
             {
                 "completed" => $"已执行：{route.ActionName}。",
-                "partially_completed" => $"已执行“{route.ActionName}”，但行动未完全完成。",
+                "partially_completed" => $"行动“{route.ActionName}”仅部分完成。",
                 "denied" => string.IsNullOrWhiteSpace(message)
                     ? $"已取消执行：{route.ActionName}。"
                     : message,
@@ -720,20 +722,22 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
             };
             hasCompleted = status is "completed" or "partially_completed";
             await UpdateAssistantContentAsync(assistantMessage, reply);
-            if (status is "denied")
+            if (!hasCompleted)
             {
-                StatusText = "行动执行已取消。";
+                StatusText = reply;
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            reply = "（已停止行动执行）";
+            await execution.RecordActionAsync(null);
+            reply = execution.NeedsAttention ? execution.Summary : "（已停止行动执行）";
             await UpdateAssistantContentAsync(assistantMessage, reply);
-            StatusText = "已停止行动执行。";
+            StatusText = reply;
         }
         catch (Exception ex)
         {
-            reply = $"行动执行失败：{ex.Message}";
+            await execution.RecordActionAsync(null);
+            reply = execution.NeedsAttention ? execution.Summary : $"行动执行失败：{ex.Message}";
             await UpdateAssistantContentAsync(assistantMessage, reply);
             StatusText = reply;
         }
@@ -795,6 +799,7 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
             }
 
             token.ThrowIfCancellationRequested();
+            var execution = new ToolExecutionLog(this, messages[^1], pending);
             messages.Add(assistant);
             if (pending is not null)
             {
@@ -803,8 +808,8 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
             }
 
             completed = executeLocally
-                ? await ExecuteLocalRouteAsync(assistant, localRoute!, token)
-                : await GenerateResponseAsync(assistant, request, localRoute, token);
+                ? await ExecuteLocalRouteAsync(assistant, localRoute!, execution, token)
+                : await GenerateResponseAsync(assistant, request, localRoute, execution, token);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -1185,18 +1190,13 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         AiConversationMessage assistantMessage,
         AiChatMessage[] requestMessages,
         LocalActionRoute? localRoute,
+        ToolExecutionLog execution,
         CancellationToken cancellationToken)
     {
         var content = new StringBuilder();
         var streamedContent = new StringBuilder();
         var generationCompleted = false;
-        var profileWasModified = false;
-        var profileStateIsUncertain = false;
-        var profileWriteWasRolledBack = false;
         string? blockedWriteStatus = null;
-        var actionExecutionWasAuthorized = false;
-        var actionExecutionCompleted = false;
-        var actionExecutionWasDenied = false;
         var listedActionIds = new HashSet<string>(StringComparer.Ordinal);
         var describedActionIds = new HashSet<string>(StringComparer.Ordinal);
         var listedAppSettingNames = new HashSet<string>(StringComparer.Ordinal);
@@ -1322,13 +1322,13 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
                         GetToolActivityText(toolCall.Name));
 
                     string toolResult;
-                    if ((actionExecutionWasDenied || actionExecutionWasAuthorized) &&
+                    if ((execution.ActionDenied || execution.ActionApproved) &&
                         toolCall.Name == ClassIslandActionAiService.ExecuteActionsToolName)
                     {
                         toolResult = JsonSerializer.Serialize(new
                         {
-                            status = actionExecutionWasDenied ? "denied" : "already_executed",
-                            message = actionExecutionWasDenied
+                            status = execution.ActionDenied ? "denied" : "already_executed",
+                            message = execution.ActionDenied
                                 ? "用户已拒绝本轮行动执行，不再重复询问。"
                                 : "本轮已经审批并执行过一个行动批次，不允许拆分或重复执行。"
                         });
@@ -1348,16 +1348,15 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
                     {
                         toolResult = await _actionAiService.ExecuteToolAsync(
                             toolCall,
-                            async preview =>
-                            {
-                                var isAllowed = await _confirmActionExecutionAsync(preview);
-                                actionExecutionWasAuthorized |= isAllowed;
-                                return isAllowed;
-                            },
+                            execution.ConfirmActionAsync,
                             listedBeforeRound,
                             describedBeforeRound,
                             listedAppSettingsBeforeRound,
                             cancellationToken);
+                        if (toolCall.Name == ClassIslandActionAiService.ExecuteActionsToolName)
+                        {
+                            await execution.RecordActionAsync(TryGetToolStatus(toolResult));
+                        }
                     }
                     else
                     {
@@ -1365,6 +1364,10 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
                             toolCall,
                             _confirmProfileModificationAsync,
                             cancellationToken);
+                        if (toolCall.Name == ClassIslandProfileAiService.PatchProfileToolName)
+                        {
+                            await execution.RecordProfileAsync(TryGetToolStatus(toolResult));
+                        }
                     }
 
                     var toolStatus = TryGetToolStatus(toolResult);
@@ -1383,14 +1386,6 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
                     {
                         AddAppSettingNames(toolResult, listedAppSettingNames);
                     }
-                    if (toolCall.Name == ClassIslandActionAiService.ExecuteActionsToolName)
-                    {
-                        actionExecutionCompleted |= toolStatus is "completed" or "partially_completed";
-                        actionExecutionWasDenied |= string.Equals(toolStatus, "denied", StringComparison.Ordinal);
-                    }
-                    profileWasModified |= string.Equals(toolStatus, "applied", StringComparison.Ordinal);
-                    profileStateIsUncertain |= string.Equals(toolStatus, "possibly_applied", StringComparison.Ordinal);
-                    profileWriteWasRolledBack |= string.Equals(toolStatus, "rolled_back", StringComparison.Ordinal);
                     if (toolStatus is "denied" or "possibly_applied" or "rolled_back")
                     {
                         blockedWriteStatus = toolStatus;
@@ -1412,67 +1407,26 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
                 throw new InvalidOperationException($"AI 连续调用工具超过 {maximumToolRounds} 轮，已停止以避免循环执行。");
             }
 
-            if (profileStateIsUncertain)
+            if (execution.NeedsAttention)
             {
-                StatusText = "档案提交和自动回滚均发生异常，当前内容可能已改变，请立即在档案编辑器中核对。";
+                StatusText = execution.Summary;
             }
-            else if (profileWriteWasRolledBack)
-            {
-                StatusText = profileWasModified
-                    ? "此前档案修改已保存；后一次写入失败并已自动回滚。"
-                    : "档案写入失败，已自动恢复并保存修改前的内容。";
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            await UpdateAssistantContentAsync(
-                assistantMessage,
-                content.Length > 0 ? content.ToString() : streamedContent.ToString());
-            StatusText = profileStateIsUncertain
-                ? "档案提交和自动回滚均发生异常，当前内容可能已改变，请立即在档案编辑器中核对。"
-                : profileWriteWasRolledBack
-                    ? profileWasModified
-                        ? "此前档案修改已保存；后一次写入失败并已回滚。"
-                        : "档案写入失败，已自动恢复并保存修改前的内容。"
-                    : profileWasModified
-                        ? "档案修改已经保存；已停止生成后续回复"
-                        : actionExecutionCompleted
-                            ? "行动已执行；已停止生成后续回复"
-                            : actionExecutionWasAuthorized
-                                ? "已停止生成并请求中断行动；部分行动可能已经执行"
-                                : "已停止生成";
         }
         catch (Exception ex)
         {
-            await UpdateAssistantContentAsync(
-                assistantMessage,
-                content.Length > 0 ? content.ToString() : streamedContent.ToString());
-            StatusText = profileStateIsUncertain
-                ? "档案提交和自动回滚均发生异常，当前内容可能已改变，请立即在档案编辑器中核对。"
-                : profileWriteWasRolledBack
-                    ? profileWasModified
-                        ? $"此前档案修改已保存；后一次写入失败并已回滚。后续回复失败：{ex.Message}"
-                        : $"档案写入失败但已回滚；后续回复失败：{ex.Message}"
-                    : profileWasModified
-                        ? $"档案修改已经保存，但生成后续回复失败：{ex.Message}"
-                        : actionExecutionCompleted
-                            ? $"行动已经执行，但生成后续回复失败：{ex.Message}"
-                            : actionExecutionWasAuthorized
-                                ? $"行动已获允许且可能已经执行，但请求未完整结束：{ex.Message}"
-                                : $"请求失败：{ex.Message}";
-        }
-        if (!generationCompleted && string.IsNullOrWhiteSpace(assistantMessage.Content))
-        {
-            var summary = BuildToolSideEffectFallbackSummary(
-                profileStateIsUncertain,
-                profileWriteWasRolledBack,
-                profileWasModified,
-                actionExecutionCompleted,
-                actionExecutionWasAuthorized);
-            if (summary is not null)
+            // An action may have reached the host even if cancellation interrupted its result.
+            await execution.RecordActionAsync(null);
+            var cancelled = ex is OperationCanceledException && cancellationToken.IsCancellationRequested;
+            var detail = cancelled ? "已停止生成" : $"请求失败：{ex.Message}";
+            var facts = execution.Summary;
+            StatusText = facts.Length == 0 ? detail : $"{facts}。{detail}";
+            var partial = content.Length > 0 ? content.ToString() : streamedContent.ToString();
+            if (string.IsNullOrWhiteSpace(partial) && facts.Length > 0)
             {
-                await UpdateAssistantContentAsync(assistantMessage, summary);
+                partial = $"（{facts}。后续回复未能完整生成。）";
             }
+
+            await UpdateAssistantContentAsync(assistantMessage, partial);
         }
 
         return generationCompleted;
@@ -1485,43 +1439,6 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         <= 4000 => 200,
         _ => 300
     };
-
-    private static string? BuildToolSideEffectFallbackSummary(
-        bool profileStateIsUncertain,
-        bool profileWriteWasRolledBack,
-        bool profileWasModified,
-        bool actionExecutionCompleted,
-        bool actionExecutionWasAuthorized)
-    {
-        if (profileStateIsUncertain)
-        {
-            return "（档案提交与自动回滚均发生异常，请立即在档案编辑器中核对；后续回复未能完成。）";
-        }
-
-        if (profileWriteWasRolledBack)
-        {
-            return profileWasModified
-                ? "（此前档案修改已保存；后续写入失败并已自动回滚，回复未能完整生成。）"
-                : "（档案写入失败，已自动回滚；后续回复未能完整生成。）";
-        }
-
-        if (profileWasModified)
-        {
-            return "（档案修改已保存，但后续回复未能完整生成。）";
-        }
-
-        if (actionExecutionCompleted)
-        {
-            return "（行动已执行，但后续回复未能完整生成。）";
-        }
-
-        if (actionExecutionWasAuthorized)
-        {
-            return "（行动已获允许且可能已经执行，但后续回复未能完整生成。）";
-        }
-
-        return null;
-    }
 
     private static string GetToolActivityText(string toolName)
     {
@@ -1573,6 +1490,7 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
             {
                 "completed" => "行动已执行，正在核对结果...",
                 "partially_completed" => "部分行动未完成，正在核对结果...",
+                "failed" => "行动未完成，正在核对结果...",
                 "denied" => "行动执行已取消，正在整理结果...",
                 _ => "行动未执行，正在整理结果..."
             };

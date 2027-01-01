@@ -500,51 +500,12 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
 
         using (generationLease)
         {
-            var conversation = SelectedConversation;
-            var userText = InputText.Trim();
-            var attachments = PendingAttachments.ToList();
-            if (!TryPrepareRequest(userText, attachments.Count, out var localRoute, out var systemPrompt))
+            var user = new AiConversationMessage
             {
-                return;
-            }
-
-            if (!_useTransientConversation && attachments.Count > 0)
-            {
-                try
-                {
-                    await _store.PersistAttachmentsAsync(attachments);
-                }
-                catch (Exception ex)
-                {
-                    StatusText = $"保存附件失败：{ex.Message}";
-                    return;
-                }
-            }
-
-            InputText = string.Empty;
-            StatusText = string.Empty;
-
-            var isFirstUserMessage = conversation.Messages.All(x => !x.IsUser);
-            PendingAttachments.Clear();
-            var userMessage = new AiConversationMessage
-            {
-                Role = "user",
-                Content = userText,
-                Attachments = new ObservableCollection<AiAttachment>(attachments)
+                Content = InputText.Trim(),
+                Attachments = new ObservableCollection<AiAttachment>(PendingAttachments)
             };
-            userMessage.InitializeRuntimeState();
-            conversation.Messages.Add(userMessage);
-
-            if (isFirstUserMessage)
-            {
-                conversation.Title = CreateConversationTitle(
-                    string.IsNullOrWhiteSpace(userText) ? attachments[0].FileName : userText);
-            }
-
-            _store.Touch(conversation);
-            TrySaveStore();
-
-            await GenerateResponseForConversationAsync(conversation, systemPrompt, localRoute);
+            await StartGenerationAsync(SelectedConversation, user);
         }
     }
 
@@ -618,12 +579,7 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         }
 
         var pending = new PendingRegeneration(conversation, index, edit);
-        if (!TryPrepareRequest(pending.Request.Content, pending.Request.Attachments.Count, out var route, out var systemPrompt))
-        {
-            return;
-        }
-        StatusText = string.Empty;
-        await GenerateResponseForConversationAsync(conversation, systemPrompt, route, pending);
+        await StartGenerationAsync(conversation, pending.Request, pending);
     }
 
     private bool TryPrepareRequest(
@@ -700,7 +656,7 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
             return;
         }
 
-        attachment.Dispose();
+        DisposeAttachments([attachment]);
     }
 
     private async Task<bool> ExecuteLocalRouteAsync(
@@ -756,26 +712,108 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         return hasCompleted;
     }
 
-    private Task GenerateResponseForConversationAsync(
+    private async Task<bool> AppendNewMessageAsync(
         AiConversation conversation,
-        string systemPrompt,
-        LocalActionRoute? localRoute,
-        PendingRegeneration? pending = null)
+        AiConversationMessage user,
+        CancellationToken token)
     {
+        if (!_useTransientConversation && user.Attachments.Count > 0)
+        {
+            try
+            {
+                await _store.PersistAttachmentsAsync(user.Attachments, token);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                StatusText = $"保存附件失败：{ex.Message}";
+                return false;
+            }
+            finally
+            {
+                // Closing can race a file already being written. It no longer belongs to a draft.
+                if (_isDisposed) ScheduleDiscardedFiles(user.Attachments);
+            }
+        }
+
+        token.ThrowIfCancellationRequested();
+        if (_isDisposed || !ReferenceEquals(SelectedConversation, conversation))
+        {
+            return false;
+        }
+
+        if (string.Equals(InputText.Trim(), user.Content, StringComparison.Ordinal))
+        {
+            InputText = string.Empty;
+        }
+        PendingAttachments.Clear();
+        var first = conversation.Messages.All(x => !x.IsUser);
+        user.InitializeRuntimeState();
+        conversation.Messages.Add(user);
+        if (first)
+        {
+            conversation.Title = CreateConversationTitle(
+                user.Content.Length == 0 ? user.Attachments[0].FileName : user.Content);
+        }
+        _store.Touch(conversation);
+        TrySaveStore();
+        return true;
+    }
+
+    private Task StartGenerationAsync(
+        AiConversation conversation, AiConversationMessage user, PendingRegeneration? pending = null)
+    {
+        if (!TryPrepareRequest(user.Content, user.Attachments.Count, out var route, out var systemPrompt))
+        {
+            return Task.CompletedTask;
+        }
+
         var cancellation = new CancellationTokenSource();
         _generationCancellation = cancellation;
         _generatingConversation = conversation;
+        StatusText = string.Empty;
         IsGenerating = true;
-        _generationTask = RunGenerationAsync(conversation, systemPrompt, localRoute, pending, cancellation);
+        _generationTask = RunGenerationAsync(conversation, user, systemPrompt, route, pending, cancellation);
         return _generationTask;
     }
 
     private async Task RunGenerationAsync(
         AiConversation conversation,
+        AiConversationMessage user,
         string systemPrompt,
         LocalActionRoute? localRoute,
         PendingRegeneration? pending,
         CancellationTokenSource cancellation)
+    {
+        var token = cancellation.Token;
+        try
+        {
+            if (pending is null && !await AppendNewMessageAsync(conversation, user, token))
+            {
+                return;
+            }
+
+            await GenerateReplyAsync(conversation, user, systemPrompt, localRoute, pending, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            StatusText = "已停止生成";
+        }
+        finally
+        {
+            _generatingConversation = null;
+            _generationCancellation = null;
+            cancellation.Dispose();
+            await RunOnUiThreadAsync(() => IsGenerating = false);
+        }
+    }
+
+    private async Task GenerateReplyAsync(
+        AiConversation conversation,
+        AiConversationMessage user,
+        string systemPrompt,
+        LocalActionRoute? localRoute,
+        PendingRegeneration? pending,
+        CancellationToken token)
     {
         var executeLocally = localRoute?.CanExecuteDirectly == true;
         var assistant = new AiConversationMessage
@@ -786,7 +824,6 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         };
         var messages = pending?.Messages ?? conversation.Messages;
         var completed = false;
-        var token = cancellation.Token;
         try
         {
             AiChatMessage[] request = [];
@@ -810,7 +847,7 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
             }
 
             token.ThrowIfCancellationRequested();
-            var execution = new ToolExecutionLog(this, messages[^1], pending);
+            var execution = new ToolExecutionLog(this, user, pending);
             messages.Add(assistant);
             if (pending is not null)
             {
@@ -827,44 +864,30 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
                 StatusText = $"{execution.Summary}。已保留原对话。";
             }
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
-        {
-            StatusText = "已停止生成";
-        }
         finally
         {
-            try
+            await RunOnUiThreadAsync(() =>
             {
-                await RunOnUiThreadAsync(() =>
+                assistant.ActivityText = string.Empty;
+                assistant.IsStreaming = false;
+                if (pending is not null)
                 {
-                    assistant.ActivityText = string.Empty;
-                    assistant.IsStreaming = false;
-                    if (pending is not null)
-                    {
-                        assistant.PropertyChanged -= OnMessagePropertyChanged;
-                        completed = completed && !token.IsCancellationRequested && !_isDisposed &&
-                                    pending.TryCommit(assistant, this);
-                        SetPreview(null);
-                    }
-                    else if (string.IsNullOrWhiteSpace(assistant.Content))
-                    {
-                        conversation.Messages.Remove(assistant);
-                    }
+                    assistant.PropertyChanged -= OnMessagePropertyChanged;
+                    completed = completed && !token.IsCancellationRequested && !_isDisposed &&
+                                pending.TryCommit(assistant, this);
+                    SetPreview(null);
+                }
+                else if (string.IsNullOrWhiteSpace(assistant.Content))
+                {
+                    conversation.Messages.Remove(assistant);
+                }
 
-                    if (pending is null || completed)
-                    {
-                        _store.Touch(conversation);
-                        TrySaveStore();
-                    }
-                });
-            }
-            finally
-            {
-                _generatingConversation = null;
-                _generationCancellation = null;
-                cancellation.Dispose();
-                await RunOnUiThreadAsync(() => IsGenerating = false);
-            }
+                if (pending is null || completed)
+                {
+                    _store.Touch(conversation);
+                    TrySaveStore();
+                }
+            });
         }
 
         if (completed && IsClassIslandNotificationSharingEnabled && !_suppressClassIslandNotificationSharing)
@@ -882,7 +905,15 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
 
     public void StopGeneration()
     {
-        _generationCancellation?.Cancel();
+        var cancellation = Volatile.Read(ref _generationCancellation);
+        try
+        {
+            cancellation?.Cancel();
+        }
+        catch (ObjectDisposedException) when (!ReferenceEquals(cancellation, _generationCancellation))
+        {
+            // A simultaneous voice-session cancellation raced the completed turn.
+        }
     }
 
     public Task WaitForGenerationAsync()
@@ -898,17 +929,14 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         }
 
         _isDisposed = true;
-        _generationCancellation?.Cancel();
+        StopGeneration();
         CancelVoiceInputImmediately();
         _operationGate.StateChanged -= OnOperationGateStateChanged;
         _speechService.DictationStateChanged -= OnDictationStateChanged;
         _configHandler.Data.PropertyChanged -= OnConfigDataPropertyChanged;
         IsUpdatingAttachments = false;
         Interlocked.Exchange(ref _attachmentUpdateLease, null)?.Dispose();
-        foreach (var attachment in PendingAttachments)
-        {
-            attachment.Dispose();
-        }
+        DisposeAttachments(PendingAttachments);
         PendingAttachments.Clear();
         foreach (var draft in _composerDrafts.Values)
         {
@@ -2030,8 +2058,20 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         }
     }
 
-    private static void DisposeAttachments(IEnumerable<AiAttachment> attachments)
+    private void ScheduleDiscardedFiles(IEnumerable<AiAttachment> attachments)
     {
+        if (_useTransientConversation || !attachments.Any(a => a.IsExternalized))
+        {
+            return;
+        }
+
+        _store.ScheduleDeleteAttachments(attachments);
+        TrySaveStore();
+    }
+
+    private void DisposeAttachments(IEnumerable<AiAttachment> attachments)
+    {
+        ScheduleDiscardedFiles(attachments);
         foreach (var attachment in attachments)
         {
             attachment.Dispose();

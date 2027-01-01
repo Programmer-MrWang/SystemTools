@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ci="http://classisland.tech/schemas/xaml/core"
         xmlns:local="clr-namespace:SystemTools.Views"
-        xmlns:lg="clr-namespace:SystemTools.Controls.Glass"
+
         Title="AI voice conversation"
         CanResize="False"
         CanMaximize="False"
@@ -17,9 +17,12 @@
         KeyDown="Window_OnKeyDown"
         Closing="Window_OnClosing">
     <Grid>
+        <!-- xmlns:lg="clr-namespace:SystemTools.Controls.Glass" -->
+        <!--
         <lg:GlassSurface x:Name="LiquidGlassSurface"
                          IsVisible="False"
                          IsHitTestVisible="False" />
+        -->
 
         <Border x:Name="RootBorder"
                 Padding="28,24,28,26"
@@ -142,6 +145,7 @@
                             Click="ApproveApprovalButton_OnClick" />
                 </Grid>
 
+                <!--
                 <Grid x:Name="LiquidGlassApprovalButtons"
                       Grid.Row="4"
                       Margin="0,4,0,0"
@@ -199,6 +203,7 @@
                         </Button>
                     </lg:GlassButton>
                 </Grid>
+                -->
             </Grid>
             </Grid>
         </Border>

@@ -16,7 +16,7 @@ using System.Linq;
 using SystemTools.ConfigHandlers;
 using SystemTools.Triggers;
 using System.Runtime.InteropServices;
-using SystemTools.Controls.Glass;
+// using SystemTools.Controls.Glass;
 using Windows.Win32;
 using Windows.Win32.Foundation;
 using Windows.Win32.UI.WindowsAndMessaging;
@@ -37,26 +37,29 @@ public class FloatingWindowService
     private const int WmRButtonDown = 0x0204;
     private const ulong MiWpSignatureMask = 0xFFFFFF00UL;
     private const ulong MiWpSignature = 0xFF515700UL;
-    private const double LiquidGlassOuterGutter = 10.0;
+    // private const double LiquidGlassOuterGutter = 10.0;
     private const int FollowClassIslandTheme = 0;
     private const int LightTheme = 1;
     private const int DarkTheme = 2;
     private const int AdaptiveBackgroundTheme = 3;
     private static readonly TimeSpan TouchLikeMouseGracePeriod = TimeSpan.FromMilliseconds(250);
-    private static readonly TimeSpan GlassButtonStateRefreshDelay = TimeSpan.FromMilliseconds(220);
+    // private static readonly TimeSpan GlassButtonStateRefreshDelay = TimeSpan.FromMilliseconds(220);
 
     private readonly MainConfigHandler _configHandler;
     private readonly FloatingWindowProfileManager _profileManager;
+    /*
     private readonly GlassCapture _glassCapture;
     private readonly SolidColorBrush _glassForeground = new(Colors.White);
+    */
+    private readonly FloatingWindowThemeSampler _themeSampler;
     private readonly Dictionary<FloatingWindowTrigger, FloatingWindowEntry> _entries = new();
     private Window? _window;
-    private Grid? _windowRoot;
+    // private Grid? _windowRoot;
     private StackPanel? _stackPanel;
     private Border? _windowContainer;
-    private GlassSurface? _liquidGlassSurface;
+    // private GlassSurface? _liquidGlassSurface;
 
-    private readonly DispatcherTimer _deferredButtonRefreshTimer;
+    // private readonly DispatcherTimer _deferredButtonRefreshTimer;
     private ThemeVariant? _adaptiveBackgroundThemeVariant;
     private bool _windowBoundsClampQueued;
     private bool _pointerPressed;
@@ -68,7 +71,7 @@ public class FloatingWindowService
     private PointerPressedEventArgs? _lastPressedArgs;
     private bool _isThemeSubscribed;
     private readonly Dictionary<string, double> _buttonWidthCache = new();
-    private int _lastButtonLayoutStyle = -1;
+    // private int _lastButtonLayoutStyle = -1;
     private double _lastButtonLayoutScale = double.NaN;
     private bool _allowWindowClose;
     private bool _restoringFromMinimized;
@@ -120,12 +123,15 @@ public class FloatingWindowService
     {
         _configHandler = configHandler;
         _profileManager = profileManager;
+        /*
         _glassCapture = new GlassCapture(backgroundCaptureService, UpdateAdaptiveBackgroundTheme);
         _deferredButtonRefreshTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
             Interval = GlassButtonStateRefreshDelay
         };
         _deferredButtonRefreshTimer.Tick += OnDeferredButtonRefreshTimerTick;
+        */
+        _themeSampler = new FloatingWindowThemeSampler(backgroundCaptureService, UpdateAdaptiveBackgroundTheme);
     }
 
     public IReadOnlyList<FloatingWindowEntry> Entries => _entries.Values.ToList();
@@ -187,18 +193,21 @@ public class FloatingWindowService
             RemoveGlobalInputHooks();
             UnsubscribeThemeChanged();
             _configHandler.Data.PropertyChanged -= OnConfigPropertyChanged;
+            /*
             _deferredButtonRefreshTimer.Stop();
             StopLiquidGlassCapture();
+            */
         });
     }
 
     public void RegisterTrigger(FloatingWindowTrigger trigger)
     {
-        var isExistingTrigger = _entries.ContainsKey(trigger);
+        // var isExistingTrigger = _entries.ContainsKey(trigger);
         _entries[trigger] = CreateEntry(trigger);
 
         PruneButtonWidthCache();
-        NotifyEntriesChanged(isExistingTrigger);
+        // NotifyEntriesChanged(isExistingTrigger);
+        NotifyEntriesChanged();
     }
 
     public void EnsureUniqueButtonIds()
@@ -264,7 +273,8 @@ public class FloatingWindowService
         });
     }
 
-    private void NotifyEntriesChanged(bool preserveGlassButtonAnimation = false)
+    // private void NotifyEntriesChanged(bool preserveGlassButtonAnimation = false)
+    private void NotifyEntriesChanged()
     {
         EntriesChanged?.Invoke(this, EventArgs.Empty);
         if (_isStopped) return;
@@ -274,6 +284,7 @@ public class FloatingWindowService
             RefreshRulesetStates();
             ApplyVisibility();
             RecheckWindowLayer();
+            /*
             if (preserveGlassButtonAnimation && IsLiquidGlassRequested())
             {
                 _deferredButtonRefreshTimer.Stop();
@@ -284,9 +295,12 @@ public class FloatingWindowService
                 _deferredButtonRefreshTimer.Stop();
                 RefreshWindowButtons();
             }
+            */
+            RefreshWindowButtons();
         });
     }
 
+    /*
     private void OnDeferredButtonRefreshTimerTick(object? sender, EventArgs e)
     {
         _deferredButtonRefreshTimer.Stop();
@@ -295,6 +309,7 @@ public class FloatingWindowService
             RefreshWindowButtons();
         }
     }
+    */
 
     private void SubscribeThemeChanged()
     {
@@ -326,16 +341,19 @@ public class FloatingWindowService
             Dispatcher.UIThread.Post(() =>
             {
                 RefreshWindowButtons();
-                ApplyLiquidGlassAppearance();
+                // ApplyLiquidGlassAppearance();
+                ApplyWindowAppearance();
             });
         }
     }
 
     private ThemeVariant ResolveWindowThemeVariant()
     {
+        /*
         if (IsLiquidGlassRequested() && _adaptiveBackgroundThemeVariant != null &&
             _configHandler.Data.FloatingWindowTheme is FollowClassIslandTheme or AdaptiveBackgroundTheme)
             return _adaptiveBackgroundThemeVariant;
+        */
         return _configHandler.Data.FloatingWindowTheme switch
         {
             LightTheme => ThemeVariant.Light,
@@ -388,6 +406,7 @@ public class FloatingWindowService
 
         _allowWindowClose = false;
         _stackPanel = new StackPanel { Margin = new Thickness(6), Spacing = 6 };
+        /*
         _liquidGlassSurface = new GlassSurface
         {
             IsVisible = false,
@@ -395,6 +414,7 @@ public class FloatingWindowService
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch
         };
+        */
         _windowContainer = new Border
         {
             Background = TryParseColor("#CC1F1F1F") ??
@@ -402,6 +422,7 @@ public class FloatingWindowService
             CornerRadius = new CornerRadius(8),
             Child = _stackPanel
         };
+        /*
         _windowRoot = new Grid
         {
             Margin = IsLiquidGlassRequested()
@@ -413,6 +434,7 @@ public class FloatingWindowService
                 _windowContainer
             }
         };
+        */
         _window = new Window
         {
             Width = 64,
@@ -425,7 +447,8 @@ public class FloatingWindowService
             CanResize = false,
             ShowInTaskbar = false,
             SizeToContent = SizeToContent.WidthAndHeight,
-            Content = _windowRoot
+            // Content = _windowRoot
+            Content = _windowContainer
         };
 
         _window.Loaded += OnWindowLoaded;
@@ -443,7 +466,8 @@ public class FloatingWindowService
             }
             else
             {
-                StopLiquidGlassCapture();
+                // StopLiquidGlassCapture();
+                _themeSampler.Stop();
             }
         };
         _window.PropertyChanged += OnWindowPropertyChanged;
@@ -451,7 +475,8 @@ public class FloatingWindowService
         {
             if (_configHandler.Data.FloatingWindowTheme != FollowClassIslandTheme) return;
             RefreshWindowButtons();
-            ApplyLiquidGlassAppearance();
+            // ApplyLiquidGlassAppearance();
+            ApplyWindowAppearance();
         };
 
         _window.Show();
@@ -464,7 +489,7 @@ public class FloatingWindowService
             return;
         }
 
-        UpdateLiquidGlassCaptureLoop();
+        // UpdateLiquidGlassCaptureLoop();
 
         QueueWindowBoundsClamp();
     }
@@ -556,8 +581,10 @@ public class FloatingWindowService
 
         EnsureWindowPositionVisibleOnStartup();
         RecheckWindowLayer();
-        ApplyLiquidGlassAppearance();
-        UpdateLiquidGlassCaptureLoop();
+        // ApplyLiquidGlassAppearance();
+        ApplyWindowAppearance();
+        // UpdateLiquidGlassCaptureLoop();
+        UpdateAdaptiveThemeSampling();
     }
 
     private void OnWindowOpened(object? sender, EventArgs e)
@@ -567,21 +594,27 @@ public class FloatingWindowService
             return;
         }
 
-        ApplyLiquidGlassAppearance();
-        UpdateLiquidGlassCaptureLoop();
+        // ApplyLiquidGlassAppearance();
+        ApplyWindowAppearance();
+        // UpdateLiquidGlassCaptureLoop();
+        UpdateAdaptiveThemeSampling();
     }
 
     private void OnConfigPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(MainConfigData.FloatingWindowTheme) or nameof(MainConfigData.FloatingWindowAppearanceStyle))
+        // if (e.PropertyName is nameof(MainConfigData.FloatingWindowTheme) or nameof(MainConfigData.FloatingWindowAppearanceStyle))
+        if (e.PropertyName == nameof(MainConfigData.FloatingWindowTheme))
         {
             _adaptiveBackgroundThemeVariant = null;
         }
 
+        /*
         if (e.PropertyName is nameof(MainConfigData.FloatingWindowAppearanceStyle)
             or nameof(MainConfigData.FloatingWindowLiquidGlass)
             or nameof(MainConfigData.FloatingWindowGlassButtonScaleDip)
             or nameof(MainConfigData.FloatingWindowOpacity)
+        */
+        if (e.PropertyName is nameof(MainConfigData.FloatingWindowOpacity)
             or nameof(MainConfigData.FloatingWindowTheme)
             or nameof(MainConfigData.FloatingWindowScale)
             or nameof(MainConfigData.FloatingWindowIconSize)
@@ -592,12 +625,15 @@ public class FloatingWindowService
             Dispatcher.UIThread.Post(() =>
             {
                 RefreshWindowButtons();
-                ApplyLiquidGlassAppearance();
-                UpdateLiquidGlassCaptureLoop();
+                // ApplyLiquidGlassAppearance();
+                ApplyWindowAppearance();
+                // UpdateLiquidGlassCaptureLoop();
+                UpdateAdaptiveThemeSampling();
             });
         }
     }
 
+    /*
     private bool IsLiquidGlassRequested() =>
         _configHandler.Data.FloatingWindowAppearanceStyle != GlassStyle.Classic;
 
@@ -623,17 +659,31 @@ public class FloatingWindowService
         _glassCapture.Configure(window, surface, settings, settings.CornerRadius * scale,
             scale, light: fixedLight, themeOnly: !glass);
     }
+    */
+    private void UpdateAdaptiveThemeSampling()
+    {
+        if (!_isStopped && _window is { IsVisible: true } window &&
+            _configHandler.Data.FloatingWindowTheme == AdaptiveBackgroundTheme)
+            _themeSampler.Start(window);
+        else
+            _themeSampler.Stop();
+    }
 
     private void UpdateAdaptiveBackgroundTheme(bool light)
     {
         var previous = IsLightTheme();
         _adaptiveBackgroundThemeVariant = light ? ThemeVariant.Light : ThemeVariant.Dark;
         if (previous == light) return;
+        /*
         _glassForeground.Color = light ? Color.FromRgb(20, 22, 25) : Colors.White;
         if (!IsLiquidGlassRequested()) RefreshWindowButtons();
         ApplyLiquidGlassAppearance();
+        */
+        RefreshWindowButtons();
+        ApplyWindowAppearance();
     }
 
+    /*
     private void StopLiquidGlassCapture()
     {
         _isDraggingWindow = false;
@@ -657,6 +707,17 @@ public class FloatingWindowService
             CreateFallbackWindowBrush(light, Math.Clamp(config.FloatingWindowOpacity, 10, 100) / 100.0);
         _windowContainer.BoxShadow = glass || !config.FloatingWindowShadowEnabled
             ? default : CreateFallbackShadow(light, scale);
+    }
+    */
+    private void ApplyWindowAppearance()
+    {
+        if (_windowContainer == null) return;
+        var config = _configHandler.Data;
+        bool light = IsLightTheme();
+        _windowContainer.Background = CreateFallbackWindowBrush(light, Math.Clamp(config.FloatingWindowOpacity, 10, 100) / 100.0);
+        _windowContainer.BoxShadow = config.FloatingWindowShadowEnabled
+            ? CreateFallbackShadow(light, Math.Clamp(config.FloatingWindowScale, 0.5, 2))
+            : default;
     }
 
     private static IBrush CreateFallbackWindowBrush(bool isLightTheme, double opacity)
@@ -807,7 +868,9 @@ public class FloatingWindowService
                 try
                 {
                     _window.Hide();
-                    StopLiquidGlassCapture();
+                    // StopLiquidGlassCapture();
+                    _isDraggingWindow = false;
+                    _themeSampler.Stop();
                 }
                 catch (InvalidOperationException)
                 {
@@ -816,17 +879,19 @@ public class FloatingWindowService
             }
         }
 
-        UpdateLiquidGlassCaptureLoop();
+        // UpdateLiquidGlassCaptureLoop();
+        UpdateAdaptiveThemeSampling();
     }
 
     private void DiscardWindowState()
     {
         _window = null;
-        StopLiquidGlassCapture();
-        _windowRoot = null;
+        // StopLiquidGlassCapture();
+        _themeSampler.Stop();
+        // _windowRoot = null;
         _stackPanel = null;
         _windowContainer = null;
-        _liquidGlassSurface = null;
+        // _liquidGlassSurface = null;
         _touchDragHandle = null;
         _windowBoundsClampQueued = false;
         _pointerPressed = false;
@@ -849,22 +914,32 @@ public class FloatingWindowService
         var iconSize = Math.Clamp(config.FloatingWindowIconSize, 15, 50) * scale;
         var textSize = Math.Clamp(config.FloatingWindowTextSize, 8, 30) * scale;
         var isLightTheme = IsLightTheme();
+        /*
         var useLiquidGlass = IsLiquidGlassRequested();
         _glassForeground.Color = isLightTheme ? Color.FromRgb(20, 22, 25) : Colors.White;
         IBrush contentForeground = useLiquidGlass ? _glassForeground : isLightTheme ? Brushes.Black : Brushes.White;
+        */
+        IBrush contentForeground = isLightTheme ? Brushes.Black : Brushes.White;
 
+        /*
         if (_lastButtonLayoutStyle != config.FloatingWindowAppearanceStyle ||
             double.IsNaN(_lastButtonLayoutScale) ||
             Math.Abs(_lastButtonLayoutScale - scale) > 0.0001)
+        */
+        if (double.IsNaN(_lastButtonLayoutScale) || Math.Abs(_lastButtonLayoutScale - scale) > 0.0001)
         {
             _buttonWidthCache.Clear();
-            _lastButtonLayoutStyle = config.FloatingWindowAppearanceStyle;
+            // _lastButtonLayoutStyle = config.FloatingWindowAppearanceStyle;
             _lastButtonLayoutScale = scale;
         }
 
         _stackPanel.Orientation = Orientation.Vertical;
+        /*
         _stackPanel.Spacing = (useLiquidGlass ? 4 : 6) * scale;
         _stackPanel.Margin = new Thickness((useLiquidGlass ? 12 : 6) * scale);
+        */
+        _stackPanel.Spacing = 6 * scale;
+        _stackPanel.Margin = new Thickness(6 * scale);
         _stackPanel.HorizontalAlignment = HorizontalAlignment.Center;
 
         _stackPanel.Children.Clear();
@@ -875,7 +950,8 @@ public class FloatingWindowService
             var rowPanel = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
-                Spacing = (useLiquidGlass ? 4 : 6) * scale,
+                // Spacing = (useLiquidGlass ? 4 : 6) * scale,
+                Spacing = 6 * scale,
                 HorizontalAlignment = HorizontalAlignment.Center
             };
 
@@ -889,23 +965,29 @@ public class FloatingWindowService
                 {
                     Text = string.IsNullOrWhiteSpace(entry.Name) ? "触发" : entry.Name,
                     FontSize = textSize,
-                    FontWeight = useLiquidGlass ? FontWeight.SemiBold : FontWeight.Normal,
+                    // FontWeight = useLiquidGlass ? FontWeight.SemiBold : FontWeight.Normal,
+                    FontWeight = FontWeight.Normal,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center,
                     TextAlignment = TextAlignment.Center,
-                    TextWrapping = useLiquidGlass ? TextWrapping.NoWrap : TextWrapping.Wrap,
-                    TextTrimming = useLiquidGlass ? TextTrimming.CharacterEllipsis : TextTrimming.None,
+                    // TextWrapping = useLiquidGlass ? TextWrapping.NoWrap : TextWrapping.Wrap,
+                    TextWrapping = TextWrapping.Wrap,
+                    // TextTrimming = useLiquidGlass ? TextTrimming.CharacterEllipsis : TextTrimming.None,
+                    TextTrimming = TextTrimming.None,
                     MaxWidth = 100 * scale,
-                    Margin = useLiquidGlass ? default : new Thickness(0, 2 * scale, 0, 0),
+                    // Margin = useLiquidGlass ? default : new Thickness(0, 2 * scale, 0, 0),
+                    Margin = new Thickness(0, 2 * scale, 0, 0),
                     Foreground = buttonForeground
                 };
 
                 var contentPanel = new StackPanel
                 {
-                    Orientation = useLiquidGlass ? Orientation.Horizontal : Orientation.Vertical,
+                    // Orientation = useLiquidGlass ? Orientation.Horizontal : Orientation.Vertical,
+                    Orientation = Orientation.Vertical,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Spacing = useLiquidGlass ? 7 * scale : 2 * scale,
+                    // Spacing = useLiquidGlass ? 7 * scale : 2 * scale,
+                    Spacing = 2 * scale,
                     Children =
                     {
                         iconBlock,
@@ -916,11 +998,16 @@ public class FloatingWindowService
                 var button = new Button
                 {
                     Content = contentPanel,
-                    MinWidth = useLiquidGlass ? 104 * scale : 54 * scale,
-                    MinHeight = useLiquidGlass ? 48 * scale : 52 * scale,
+                    // MinWidth = useLiquidGlass ? 104 * scale : 54 * scale,
+                    MinWidth = 54 * scale,
+                    // MinHeight = useLiquidGlass ? 48 * scale : 52 * scale,
+                    MinHeight = 52 * scale,
+                    /*
                     Padding = useLiquidGlass
                         ? new Thickness(14 * scale, 4 * scale)
                         : new Thickness(6 * scale, 4 * scale),
+                    */
+                    Padding = new Thickness(6 * scale, 4 * scale),
                     Background = Brushes.Transparent,
                     BorderThickness = new Thickness(0),
                     Foreground = buttonForeground,
@@ -928,17 +1015,23 @@ public class FloatingWindowService
                     VerticalContentAlignment = VerticalAlignment.Center
                 };
 
+                /*
                 if (useLiquidGlass)
                 {
                     nameBlock.MaxWidth = 150 * scale;
                 }
+                */
 
                 if (entry.IsRevertStyleActive)
                 {
+                    /*
                     button.Background = useLiquidGlass
                         ? Brushes.Transparent
                         : TryGetButtonPointerOverBrush() ??
                           new SolidColorBrush(Color.FromArgb(80, 255, 255, 255));
+                    */
+                    button.Background = TryGetButtonPointerOverBrush() ??
+                        new SolidColorBrush(Color.FromArgb(80, 255, 255, 255));
 
                     if (_buttonWidthCache.TryGetValue(entry.ButtonId, out var cachedWidth) && cachedWidth > 0)
                     {
@@ -951,6 +1044,7 @@ public class FloatingWindowService
                 }
 
                 Control buttonHost = button;
+                /*
                 if (useLiquidGlass)
                 {
                     button.CornerRadius = new CornerRadius(999);
@@ -966,6 +1060,7 @@ public class FloatingWindowService
                     };
                     buttonHost = glassButton;
                 }
+                */
 
                 if (!entry.IsRevertStyleActive)
                 {
@@ -997,13 +1092,17 @@ public class FloatingWindowService
                 };
 
                 button.Click += (_, _) => entry.TriggerAction();
+                /*
                 if (useLiquidGlass && rowPanel.Children.Count > 0)
                     rowPanel.Children.Add(GlassSeparator(true, scale));
+                */
                 rowPanel.Children.Add(buttonHost);
             }
 
+            /*
             if (useLiquidGlass && _stackPanel.Children.Count > 0)
                 _stackPanel.Children.Add(GlassSeparator(false, scale));
+            */
             _stackPanel.Children.Add(rowPanel);
         }
 
@@ -1113,12 +1212,14 @@ public class FloatingWindowService
             return;
         }
 
+        /*
         // Glass buttons own their press deformation and click. Drag only from the material's
         // empty area or the explicit handle so a click never moves the window.
         if (IsEventFromGlassButton(e.Source))
         {
             return;
         }
+        */
 
         _pointerPressed = true;
         _dragInitiated = false;
@@ -1171,8 +1272,11 @@ public class FloatingWindowService
             }
 
             _dragInitiated = true;
+            /*
             if (!IsLiquidGlassRequested() &&
                 _configHandler.Data.FloatingWindowTheme != AdaptiveBackgroundTheme)
+            */
+            if (_configHandler.Data.FloatingWindowTheme != AdaptiveBackgroundTheme)
             {
                 if (_lastPressedArgs != null)
                 {
@@ -1204,6 +1308,7 @@ public class FloatingWindowService
             return;
         }
 
+        /*
         if (!_isTouchDeviceDetected && IsEventFromGlassButton(e.Source))
         {
             _pointerPressed = false;
@@ -1211,6 +1316,7 @@ public class FloatingWindowService
             _lastPressedArgs = null;
             return;
         }
+        */
 
         UpdateInputMode(e.Pointer.Type);
 
@@ -1261,7 +1367,7 @@ public class FloatingWindowService
         }
 
         _isDraggingWindow = true;
-        UpdateLiquidGlassCaptureLoop();
+        // UpdateLiquidGlassCaptureLoop();
     }
 
     private void EndWindowDragCapture()
@@ -1272,9 +1378,10 @@ public class FloatingWindowService
         }
 
         _isDraggingWindow = false;
-        UpdateLiquidGlassCaptureLoop();
+        // UpdateLiquidGlassCaptureLoop();
     }
 
+    /*
     private Border GlassSeparator(bool vertical, double scale) => new()
     {
         Background = _glassForeground,
@@ -1284,6 +1391,7 @@ public class FloatingWindowService
         Height = vertical ? double.NaN : .75,
         Margin = vertical ? new Thickness(0, 9 * scale) : new Thickness(10 * scale, 0)
     };
+    */
 
     private Border CreateTouchDragHandle(double scale, IBrush foreground)
     {
@@ -1343,6 +1451,7 @@ public class FloatingWindowService
         return false;
     }
 
+    /*
     private static bool IsEventFromGlassButton(object? source)
     {
         if (source is not Visual visual)
@@ -1363,6 +1472,7 @@ public class FloatingWindowService
 
         return false;
     }
+    */
 
 
     private bool IsTouchLikePointer(PointerEventArgs e)

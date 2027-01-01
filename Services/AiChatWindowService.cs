@@ -15,8 +15,11 @@ public sealed class AiChatWindowService(
     MainConfigHandler configHandler,
     SystemToolsNotificationProvider notificationProvider,
     ClassIslandProfileAiService profileAiService,
+    /*
     ClassIslandActionAiService actionAiService,
     MainWindowBackgroundCaptureService backgroundCaptureService)
+    */
+    ClassIslandActionAiService actionAiService)
 {
     private AiChatFloatingWindow? _window;
 
@@ -35,8 +38,11 @@ public sealed class AiChatWindowService(
                     configHandler,
                     notificationProvider,
                     profileAiService,
+                    /*
                     actionAiService,
                     backgroundCaptureService);
+                    */
+                    actionAiService);
                 _window.Closed += Window_OnClosed;
             }
 

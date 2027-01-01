@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
+// using System.ComponentModel;
 using System.Linq;
 using System.Reactive.Linq;
 using System.Threading.Tasks;
@@ -11,7 +11,7 @@ using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
-using Avalonia.Styling;
+// using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using ClassIsland.Shared;
@@ -21,7 +21,7 @@ using SystemTools.Helpers;
 using SystemTools.Models;
 using SystemTools.Services;
 using SystemTools.Shared;
-using SystemTools.Controls.Glass;
+// using SystemTools.Controls.Glass;
 
 namespace SystemTools.Views;
 
@@ -33,6 +33,7 @@ public partial class AiChatFloatingWindow : Window
     private bool _isAtConversationBottom = true;
     private AiConversation? _displayedConversation;
     private readonly IDisposable _windowStateSubscription;
+    /*
     private readonly MainConfigHandler _configHandler;
     private readonly GlassCapture _glassCapture;
 
@@ -63,6 +64,7 @@ public partial class AiChatFloatingWindow : Window
             ref _isClassicConversationSurfaceVisible,
             value);
     }
+    */
 
     public AiChatFloatingWindow()
         : this(
@@ -74,8 +76,11 @@ public partial class AiChatFloatingWindow : Window
             IAppHost.GetService<MainConfigHandler>(),
             IAppHost.GetService<SystemToolsNotificationProvider>(),
             IAppHost.GetService<ClassIslandProfileAiService>(),
+            /*
             IAppHost.GetService<ClassIslandActionAiService>(),
             IAppHost.GetService<MainWindowBackgroundCaptureService>())
+            */
+            IAppHost.GetService<ClassIslandActionAiService>())
     {
     }
 
@@ -88,12 +93,17 @@ public partial class AiChatFloatingWindow : Window
         MainConfigHandler configHandler,
         SystemToolsNotificationProvider notificationProvider,
         ClassIslandProfileAiService profileAiService,
+        /*
         ClassIslandActionAiService actionAiService,
         MainWindowBackgroundCaptureService backgroundCaptureService)
+        */
+        ClassIslandActionAiService actionAiService)
     {
+        /*
         _configHandler = configHandler;
         _glassCapture = new GlassCapture(backgroundCaptureService, light =>
             RequestedThemeVariant = light ? ThemeVariant.Light : ThemeVariant.Dark);
+        */
         ViewModel = new AiChatSettingsViewModel(
             store,
             aiService,
@@ -110,9 +120,11 @@ public partial class AiChatFloatingWindow : Window
         InitializeComponent();
         _displayedConversation = ViewModel.SelectedConversation;
         ViewModel.ConversationContentChanged += ViewModel_OnConversationContentChanged;
+        /*
         _configHandler.Data.PropertyChanged += Config_OnPropertyChanged;
         ActualThemeVariantChanged += OnThemeChanged;
         ApplyLiquidGlassAppearance();
+        */
         _windowStateSubscription = this.GetPropertyChangedObservable(WindowStateProperty).Subscribe(_ =>
         {
             if (WindowState == WindowState.Normal)
@@ -141,6 +153,7 @@ public partial class AiChatFloatingWindow : Window
         Activate();
     }
 
+    /*
     private void OnThemeChanged(object? sender, EventArgs e) => ApplyLiquidGlassAppearance();
 
     private void Config_OnPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -173,6 +186,7 @@ public partial class AiChatFloatingWindow : Window
         if (TransparencyLevelHint.Count != 1 || TransparencyLevelHint[0] != hint)
             TransparencyLevelHint = new[] { hint };
     }
+    */
 
     private async void SendButton_OnClick(object? sender, RoutedEventArgs e)
     {
@@ -708,9 +722,11 @@ public partial class AiChatFloatingWindow : Window
         if (!_isDisposed)
         {
             _isDisposed = true;
+            /*
             _glassCapture.Stop();
             _configHandler.Data.PropertyChanged -= Config_OnPropertyChanged;
             ActualThemeVariantChanged -= OnThemeChanged;
+            */
             ViewModel.ConversationContentChanged -= ViewModel_OnConversationContentChanged;
             ViewModel.StopGeneration();
             ViewModel.Dispose();

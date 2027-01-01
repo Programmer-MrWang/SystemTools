@@ -1,3 +1,4 @@
+/* 液态玻璃已停用，保留实现供后续维护。
 using System;
 using System.Diagnostics;
 using Avalonia;
@@ -313,3 +314,4 @@ public sealed class GlassButton : Decorator
         if (_framePending) host.RequestAnimationFrame(Tick);
     }
 }
+*/

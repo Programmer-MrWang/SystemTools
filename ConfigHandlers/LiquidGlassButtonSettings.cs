@@ -1,3 +1,4 @@
+/* 液态玻璃已停用，保留实现供后续维护。
 using System;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
@@ -51,3 +52,4 @@ public sealed class LiquidGlassButtonSettings : INotifyPropertyChanged
     private static double Clamp(double value, double minimum, double maximum) =>
         double.IsFinite(value) ? Math.Clamp(value, minimum, maximum) : minimum;
 }
+*/

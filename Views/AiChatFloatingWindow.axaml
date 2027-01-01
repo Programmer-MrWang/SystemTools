@@ -5,7 +5,7 @@
         xmlns:controls="clr-namespace:SystemTools.Controls"
         xmlns:helpers="clr-namespace:ClassIsland.Core.Helpers;assembly=ClassIsland.Core"
         xmlns:mdxaml="https://github.com/whistyun/Markdown.Avalonia"
-        xmlns:lg="clr-namespace:SystemTools.Controls.Glass"
+
         x:CompileBindings="False"
         Title="SystemTools - AI 对话"
         Width="820"
@@ -17,7 +17,7 @@
         SystemDecorations="None"
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaTitleBarHeightHint="0"
-        TransparencyLevelHint="Transparent"
+        TransparencyLevelHint="AcrylicBlur"
         Background="Transparent">
     <Window.Styles>
         <StyleInclude Source="avares://ClassIsland.Core/Themes/RichTextStyles.axaml" />
@@ -29,19 +29,19 @@
                     <SolidColorBrush x:Key="AiChatWindowBackgroundBrush" Color="#80FFFFFF" />
                     <SolidColorBrush x:Key="AiChatSurfaceBrush" Color="#C2C9D1" />
                     <SolidColorBrush x:Key="AiChatSurfaceForegroundBrush" Color="#141619" />
-                    <SolidColorBrush x:Key="AiChatGlassSurfaceBrush" Color="#6BFFFFFF" />
+                    <!-- <SolidColorBrush x:Key="AiChatGlassSurfaceBrush" Color="#6BFFFFFF" /> -->
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Dark">
                     <SolidColorBrush x:Key="AiChatWindowBackgroundBrush" Color="#80000000" />
                     <SolidColorBrush x:Key="AiChatSurfaceBrush" Color="#4D5155" />
                     <SolidColorBrush x:Key="AiChatSurfaceForegroundBrush" Color="#FFFEFA" />
-                    <SolidColorBrush x:Key="AiChatGlassSurfaceBrush" Color="#65060606" />
+                    <!-- <SolidColorBrush x:Key="AiChatGlassSurfaceBrush" Color="#65060606" /> -->
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Default">
                     <SolidColorBrush x:Key="AiChatWindowBackgroundBrush" Color="#80FFFFFF" />
                     <SolidColorBrush x:Key="AiChatSurfaceBrush" Color="#C2C9D1" />
                     <SolidColorBrush x:Key="AiChatSurfaceForegroundBrush" Color="#141619" />
-                    <SolidColorBrush x:Key="AiChatGlassSurfaceBrush" Color="#6BFFFFFF" />
+                    <!-- <SolidColorBrush x:Key="AiChatGlassSurfaceBrush" Color="#6BFFFFFF" /> -->
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
         </ResourceDictionary>
@@ -56,9 +56,12 @@
                 ClipToBounds="True"
                 IsHitTestVisible="False" />
 
+        <!-- xmlns:lg="clr-namespace:SystemTools.Controls.Glass" -->
+        <!--
         <lg:GlassSurface x:Name="LiquidGlassSurface"
                          IsVisible="False"
                          IsHitTestVisible="False" />
+        -->
 
         <Border x:Name="RootBorder"
                 CornerRadius="12"
@@ -131,12 +134,14 @@
                                                     Spacing="2">
                                             <Grid>
                                                 <Border CornerRadius="6"
-                                                        Background="{DynamicResource AccentFillColorSecondaryBrush}"
-                                                        IsVisible="{Binding IsClassicConversationSurfaceVisible, RelativeSource={RelativeSource AncestorType=Window}}" />
+                                                        Background="{DynamicResource AccentFillColorSecondaryBrush}" />
+                                                <!-- IsVisible="{Binding IsClassicConversationSurfaceVisible, RelativeSource={RelativeSource AncestorType=Window}}" -->
+                                                <!--
                                                 <Border CornerRadius="19" IsHitTestVisible="False"
                                                         IsVisible="{Binding IsLiquidGlassContentVisible, RelativeSource={RelativeSource AncestorType=Window}}"
                                                         BorderBrush="#42FFFFFF" BorderThickness="1"
                                                         Background="{DynamicResource AiChatGlassSurfaceBrush}" />
+                                                -->
                                                 <Border Padding="12,9"
                                                         CornerRadius="6"
                                                         Background="Transparent">
@@ -253,8 +258,8 @@
                                         <Grid IsVisible="{Binding IsAssistant}"
                                               HorizontalAlignment="Stretch">
                                             <Border CornerRadius="6"
-                                                    Background="{DynamicResource AiChatSurfaceBrush}"
-                                                    IsVisible="{Binding IsClassicConversationSurfaceVisible, RelativeSource={RelativeSource AncestorType=Window}}" />
+                                                    Background="{DynamicResource AiChatSurfaceBrush}" />
+                                            <!-- IsVisible="{Binding IsClassicConversationSurfaceVisible, RelativeSource={RelativeSource AncestorType=Window}}" -->
 
                                             <Border Padding="14,10"
                                                     CornerRadius="6"
@@ -342,12 +347,14 @@
                     <Border CornerRadius="6"
                             BorderThickness="1"
                             BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
-                            Background="{DynamicResource AiChatSurfaceBrush}"
-                            IsVisible="{Binding IsClassicConversationSurfaceVisible, RelativeSource={RelativeSource AncestorType=Window}}" />
+                            Background="{DynamicResource AiChatSurfaceBrush}" />
+                    <!-- IsVisible="{Binding IsClassicConversationSurfaceVisible, RelativeSource={RelativeSource AncestorType=Window}}" -->
+                    <!--
                     <Border CornerRadius="19" IsHitTestVisible="False"
                             IsVisible="{Binding IsLiquidGlassContentVisible, RelativeSource={RelativeSource AncestorType=Window}}"
                             BorderBrush="#42FFFFFF" BorderThickness="1"
                             Background="{DynamicResource AiChatGlassSurfaceBrush}" />
+                    -->
                     <Border Padding="14,10"
                             CornerRadius="16"
                             Background="Transparent">

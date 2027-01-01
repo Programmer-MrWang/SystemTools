@@ -204,6 +204,7 @@
                                        Description="设置悬浮窗外观"
                                        IsExpanded="False">
 
+                <!--
                 <controls:SettingsExpanderItem IconSource="{ci:FluentIconSource &#xF4A3;}"
                                                Content="悬浮窗样式"
                                                Description="液态玻璃在本机采样窗口下的画面，录屏可能看不到悬浮窗。取景不可用时显示素色衬底。">
@@ -321,6 +322,7 @@
                         </StackPanel>
                     </controls:SettingsExpanderItem.Footer>
                 </controls:SettingsExpanderItem>
+                -->
 
                 <controls:SettingsExpanderItem IconSource="{ci:FluentIconSource &#xE10B;}"
                                                Content="悬浮窗缩放"
@@ -404,11 +406,11 @@
 
                 <controls:SettingsExpanderItem IconSource="{ci:FluentIconSource &#xE5CB;}"
                                                Content="主题"
-                                               Description="跟随模式下，玻璃根据背景明暗切换前景色。经典样式仅在选择自适应背景时采样。">
+                                               Description="自适应背景会定期取色，悬浮窗可能不会出现在录屏中。">
                     <controls:SettingsExpanderItem.Footer>
                         <ComboBox SelectedIndex="{Binding ViewModel.Settings.FloatingWindowTheme, Mode=TwoWay}">
                             <ComboBoxItem>
-                                <ci:IconText Glyph="&#xE5CB;" Text="跟随（玻璃自动适配）" />
+                                <ci:IconText Glyph="&#xE5CB;" Text="跟随 ClassIsland" />
                             </ComboBoxItem>
                             <ComboBoxItem>
                                 <ci:IconText Glyph="&#xF465;" Text="明亮" />

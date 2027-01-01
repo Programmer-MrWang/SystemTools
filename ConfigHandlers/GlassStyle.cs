@@ -1,3 +1,4 @@
+/* 液态玻璃已停用，保留实现供后续维护。
 namespace SystemTools.ConfigHandlers;
 
 internal static class GlassStyle
@@ -9,3 +10,4 @@ internal static class GlassStyle
     public static int Normalize(int value, bool allowEdge) =>
         value == Optical || (allowEdge && value == 2) ? Optical : Classic;
 }
+*/

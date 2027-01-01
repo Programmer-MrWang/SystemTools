@@ -1,3 +1,4 @@
+/* 液态玻璃已停用，保留实现供后续维护。
 using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -300,3 +301,4 @@ internal sealed class GlassCapture(MainWindowBackgroundCaptureService service, A
         public void Dispose() => _source?.Dispose();
     }
 }
+*/

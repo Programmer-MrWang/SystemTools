@@ -25,6 +25,7 @@
                 <Label VerticalAlignment="Center" FontSize="28">插件调试</Label>
             </StackPanel>
             
+            <!--
             <ci:IconText Glyph="&#xE7D7;" Text="液态玻璃" Margin="0 4 0 4" />
             <controls:SettingsExpander Header="AI 对话窗" Description="文字与语音对话共用光学参数，语音浮层沿用主界面圆角。">
                 <controls:SettingsExpanderItem Content="圆角半径" Description="玻璃表面的圆角大小。">
@@ -69,6 +70,7 @@
                     </controls:SettingsExpanderItem.Footer>
                 </controls:SettingsExpanderItem>
             </controls:SettingsExpander>
+            -->
 
             <ci:IconText Glyph="&#xEDBF;" Text="外观测试" Margin="0 8 0 4" />
             <controls:SettingsExpander Header="调试语音唤醒 AI"

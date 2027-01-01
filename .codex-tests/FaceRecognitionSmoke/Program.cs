@@ -784,8 +784,29 @@ internal static class Program
                 $"[{id}] low-risk action must not require auth or be blocked by DisableSettingsEditing");
         }
 
-        // 6. Simulate/AltF4/unknown third-party actions
-        string[] otherIds = ["SystemTools.SimulateKeyCombination", "SystemTools.AltF4", "thirdparty.danger"];
+        // 6. High-risk input/window simulation actions require Admin
+        string[] highRiskInputIds =
+        [
+            "SystemTools.SimulateKeyCombination",
+            "SystemTools.SimulateKeyboard",
+            "SystemTools.SimulateMouse",
+            "SystemTools.ClickSimulation",
+            "SystemTools.TypeContent",
+            "SystemTools.AltF4",
+            "SystemTools.WindowOperation",
+            "SystemTools.EnterKey"
+        ];
+        foreach (var id in highRiskInputIds)
+        {
+            var dec = AiActionSecurityPolicy.EvaluateAction(id, false, openPolicy, withLock);
+            Assert(!dec.IsBlocked && dec.RequiredAuthorizeLevel == ClassIsland.Shared.Enums.AuthorizeLevel.Admin && dec.RequiresHostAuthorization,
+                $"[{id}] must require Admin authorization");
+            Assert(AiActionSecurityPolicy.EvaluateAction(id, true, lockSettingsPolicy, withLock).IsBlocked,
+                $"[{id}] managed+DisableSettingsEditing must block");
+        }
+
+        // 7. Shortcut keys & unknown third-party actions follow EditSettingsAuthorizeLevel
+        string[] otherIds = ["SystemTools.CtrlZ", "SystemTools.AltTab", "SystemTools.EscKey", "SystemTools.F11Key", "thirdparty.danger"];
         foreach (var id in otherIds)
         {
             var dec = AiActionSecurityPolicy.EvaluateAction(id, false, openPolicy, withLock);

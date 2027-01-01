@@ -20,6 +20,7 @@ using ClassIsland.Core.Models.Automation;
 using ClassIsland.Shared;
 using ClassIsland.Shared.Enums;
 using ClassIsland.Shared.Models.Automation;
+using ClassIsland.Shared.Models.Management;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -166,14 +167,6 @@ public sealed class ClassIslandActionAiService
             """))
     ];
 
-    private static readonly IReadOnlyList<AiToolDefinition> RoutedActionTools = ActionTools
-        .Where(tool => tool.Name == ExecuteActionsToolName)
-        .ToArray();
-
-    private static readonly IReadOnlyList<AiToolDefinition> RoutedAppSettingsTools = ActionTools
-        .Where(tool => tool.Name is ListAppSettingsToolName or ExecuteActionsToolName)
-        .ToArray();
-
     private static readonly PropertyInfo? ActionInfoSettingsTypeProperty = typeof(ActionInfo).GetProperty(
         "SettingsType",
         BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
@@ -193,15 +186,16 @@ public sealed class ClassIslandActionAiService
         "请",
         "给我",
         "执行",
-        "运行",
-        "操作",
+        "操作"
+    ];
+
+    private static readonly string[] PositiveLaunchPrefixes =
+    [
         "打开",
-        "关闭",
+        "开启",
+        "启动",
         "启用",
-        "禁用",
-        "切换",
-        "显示",
-        "隐藏"
+        "显示"
     ];
 
     private static readonly string[] LocalRouteSuffixes =
@@ -219,11 +213,73 @@ public sealed class ClassIslandActionAiService
         "同时",
         "接着",
         "之后再",
-        "再帮我"
+        "再帮我",
+        "顺便",
+        "顺带",
+        "再把",
+        "并把",
+        "，再",
+        ",再",
+        "而且",
+        "还有",
+        "另外"
+    ];
+
+    private static readonly string[] QuestionTerms =
+    [
+        "什么",
+        "怎么",
+        "如何",
+        "为什么",
+        "为何",
+        "多少",
+        "解释",
+        "原理",
+        "过程",
+        "区别",
+        "概念",
+        "定义",
+        "公式",
+        "计算",
+        "翻译",
+        "写一篇",
+        "分析",
+        "介绍",
+        "吗",
+        "呢"
+    ];
+
+    private static readonly string[] ReverseOrNegationTerms =
+    [
+        "不要",
+        "不用",
+        "不必",
+        "别",
+        "勿",
+        "不",
+        "没",
+        "取消",
+        "关闭",
+        "关掉",
+        "关上",
+        "关了",
+        "停止",
+        "停掉",
+        "停下",
+        "退出",
+        "隐藏",
+        "收起",
+        "禁用",
+        "撤回",
+        "撤销",
+        "禁止"
     ];
 
     private readonly IActionService _actionService;
-    private readonly IManagementService _managementService;
+    private readonly IManagementService? _managementService;
+    private readonly Func<bool> _isManagementEnabled;
+    private readonly Func<ManagementPolicy> _getPolicy;
+    private readonly Func<ManagementCredentialConfig> _getCredentialConfig;
     private readonly ILogger<ClassIslandActionAiService> _logger;
     private readonly object _cacheGate = new();
     private ActionCatalogSnapshot? _actionCatalogSnapshot;
@@ -234,24 +290,39 @@ public sealed class ClassIslandActionAiService
         IActionService actionService,
         IManagementService managementService,
         ILogger<ClassIslandActionAiService> logger)
+        : this(
+            actionService,
+            () => managementService.IsManagementEnabled,
+            () => managementService.Policy,
+            () => managementService.CredentialConfig,
+            logger,
+            managementService)
+    {
+    }
+
+    internal ClassIslandActionAiService(
+        IActionService actionService,
+        Func<bool> isManagementEnabled,
+        Func<ManagementPolicy> getPolicy,
+        Func<ManagementCredentialConfig> getCredentialConfig,
+        ILogger<ClassIslandActionAiService> logger,
+        IManagementService? managementService = null)
     {
         _actionService = actionService;
-        _managementService = managementService;
+        _isManagementEnabled = isManagementEnabled;
+        _getPolicy = getPolicy;
+        _getCredentialConfig = getCredentialConfig;
         _logger = logger;
+        _managementService = managementService;
     }
 
     public IReadOnlyList<AiToolDefinition> Tools => ActionTools;
 
     public IReadOnlyList<AiToolDefinition> GetToolsForRoute(LocalActionRoute? route)
     {
-        if (route is null)
-        {
-            return ActionTools;
-        }
-
-        return route.RequiresAppSettingsLookup
-            ? RoutedAppSettingsTools
-            : RoutedActionTools;
+        // 本地路由仅作预热候选提示，保留完整工具集以免误命中或复合指令锁死模型。
+        _ = route;
+        return ActionTools;
     }
 
     public void StartWarmup()
@@ -356,9 +427,9 @@ public sealed class ClassIslandActionAiService
         var allActions = catalog.Actions
             .Where(action => !AiActionSecurityPolicy.EvaluateAction(
                 action.Id,
-                _managementService.IsManagementEnabled,
-                _managementService.Policy,
-                _managementService.CredentialConfig).IsBlocked)
+                _isManagementEnabled(),
+                _getPolicy(),
+                _getCredentialConfig()).IsBlocked)
             .Select(action => new
             {
                 id = action.Id,
@@ -422,9 +493,9 @@ public sealed class ClassIslandActionAiService
             {
                 var decision = AiActionSecurityPolicy.EvaluateAction(
                     id,
-                    _managementService.IsManagementEnabled,
-                    _managementService.Policy,
-                    _managementService.CredentialConfig);
+                    _isManagementEnabled(),
+                    _getPolicy(),
+                    _getCredentialConfig());
                 if (decision.IsBlocked)
                 {
                     throw new InvalidOperationException(decision.BlockReason);
@@ -456,9 +527,9 @@ public sealed class ClassIslandActionAiService
 
         var settingsDecision = AiActionSecurityPolicy.EvaluateAction(
             AppSettingsActionId,
-            _managementService.IsManagementEnabled,
-            _managementService.Policy,
-            _managementService.CredentialConfig);
+            _isManagementEnabled(),
+            _getPolicy(),
+            _getCredentialConfig());
         if (settingsDecision.IsBlocked)
         {
             return SerializeToolResult("error", settingsDecision.BlockReason!);
@@ -539,9 +610,9 @@ public sealed class ClassIslandActionAiService
             .ToArray();
         var securityDecision = AiActionSecurityPolicy.EvaluateBatch(
             preparedActions.Select(action => action.Id),
-            _managementService.IsManagementEnabled,
-            _managementService.Policy,
-            _managementService.CredentialConfig);
+            _isManagementEnabled(),
+            _getPolicy(),
+            _getCredentialConfig());
         if (securityDecision.IsBlocked)
         {
             return SerializeToolResult("error", securityDecision.BlockReason!);
@@ -568,10 +639,12 @@ public sealed class ClassIslandActionAiService
         cancellationToken.ThrowIfCancellationRequested();
         if (securityDecision.RequiredAuthorizeLevel != AuthorizeLevel.None)
         {
-            var hostAuthorized = await AiActionSecurityPolicy.AuthorizeOnUiThreadAsync(
-                _managementService,
-                securityDecision.RequiredAuthorizeLevel,
-                cancellationToken);
+            var hostAuthorized = _managementService is null
+                ? !AiActionSecurityPolicy.HasAnyCredentialConfigured(_getCredentialConfig())
+                : await AiActionSecurityPolicy.AuthorizeOnUiThreadAsync(
+                    _managementService,
+                    securityDecision.RequiredAuthorizeLevel,
+                    cancellationToken);
             if (!hostAuthorized)
             {
                 _logger.LogWarning(
@@ -640,6 +713,11 @@ public sealed class ClassIslandActionAiService
             return null;
         }
 
+        if (IsQuestionOrExplanationRequest(userInput))
+        {
+            return null;
+        }
+
         var catalog = GetActionCatalogSnapshot();
         var normalizedInput = NormalizeRouteText(userInput);
         var normalizedCommand = NormalizeCommandText(userInput);
@@ -650,23 +728,26 @@ public sealed class ClassIslandActionAiService
 
         var exactMatches = catalog.Actions
             .SelectMany(action => action.RouteKeywords
-                .Where(keyword => keyword.Normalized == normalizedCommand ||
-                                  keyword.Normalized == normalizedInput)
+                .Where(keyword => IsSafeExactMatch(normalizedInput, normalizedCommand, keyword))
                 .Select(keyword => new RouteMatch(action, keyword, true)))
             .ToArray();
-        if (exactMatches.Length == 0 && MultipleActionConnectors.Any(userInput.Contains))
+        if (exactMatches.Length == 0)
         {
-            return null;
+            if (normalizedInput.Length > 40 || MultipleActionConnectors.Any(userInput.Contains))
+            {
+                return null;
+            }
         }
 
         var matches = exactMatches.Length > 0
             ? exactMatches
             : catalog.Actions
                 .SelectMany(action => action.RouteKeywords
-                    .Where(keyword => keyword.Normalized.Length >= 2 &&
+                    .Where(keyword => keyword.Normalized.Length >= 4 &&
                                       normalizedInput.Contains(
                                           keyword.Normalized,
-                                          StringComparison.Ordinal))
+                                          StringComparison.Ordinal) &&
+                                      !HasConflictingIntentInRemainder(normalizedInput, keyword.Normalized))
                     .Select(keyword => new RouteMatch(action, keyword, false)))
                 .ToArray();
         var matchedActions = matches
@@ -682,9 +763,9 @@ public sealed class ClassIslandActionAiService
             .First();
         var routeDecision = AiActionSecurityPolicy.EvaluateAction(
             bestMatch.Action.Id,
-            _managementService.IsManagementEnabled,
-            _managementService.Policy,
-            _managementService.CredentialConfig);
+            _isManagementEnabled(),
+            _getPolicy(),
+            _getCredentialConfig());
         if (routeDecision.IsBlocked)
         {
             return null;
@@ -1674,8 +1755,8 @@ public sealed class ClassIslandActionAiService
             marker = "LOCAL_ACTION_ROUTE",
             trustedLocalMetadata = true,
             instruction = action.Id == AppSettingsActionId && appSettingNames.Count == 0
-                ? $"本地路由器已唯一匹配并读取该行动契约。不要再调用 {ListActionsToolName} 或 {DescribeActionsToolName}；请调用 {ListAppSettingsToolName} 查找属性后执行。"
-                : $"本地路由器已唯一匹配并读取行动契约。不要再调用 {ListActionsToolName}、{DescribeActionsToolName} 或重复查询已给出的应用设置属性；可直接构造 {ExecuteActionsToolName}。",
+                ? $"本地路由器预匹配了以下候选行动契约。仅当用户意图确为该单一行动时，可直接复用并调用 {ListAppSettingsToolName} 后执行；若用户实际在提问、修改档案或需要其他/多项行动，请忽略本提示并正常回答或调用 {ListActionsToolName}。"
+                : $"本地路由器预匹配了以下候选行动契约。仅当用户意图确为该单一行动时，可直接复用并构造 {ExecuteActionsToolName}；若用户实际在提问、修改档案或需要其他/多项行动，请忽略本提示并正常回答或调用 {ListActionsToolName}。",
             action = action.Description.Value,
             matchedMenuVariant = new
             {
@@ -1701,6 +1782,96 @@ public sealed class ClassIslandActionAiService
             valueOptions = setting.ValueOptions,
             suggestedValues
         };
+    }
+
+    private static bool IsQuestionOrExplanationRequest(string userInput)
+    {
+        if (userInput.Contains('?') || userInput.Contains('？'))
+        {
+            return true;
+        }
+
+        return QuestionTerms.Any(term => userInput.Contains(term, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool IsSafeExactMatch(
+        string normalizedInput,
+        string normalizedCommand,
+        RouteKeyword keyword)
+    {
+        if (keyword.Normalized == normalizedInput || keyword.Normalized == normalizedCommand)
+        {
+            return !HasReverseOrNegationInRemainder(normalizedInput, keyword.Normalized);
+        }
+
+        if (StartsWithReverseOrNegationTerm(keyword.Normalized))
+        {
+            return false;
+        }
+
+        var positiveStripped = StripSinglePositivePrefix(normalizedCommand);
+        if (positiveStripped == keyword.Normalized)
+        {
+            return !HasReverseOrNegationInRemainder(normalizedInput, keyword.Normalized);
+        }
+
+        return false;
+    }
+
+    private static string StripSinglePositivePrefix(string normalizedCommand)
+    {
+        foreach (var prefix in PositiveLaunchPrefixes)
+        {
+            if (normalizedCommand.StartsWith(prefix, StringComparison.Ordinal) &&
+                normalizedCommand.Length > prefix.Length)
+            {
+                return normalizedCommand[prefix.Length..];
+            }
+        }
+
+        return normalizedCommand;
+    }
+
+    private static bool StartsWithReverseOrNegationTerm(string normalizedKeyword)
+    {
+        return ReverseOrNegationTerms.Any(term =>
+            normalizedKeyword.StartsWith(term, StringComparison.Ordinal));
+    }
+
+    private static bool HasConflictingIntentInRemainder(string normalizedInput, string normalizedKeyword)
+    {
+        var matchIndex = normalizedInput.IndexOf(normalizedKeyword, StringComparison.Ordinal);
+        if (matchIndex < 0)
+        {
+            return true;
+        }
+
+        var remainder = normalizedInput.Remove(matchIndex, normalizedKeyword.Length);
+        if (ReverseOrNegationTerms.Any(term => remainder.Contains(term, StringComparison.Ordinal)))
+        {
+            return true;
+        }
+
+        if (StartsWithReverseOrNegationTerm(normalizedKeyword) &&
+            PositiveLaunchPrefixes.Any(prefix => remainder.Contains(prefix, StringComparison.Ordinal)))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasReverseOrNegationInRemainder(string normalizedInput, string normalizedKeyword)
+    {
+        var matchIndex = normalizedInput.IndexOf(normalizedKeyword, StringComparison.Ordinal);
+        if (matchIndex < 0)
+        {
+            return true;
+        }
+
+        var remainder = normalizedInput.Remove(matchIndex, normalizedKeyword.Length);
+        return ReverseOrNegationTerms.Any(term =>
+            remainder.Contains(term, StringComparison.Ordinal));
     }
 
     private static string NormalizeCommandText(string value)

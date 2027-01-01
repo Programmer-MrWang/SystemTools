@@ -159,8 +159,13 @@ public sealed class ClassIslandProfileAiService
         nameof(Profile.OrderedSchedules)
     ];
 
-    private readonly IProfileService _profileService;
-    private readonly IManagementService _managementService;
+    private readonly Func<Profile> _getProfile;
+    private readonly Func<string> _getCurrentProfilePath;
+    private readonly Action _saveProfile;
+    private readonly IManagementService? _managementService;
+    private readonly Func<bool> _isManagementEnabled;
+    private readonly Func<ClassIsland.Shared.Models.Management.ManagementPolicy> _getPolicy;
+    private readonly Func<ClassIsland.Shared.Models.Management.ManagementCredentialConfig> _getCredentialConfig;
     private readonly ILogger<ClassIslandProfileAiService> _logger;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
 
@@ -168,10 +173,36 @@ public sealed class ClassIslandProfileAiService
         IProfileService profileService,
         IManagementService managementService,
         ILogger<ClassIslandProfileAiService> logger)
+        : this(
+            () => profileService.Profile,
+            () => profileService.CurrentProfilePath,
+            profileService.SaveProfile,
+            () => managementService.IsManagementEnabled,
+            () => managementService.Policy,
+            () => managementService.CredentialConfig,
+            logger,
+            managementService)
     {
-        _profileService = profileService;
-        _managementService = managementService;
+    }
+
+    internal ClassIslandProfileAiService(
+        Func<Profile> getProfile,
+        Func<string> getCurrentProfilePath,
+        Action saveProfile,
+        Func<bool> isManagementEnabled,
+        Func<ClassIsland.Shared.Models.Management.ManagementPolicy> getPolicy,
+        Func<ClassIsland.Shared.Models.Management.ManagementCredentialConfig> getCredentialConfig,
+        ILogger<ClassIslandProfileAiService> logger,
+        IManagementService? managementService = null)
+    {
+        _getProfile = getProfile;
+        _getCurrentProfilePath = getCurrentProfilePath;
+        _saveProfile = saveProfile;
+        _isManagementEnabled = isManagementEnabled;
+        _getPolicy = getPolicy;
+        _getCredentialConfig = getCredentialConfig;
         _logger = logger;
+        _managementService = managementService;
     }
 
     public IReadOnlyList<AiToolDefinition> Tools => ProfileTools;
@@ -206,21 +237,23 @@ public sealed class ClassIslandProfileAiService
 
     private string ReadCurrentProfile()
     {
-        var profileJson = SerializeProfile(_profileService.Profile);
+        var profileJson = SerializeProfile(_getProfile());
         var revision = ComputeRevision(profileJson);
+        var policy = _getPolicy();
+        var isManagementEnabled = _isManagementEnabled();
         var document = new JsonObject
         {
             ["status"] = "success",
-            ["profileFileName"] = _profileService.CurrentProfilePath,
-            ["isManagementProfile"] = _managementService.IsManagementEnabled,
-            ["isWritableByAi"] = !_managementService.IsManagementEnabled &&
-                                 !_managementService.Policy.DisableProfileEditing,
+            ["profileFileName"] = _getCurrentProfilePath(),
+            ["isManagementProfile"] = isManagementEnabled,
+            ["isWritableByAi"] = !isManagementEnabled &&
+                                 !policy.DisableProfileEditing,
             ["writeRestrictions"] = new JsonObject
             {
-                ["profileEditingDisabled"] = _managementService.Policy.DisableProfileEditing,
-                ["classPlanEditingDisabled"] = _managementService.Policy.DisableProfileClassPlanEditing,
-                ["timeLayoutEditingDisabled"] = _managementService.Policy.DisableProfileTimeLayoutEditing,
-                ["subjectEditingDisabled"] = _managementService.Policy.DisableProfileSubjectsEditing
+                ["profileEditingDisabled"] = policy.DisableProfileEditing,
+                ["classPlanEditingDisabled"] = policy.DisableProfileClassPlanEditing,
+                ["timeLayoutEditingDisabled"] = policy.DisableProfileTimeLayoutEditing,
+                ["subjectEditingDisabled"] = policy.DisableProfileSubjectsEditing
             },
             ["revision"] = revision,
             ["formatGuide"] = ProfileFormatGuide,
@@ -234,12 +267,12 @@ public sealed class ClassIslandProfileAiService
         Func<ProfileModificationPreview, Task<bool>> confirmModificationAsync,
         CancellationToken cancellationToken)
     {
-        if (_managementService.IsManagementEnabled)
+        if (_isManagementEnabled())
         {
             return SerializeToolResult("error", "当前是集控档案。为避免绕过集控策略，AI 不允许写入该档案。");
         }
 
-        if (_managementService.Policy.DisableProfileEditing)
+        if (_getPolicy().DisableProfileEditing)
         {
             return SerializeToolResult("error", "ClassIsland 管理策略已禁止档案编辑。");
         }
@@ -263,10 +296,12 @@ public sealed class ClassIslandProfileAiService
             cancellationToken.ThrowIfCancellationRequested();
             if (preview.RequiredAuthorizeLevel != AuthorizeLevel.None)
             {
-                var hostAuthorized = await AiActionSecurityPolicy.AuthorizeOnUiThreadAsync(
-                    _managementService,
-                    preview.RequiredAuthorizeLevel,
-                    cancellationToken);
+                var hostAuthorized = _managementService is null
+                    ? !AiActionSecurityPolicy.HasAnyCredentialConfigured(_getCredentialConfig())
+                    : await AiActionSecurityPolicy.AuthorizeOnUiThreadAsync(
+                        _managementService,
+                        preview.RequiredAuthorizeLevel,
+                        cancellationToken);
                 if (!hostAuthorized)
                 {
                     _logger.LogWarning(
@@ -313,7 +348,7 @@ public sealed class ClassIslandProfileAiService
 
     private ProfileModificationPreview CreatePreview(ProfilePatchRequest request)
     {
-        var originalJson = SerializeProfile(_profileService.Profile);
+        var originalJson = SerializeProfile(_getProfile());
         var currentRevision = ComputeRevision(originalJson);
         if (!string.Equals(request.BaseRevision, currentRevision, StringComparison.Ordinal))
         {
@@ -326,18 +361,17 @@ public sealed class ClassIslandProfileAiService
                           ?? throw new InvalidDataException("无法创建档案修改副本。");
         MarkOriginalTimePoints(patchedRoot);
 
-        var deferredClassOperations = request.Operations
-            .Where(IsDeferredClassOperation)
-            .ToArray();
-        foreach (var operation in request.Operations.Where(operation => !IsDeferredClassOperation(operation)))
+        var (preAlignOperations, postAlignOperations) = PartitionPatchOperations(request.Operations);
+        foreach (var operation in preAlignOperations)
         {
             EnsureSupportedTimeLayoutOperation(originalRoot, operation);
             ApplyPatchOperation(patchedRoot, operation);
         }
 
         AlignPatchedClassLists(originalRoot, patchedRoot);
-        foreach (var operation in deferredClassOperations)
+        foreach (var operation in postAlignOperations)
         {
+            EnsureSupportedTimeLayoutOperation(originalRoot, operation);
             ApplyPatchOperation(patchedRoot, operation);
         }
         var timePointOrigins = CaptureTimePointOrigins(patchedRoot);
@@ -345,12 +379,12 @@ public sealed class ClassIslandProfileAiService
 
         var candidate = patchedRoot.Deserialize<Profile>(ProfileJsonOptions)
                         ?? throw new InvalidDataException("修改结果无法反序列化为 ClassIsland 档案。");
-        if (candidate.Id != _profileService.Profile.Id)
+        if (candidate.Id != _getProfile().Id)
         {
             throw new InvalidDataException("不允许 AI 修改当前档案的 Id。");
         }
 
-        EnsureAttachedObjectsPreserved(_profileService.Profile, candidate, timePointOrigins);
+        EnsureAttachedObjectsPreserved(_getProfile(), candidate, timePointOrigins);
         ValidateProfile(candidate);
         var normalizedCandidateRoot = JsonSerializer.SerializeToNode(candidate, ProfileJsonOptions) as JsonObject
                                       ?? throw new InvalidDataException("无法序列化修改后的 ClassIsland 档案。");
@@ -359,6 +393,8 @@ public sealed class ClassIslandProfileAiService
         {
             throw new InvalidDataException("修改方案不会改变当前档案。");
         }
+
+        EnsureCurrentWritePolicy(effectiveChanges);
 
         var originalProfile = JsonSerializer.Deserialize<Profile>(originalJson, ProfileJsonOptions)
                               ?? throw new InvalidDataException("无法创建当前档案的回滚副本。");
@@ -371,17 +407,17 @@ public sealed class ClassIslandProfileAiService
         }
 
         var profileAuthDecision = AiActionSecurityPolicy.EvaluateProfilePatch(
-            _managementService.IsManagementEnabled,
-            _managementService.Policy,
-            _managementService.CredentialConfig);
+            _isManagementEnabled(),
+            _getPolicy(),
+            _getCredentialConfig());
 
         return new ProfileModificationPreview
         {
-            ProfileFileName = _profileService.CurrentProfilePath,
+            ProfileFileName = _getCurrentProfilePath(),
             ProfileFilePath = Path.Combine(
                 CommonDirectories.AppRootFolderPath,
                 "Profiles",
-                Path.GetFileName(_profileService.CurrentProfilePath)),
+                Path.GetFileName(_getCurrentProfilePath())),
             Summary = request.Summary,
             Operations = effectiveChanges,
             OriginalFingerprint = currentRevision,
@@ -396,7 +432,7 @@ public sealed class ClassIslandProfileAiService
     private void CommitPreview(ProfileModificationPreview preview)
     {
         EnsureCurrentWritePolicy(preview.Operations);
-        var currentJson = SerializeProfile(_profileService.Profile);
+        var currentJson = SerializeProfile(_getProfile());
         if (!string.Equals(
                 ComputeRevision(currentJson),
                 preview.OriginalFingerprint,
@@ -408,14 +444,14 @@ public sealed class ClassIslandProfileAiService
         try
         {
             SynchronizeProfileInPlace(preview.CandidateProfile, preview.TimePointOrigins);
-            _profileService.SaveProfile();
+            _saveProfile();
         }
         catch (Exception commitException)
         {
             try
             {
                 SynchronizeProfileInPlace(preview.OriginalProfile);
-                _profileService.SaveProfile();
+                _saveProfile();
             }
             catch (Exception rollbackException)
             {
@@ -442,12 +478,12 @@ public sealed class ClassIslandProfileAiService
 
     private void EnsureCurrentWritePolicy(IReadOnlyList<ProfilePatchOperationPreview> operations)
     {
-        if (_managementService.IsManagementEnabled)
+        if (_isManagementEnabled())
         {
             throw new InvalidOperationException("当前已切换为集控档案，不能再应用本次 AI 修改。");
         }
 
-        if (_managementService.Policy.DisableProfileEditing)
+        if (_getPolicy().DisableProfileEditing)
         {
             throw new InvalidOperationException("ClassIsland 管理策略已禁止档案编辑。");
         }
@@ -460,7 +496,7 @@ public sealed class ClassIslandProfileAiService
 
     private void EnsurePathPermission(string path)
     {
-        var policy = _managementService.Policy;
+        var policy = _getPolicy();
         if (IsClassPlanPath(path) && policy.DisableProfileClassPlanEditing)
         {
             throw new InvalidOperationException("ClassIsland 管理策略已禁止修改课表。");
@@ -542,18 +578,48 @@ public sealed class ClassIslandProfileAiService
         return request;
     }
 
-    private static bool IsDeferredClassOperation(ProfilePatchOperation operation)
+    internal static (IReadOnlyList<ProfilePatchOperation> PreAlign, IReadOnlyList<ProfilePatchOperation> PostAlign)
+        PartitionPatchOperations(IReadOnlyList<ProfilePatchOperation> operations)
     {
-        if (string.IsNullOrWhiteSpace(operation.Path) || !operation.Path.StartsWith('/'))
+        var preAlign = new List<ProfilePatchOperation>(operations.Count);
+        var postAlign = new List<ProfilePatchOperation>();
+        var deferredClassPlanKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var operation in operations)
         {
-            return false;
+            if (string.IsNullOrWhiteSpace(operation.Path) || !operation.Path.StartsWith('/'))
+            {
+                preAlign.Add(operation);
+                continue;
+            }
+
+            var segments = ParseJsonPointer(operation.Path);
+            if (segments.Count >= 2 &&
+                string.Equals(segments[0], nameof(Profile.ClassPlans), StringComparison.Ordinal))
+            {
+                var classPlanKey = segments[1];
+                var isWholePlanOrClassesOperation =
+                    segments.Count == 2 ||
+                    string.Equals(segments[2], nameof(ClassPlan.Classes), StringComparison.Ordinal);
+
+                if (isWholePlanOrClassesOperation)
+                {
+                    deferredClassPlanKeys.Add(classPlanKey);
+                    postAlign.Add(operation);
+                    continue;
+                }
+
+                if (deferredClassPlanKeys.Contains(classPlanKey))
+                {
+                    postAlign.Add(operation);
+                    continue;
+                }
+            }
+
+            preAlign.Add(operation);
         }
 
-        var segments = ParseJsonPointer(operation.Path);
-        return segments.Count >= 2 &&
-               string.Equals(segments[0], nameof(Profile.ClassPlans), StringComparison.Ordinal) &&
-               (segments.Count == 2 ||
-                string.Equals(segments[2], nameof(ClassPlan.Classes), StringComparison.Ordinal));
+        return (preAlign, postAlign);
     }
 
     private static void AlignPatchedClassLists(JsonObject originalRoot, JsonObject patchedRoot)
@@ -1530,7 +1596,7 @@ public sealed class ClassIslandProfileAiService
         Profile source,
         IReadOnlyDictionary<Guid, IReadOnlyList<int?>>? timePointOrigins = null)
     {
-        var target = _profileService.Profile;
+        var target = _getProfile();
         SynchronizeDictionaryInPlace(
             target.TimeLayouts,
             source.TimeLayouts,
@@ -1820,7 +1886,7 @@ public sealed class ClassIslandProfileAiService
         public List<ProfilePatchOperation> Operations { get; init; } = [];
     }
 
-    private sealed class ProfilePatchOperation
+    internal sealed class ProfilePatchOperation
     {
         public string Op { get; init; } = string.Empty;
 

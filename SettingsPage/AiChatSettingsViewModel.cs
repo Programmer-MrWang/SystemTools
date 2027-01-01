@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
@@ -22,6 +23,7 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
 {
     private const string VoiceInputModelLoadingMessage =
         "\u6B63\u5728\u52A0\u8F7D\u8BED\u97F3\u8F93\u5165\u6A21\u578B\u2026\u2026";
+    private const string VoiceInputStoppingMessage = "正在整理语音识别结果……";
     private readonly AiConversationStore _store;
     private readonly IOpenAiCompatibleService _aiService;
     private readonly AiPromptService _promptService;
@@ -41,11 +43,16 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
     private Task _generationTask = Task.CompletedTask;
     private AiConversation? _generatingConversation;
     private IDisposable? _attachmentUpdateLease;
-    private IDisposable? _voiceInputLease;
+    private VoskSpeechService.DictationSession? _voiceInputSession;
+    private VoskSpeechService.DictationSession? _activeStoppingVoiceInputSession;
+    private Task? _voiceInputStopTask;
+    private long _voiceInputSessionGeneration;
+    private readonly ConcurrentQueue<VoiceInputTextEvent> _pendingVoiceInputEvents = new();
     private CancellationTokenSource? _voiceInputStartCancellation;
     private string _voiceInputPrefix = string.Empty;
     private string _voiceInputCommittedText = string.Empty;
     private bool _isVoiceInputStarting;
+    private bool _isVoiceInputStopping;
     private bool _isDisposed;
 
     [ObservableProperty] private AiConversation? _selectedConversation;
@@ -118,6 +125,7 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
 
     public bool CanSend => !IsGenerating &&
                            !IsUpdatingAttachments &&
+                           !_isVoiceInputStopping &&
                            !_operationGate.IsBusy &&
                            SelectedConversation is not null &&
                            (!string.IsNullOrWhiteSpace(InputText) || PendingAttachments.Count > 0);
@@ -132,17 +140,20 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
                                         !IsUpdatingAttachments &&
                                         !_operationGate.IsBusy;
 
-    public bool CanToggleVoiceInput => IsVoiceInputActive ||
-                                       _isVoiceInputStarting ||
-                                       (!IsGenerating &&
-                                        !IsUpdatingAttachments &&
-                                        !_operationGate.IsBusy &&
-                                        SelectedConversation is not null &&
-                                        !_speechService.IsDictationActive);
+    public bool CanToggleVoiceInput => !_isVoiceInputStopping &&
+                                       (IsVoiceInputActive ||
+                                        _isVoiceInputStarting ||
+                                        (!IsGenerating &&
+                                         !IsUpdatingAttachments &&
+                                         !_operationGate.IsBusy &&
+                                         SelectedConversation is not null &&
+                                         !_speechService.IsDictationActive));
 
-    public string VoiceInputToolTip => IsVoiceInputActive
-        ? "停止语音输入"
-        : _isVoiceInputStarting ? VoiceInputModelLoadingMessage : "语音输入";
+    public string VoiceInputToolTip => _isVoiceInputStopping
+        ? VoiceInputStoppingMessage
+        : IsVoiceInputActive
+            ? "停止语音输入"
+            : _isVoiceInputStarting ? VoiceInputModelLoadingMessage : "语音输入";
 
     public bool HasStatus => !string.IsNullOrWhiteSpace(StatusText);
 
@@ -172,9 +183,14 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
     public async Task ToggleVoiceInputAsync()
     {
         ThrowIfDisposed();
+        if (_isVoiceInputStopping)
+        {
+            return;
+        }
+
         if (IsVoiceInputActive || _isVoiceInputStarting)
         {
-            StopVoiceInput();
+            await StopVoiceInputAsync(waitForFinal: true);
             return;
         }
 
@@ -186,6 +202,8 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
             return;
         }
 
+        var sessionGeneration = Interlocked.Increment(ref _voiceInputSessionGeneration);
+        ClearPendingVoiceInputEvents();
         _voiceInputPrefix = InputText;
         _voiceInputCommittedText = string.Empty;
         var startCancellation = new CancellationTokenSource();
@@ -193,23 +211,24 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         _isVoiceInputStarting = true;
         IsVoiceInputActive = false;
         StatusText = VoiceInputModelLoadingMessage;
-        OnPropertyChanged(nameof(CanToggleVoiceInput));
-        OnPropertyChanged(nameof(VoiceInputToolTip));
+        NotifyVoiceInputBindings();
 
         try
         {
-            var lease = await _speechService.TryStartDictationAsync(
-                OnVoiceInputText,
-                OnVoiceInputError,
+            var session = await _speechService.TryStartDictationSessionAsync(
+                (text, isFinal) => OnVoiceInputText(sessionGeneration, text, isFinal),
+                message => OnVoiceInputError(sessionGeneration, message),
                 BuildVoiceInputContext(),
                 startCancellation.Token);
-            if (_isDisposed || startCancellation.IsCancellationRequested)
+            if (_isDisposed ||
+                startCancellation.IsCancellationRequested ||
+                sessionGeneration != Volatile.Read(ref _voiceInputSessionGeneration))
             {
-                lease?.Dispose();
+                session?.Cancel();
                 return;
             }
 
-            if (lease == null)
+            if (session == null)
             {
                 IsVoiceInputActive = false;
                 if (string.IsNullOrWhiteSpace(StatusText) ||
@@ -220,7 +239,7 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
                 return;
             }
 
-            _voiceInputLease = lease;
+            _voiceInputSession = session;
             IsVoiceInputActive = true;
             StatusText = string.Empty;
         }
@@ -232,24 +251,165 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
                 startCancellation);
             startCancellation.Dispose();
             _isVoiceInputStarting = false;
-            OnPropertyChanged(nameof(CanToggleVoiceInput));
-            OnPropertyChanged(nameof(VoiceInputToolTip));
+            NotifyVoiceInputBindings();
         }
+    }
+
+    internal (Action<string, bool> OnText, Action<string> OnError) AttachVoiceInputSessionForTest(
+        VoskSpeechService.DictationSession session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        var sessionGeneration = Interlocked.Increment(ref _voiceInputSessionGeneration);
+        ClearPendingVoiceInputEvents();
+        _voiceInputPrefix = InputText;
+        _voiceInputCommittedText = string.Empty;
+        _voiceInputSession = session;
+        _isVoiceInputStarting = false;
+        _isVoiceInputStopping = false;
+        IsVoiceInputActive = true;
+        StatusText = string.Empty;
+        NotifyVoiceInputBindings();
+        return (
+            (text, isFinal) => OnVoiceInputText(sessionGeneration, text, isFinal),
+            message => OnVoiceInputError(sessionGeneration, message));
     }
 
     public void StopVoiceInput()
     {
+        _ = StopVoiceInputAsync(waitForFinal: true);
+    }
+
+    public Task StopVoiceInputAsync(bool waitForFinal = true)
+    {
+        if (_isDisposed || !waitForFinal)
+        {
+            CancelVoiceInputImmediately();
+            return Task.CompletedTask;
+        }
+
+        if (_voiceInputStopTask is { IsCompleted: false } existingStopTask)
+        {
+            return existingStopTask;
+        }
+
+        var startCancellation = Interlocked.Exchange(ref _voiceInputStartCancellation, null);
+        if (startCancellation is not null)
+        {
+            startCancellation.Cancel();
+            startCancellation.Dispose();
+        }
+
+        var session = Interlocked.Exchange(ref _voiceInputSession, null);
+        if (session is null)
+        {
+            Interlocked.Increment(ref _voiceInputSessionGeneration);
+            ClearPendingVoiceInputEvents();
+            IsVoiceInputActive = false;
+            _isVoiceInputStopping = false;
+            _voiceInputStopTask = null;
+            _voiceInputPrefix = string.Empty;
+            _voiceInputCommittedText = string.Empty;
+            if (StatusText is VoiceInputModelLoadingMessage or VoiceInputStoppingMessage)
+            {
+                StatusText = string.Empty;
+            }
+
+            NotifyVoiceInputBindings();
+            return Task.CompletedTask;
+        }
+
+        var stopGeneration = Volatile.Read(ref _voiceInputSessionGeneration);
+        var stopTask = FinishVoiceInputSessionAsync(session, stopGeneration);
+        _voiceInputStopTask = stopTask;
+        return stopTask;
+    }
+
+    private async Task FinishVoiceInputSessionAsync(
+        VoskSpeechService.DictationSession session,
+        long stopGeneration)
+    {
+        _activeStoppingVoiceInputSession = session;
+        _isVoiceInputStopping = true;
+        IsVoiceInputActive = false;
+        StatusText = VoiceInputStoppingMessage;
+        NotifyVoiceInputBindings();
+
+        Exception? finishException = null;
+        try
+        {
+            await session.FinishAsync();
+        }
+        catch (Exception ex)
+        {
+            finishException = ex;
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _activeStoppingVoiceInputSession, null, session);
+        }
+
+        await RunOnUiThreadAsync(() =>
+        {
+            if (_isDisposed || stopGeneration != Volatile.Read(ref _voiceInputSessionGeneration))
+            {
+                return;
+            }
+
+            // FinishAsync returns only after VoskWorker emits final -> capture_stopped,
+            // so draining here deterministically captures the trailing utterance.
+            DrainVoiceInputEvents(stopGeneration, allowFinalWhileStopping: true);
+            Interlocked.Increment(ref _voiceInputSessionGeneration);
+            ClearPendingVoiceInputEvents();
+            _voiceInputPrefix = string.Empty;
+            _voiceInputCommittedText = string.Empty;
+            _isVoiceInputStopping = false;
+            _voiceInputStopTask = null;
+            if (finishException is not null)
+            {
+                StatusText = $"结束语音输入失败：{finishException.Message}";
+            }
+            else if (StatusText == VoiceInputStoppingMessage)
+            {
+                StatusText = string.Empty;
+            }
+
+            NotifyVoiceInputBindings();
+        });
+    }
+
+    private void CancelVoiceInputImmediately()
+    {
+        Interlocked.Increment(ref _voiceInputSessionGeneration);
+        ClearPendingVoiceInputEvents();
         var startCancellation = Interlocked.Exchange(ref _voiceInputStartCancellation, null);
         startCancellation?.Cancel();
         startCancellation?.Dispose();
+        var session = Interlocked.Exchange(ref _voiceInputSession, null);
+        var stoppingSession = Interlocked.Exchange(ref _activeStoppingVoiceInputSession, null);
+        _voiceInputStopTask = null;
+        _isVoiceInputStopping = false;
         IsVoiceInputActive = false;
-        Interlocked.Exchange(ref _voiceInputLease, null)?.Dispose();
         _voiceInputPrefix = string.Empty;
         _voiceInputCommittedText = string.Empty;
-        if (StatusText == VoiceInputModelLoadingMessage)
+        if (StatusText is VoiceInputModelLoadingMessage or VoiceInputStoppingMessage)
         {
             StatusText = string.Empty;
         }
+
+        session?.Cancel();
+        if (!ReferenceEquals(stoppingSession, session))
+        {
+            stoppingSession?.Cancel();
+        }
+
+        NotifyVoiceInputBindings();
+    }
+
+    private void NotifyVoiceInputBindings()
+    {
+        OnPropertyChanged(nameof(CanSend));
+        OnPropertyChanged(nameof(CanToggleVoiceInput));
+        OnPropertyChanged(nameof(VoiceInputToolTip));
     }
 
     public AiConversation CreateNewConversation()
@@ -309,14 +469,21 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
     public async Task SendAsync()
     {
         ThrowIfDisposed();
-        if (!CanSend || SelectedConversation is null)
+        if (_isVoiceInputStopping || !CanSend || SelectedConversation is null)
         {
             return;
         }
 
+        var targetConversation = SelectedConversation;
         if (IsVoiceInputActive || _isVoiceInputStarting)
         {
-            StopVoiceInput();
+            await StopVoiceInputAsync(waitForFinal: true);
+            if (_isDisposed ||
+                !ReferenceEquals(SelectedConversation, targetConversation) ||
+                (string.IsNullOrWhiteSpace(InputText) && PendingAttachments.Count == 0))
+            {
+                return;
+            }
         }
 
         var generationLease = _operationGate.TryAcquireGeneration(this);
@@ -331,18 +498,7 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
             var conversation = SelectedConversation;
             var userText = InputText.Trim();
             var attachments = PendingAttachments.ToList();
-            LocalActionRoute? localRoute = null;
-            if (attachments.Count == 0)
-            {
-                try
-                {
-                    localRoute = _actionAiService.ResolveLocalRoute(userText);
-                }
-                catch
-                {
-                    localRoute = null;
-                }
-            }
+            var localRoute = TryResolveLocalRoute(userText, attachments.Count);
 
             var executeLocally = localRoute?.CanExecuteDirectly == true;
             var systemPrompt = string.Empty;
@@ -463,7 +619,8 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
             _store.Touch(conversation);
             TrySaveStore();
             StatusText = string.Empty;
-            await GenerateResponseForConversationAsync(conversation, systemPrompt);
+            var localRoute = TryResolveLocalRoute(editedText, message.Attachments.Count);
+            await GenerateResponseForConversationAsync(conversation, systemPrompt, localRoute);
         }
     }
 
@@ -497,11 +654,30 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
 
         using (generationLease)
         {
+            var userMessage = conversation.Messages[userMessageIndex];
+            var localRoute = TryResolveLocalRoute(userMessage.Content, userMessage.Attachments.Count);
             RemoveMessagesAfter(conversation, userMessageIndex);
             _store.Touch(conversation);
             TrySaveStore();
             StatusText = string.Empty;
-            await GenerateResponseForConversationAsync(conversation, systemPrompt);
+            await GenerateResponseForConversationAsync(conversation, systemPrompt, localRoute);
+        }
+    }
+
+    private LocalActionRoute? TryResolveLocalRoute(string userText, int attachmentCount)
+    {
+        if (attachmentCount != 0 || string.IsNullOrWhiteSpace(userText))
+        {
+            return null;
+        }
+
+        try
+        {
+            return _actionAiService.ResolveLocalRoute(userText);
+        }
+        catch
+        {
+            return null;
         }
     }
 
@@ -720,7 +896,7 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
 
         _isDisposed = true;
         _generationCancellation?.Cancel();
-        StopVoiceInput();
+        CancelVoiceInputImmediately();
         _operationGate.StateChanged -= OnOperationGateStateChanged;
         _speechService.DictationStateChanged -= OnDictationStateChanged;
         IsUpdatingAttachments = false;
@@ -742,9 +918,9 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
 
     partial void OnSelectedConversationChanged(AiConversation? oldValue, AiConversation? newValue)
     {
-        if (IsVoiceInputActive || _isVoiceInputStarting)
+        if (IsVoiceInputActive || _isVoiceInputStarting || _isVoiceInputStopping)
         {
-            StopVoiceInput();
+            CancelVoiceInputImmediately();
         }
         StoreComposerDraft(oldValue);
         DetachConversation(oldValue);
@@ -762,9 +938,9 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
 
     partial void OnIsGeneratingChanged(bool value)
     {
-        if (value && (IsVoiceInputActive || _isVoiceInputStarting))
+        if (value && (IsVoiceInputActive || _isVoiceInputStarting || _isVoiceInputStopping))
         {
-            StopVoiceInput();
+            CancelVoiceInputImmediately();
         }
         OnPropertyChanged(nameof(CanSend));
         OnPropertyChanged(nameof(CanModifyAttachments));
@@ -861,28 +1037,69 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void OnVoiceInputText(string text, bool isFinal)
+    private void OnVoiceInputText(long sessionGeneration, string text, bool isFinal)
     {
-        Dispatcher.UIThread.Post(() =>
+        if (_isDisposed || sessionGeneration != Volatile.Read(ref _voiceInputSessionGeneration))
         {
-            if (_isDisposed || !IsVoiceInputActive)
+            return;
+        }
+
+        _pendingVoiceInputEvents.Enqueue(new VoiceInputTextEvent(sessionGeneration, text, isFinal));
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            DrainVoiceInputEvents(sessionGeneration, allowFinalWhileStopping: _isVoiceInputStopping);
+        }
+        else
+        {
+            Dispatcher.UIThread.Post(() =>
+                DrainVoiceInputEvents(sessionGeneration, allowFinalWhileStopping: _isVoiceInputStopping));
+        }
+    }
+
+    private void DrainVoiceInputEvents(long expectedGeneration, bool allowFinalWhileStopping)
+    {
+        if (_isDisposed || expectedGeneration != Volatile.Read(ref _voiceInputSessionGeneration))
+        {
+            return;
+        }
+
+        while (_pendingVoiceInputEvents.TryDequeue(out var voiceEvent))
+        {
+            if (voiceEvent.Generation != expectedGeneration)
             {
-                return;
+                continue;
             }
 
-            if (isFinal)
+            if (!IsVoiceInputActive && !(allowFinalWhileStopping && voiceEvent.IsFinal))
             {
-                if (!string.IsNullOrWhiteSpace(text))
+                continue;
+            }
+
+            if (voiceEvent.IsFinal)
+            {
+                if (!string.IsNullOrWhiteSpace(voiceEvent.Text))
                 {
-                    _voiceInputCommittedText = AppendRecognizedText(_voiceInputCommittedText, text);
+                    _voiceInputCommittedText = AppendRecognizedText(
+                        _voiceInputCommittedText,
+                        voiceEvent.Text);
                 }
+
                 InputText = _voiceInputPrefix + _voiceInputCommittedText;
             }
-            else if (!string.IsNullOrWhiteSpace(text))
+            else if (!string.IsNullOrWhiteSpace(voiceEvent.Text))
             {
-                InputText = _voiceInputPrefix + AppendRecognizedText(_voiceInputCommittedText, text);
+                InputText = _voiceInputPrefix + AppendRecognizedText(
+                    _voiceInputCommittedText,
+                    voiceEvent.Text);
             }
-        });
+        }
+    }
+
+    private void ClearPendingVoiceInputEvents()
+    {
+        while (_pendingVoiceInputEvents.TryDequeue(out _))
+        {
+        }
     }
 
     private string BuildVoiceInputContext()
@@ -908,19 +1125,28 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
             : existingText + recognizedText;
     }
 
-    private void OnVoiceInputError(string message)
+    private void OnVoiceInputError(long sessionGeneration, string message)
     {
-        Dispatcher.UIThread.Post(() =>
+        void ApplyError()
         {
-            if (_isDisposed)
+            if (_isDisposed || sessionGeneration != Volatile.Read(ref _voiceInputSessionGeneration))
             {
                 return;
             }
 
-            IsVoiceInputActive = false;
-            Interlocked.Exchange(ref _voiceInputLease, null)?.Dispose();
+            DrainVoiceInputEvents(sessionGeneration, allowFinalWhileStopping: true);
+            CancelVoiceInputImmediately();
             StatusText = message;
-        });
+        }
+
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            ApplyError();
+        }
+        else
+        {
+            Dispatcher.UIThread.Post(ApplyError);
+        }
     }
 
     private void OnPendingAttachmentsChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -987,6 +1213,13 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
                     if (update.Completion is not null)
                     {
                         result = update.Completion;
+                    }
+
+                    if (update.IsReasoning &&
+                        streamedContent.Length == 0 &&
+                        !string.Equals(assistantMessage.ActivityText, "正在深度思考...", StringComparison.Ordinal))
+                    {
+                        await UpdateAssistantActivityAsync(assistantMessage, "正在深度思考...");
                     }
 
                     if (string.IsNullOrEmpty(update.ContentDelta))
@@ -1732,4 +1965,6 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
     }
 
     private sealed record ComposerDraft(string Text, IReadOnlyList<AiAttachment> Attachments);
+
+    private readonly record struct VoiceInputTextEvent(long Generation, string Text, bool IsFinal);
 }

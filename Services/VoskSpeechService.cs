@@ -356,10 +356,10 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
     }
 
     /// <summary>
-    /// Compatibility wrapper used by the existing AI chat voice input.
-    /// Disposing the returned lease stops capture and releases the model.
+    /// Starts a dictation session whose caller can await <see cref="DictationSession.FinishAsync"/>
+    /// to receive the worker's final recognition result before releasing the model.
     /// </summary>
-    public async Task<IDisposable?> TryStartDictationAsync(
+    public async Task<DictationSession?> TryStartDictationSessionAsync(
         Action<string, bool> onText,
         Action<string> onError,
         string? context = null,
@@ -379,7 +379,53 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
             return null;
         }
 
-        return new DictationLease(this, captureLease, modelLease);
+        var capture = (CaptureLease)captureLease;
+        var modelDisposed = 0;
+        void DisposeModelOnce()
+        {
+            if (Interlocked.Exchange(ref modelDisposed, 1) == 0)
+            {
+                modelLease.Dispose();
+            }
+        }
+
+        return new DictationSession(
+            async () =>
+            {
+                try
+                {
+                    await capture.FinishAsync().ConfigureAwait(false);
+                }
+                finally
+                {
+                    DisposeModelOnce();
+                }
+            },
+            () =>
+            {
+                _ = capture.CancelAsync().ContinueWith(
+                    task =>
+                    {
+                        _ = task.Exception;
+                        DisposeModelOnce();
+                    },
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            });
+    }
+
+    /// <summary>
+    /// Compatibility wrapper used by callers that manage dictation through IDisposable.
+    /// Disposing the returned lease gracefully stops capture and releases the model.
+    /// </summary>
+    public async Task<IDisposable?> TryStartDictationAsync(
+        Action<string, bool> onText,
+        Action<string> onError,
+        string? context = null,
+        CancellationToken cancellationToken = default)
+    {
+        return await TryStartDictationSessionAsync(onText, onError, context, cancellationToken);
     }
 
     public Task StopCaptureAsync() => StopCaptureAsync(expected: null, owner: null);
@@ -1126,14 +1172,78 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
 
     private sealed class CaptureLease(VoskSpeechService service, CaptureSession capture) : IDisposable
     {
-        private VoskSpeechService? _service = service;
+        private readonly VoskSpeechService _ownerService = service;
+        private int _stopped;
+
+        public Task FinishAsync()
+        {
+            return Interlocked.Exchange(ref _stopped, 1) == 0
+                ? _ownerService.StopCaptureAsync(capture, capture.Owner, discardResults: false)
+                : Task.CompletedTask;
+        }
+
+        public Task CancelAsync()
+        {
+            Volatile.Write(ref _stopped, 1);
+            return _ownerService.StopCaptureAsync(capture, capture.Owner, discardResults: true);
+        }
+
         public void Dispose()
         {
-            var owner = Interlocked.Exchange(ref _service, null);
-            if (owner is not null)
+            _ = FinishAsync();
+        }
+    }
+
+    public sealed class DictationSession : IAsyncDisposable, IDisposable
+    {
+        private readonly object _gate = new();
+        private readonly Func<Task> _finishAsync;
+        private readonly Action _cancel;
+        private Task? _finishTask;
+        private bool _canceled;
+
+        internal DictationSession(Func<Task> finishAsync, Action cancel)
+        {
+            _finishAsync = finishAsync;
+            _cancel = cancel;
+        }
+
+        public Task FinishAsync()
+        {
+            lock (_gate)
             {
-                _ = owner.StopCaptureAsync(capture, capture.Owner);
+                if (_canceled)
+                {
+                    return Task.CompletedTask;
+                }
+
+                return _finishTask ??= _finishAsync();
             }
+        }
+
+        public void Cancel()
+        {
+            lock (_gate)
+            {
+                if (_canceled)
+                {
+                    return;
+                }
+
+                _canceled = true;
+            }
+
+            _cancel();
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await FinishAsync().ConfigureAwait(false);
+        }
+
+        public void Dispose()
+        {
+            _ = FinishAsync();
         }
     }
 
@@ -1202,22 +1312,6 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
 
             await service.StopCaptureAsync(expected: null, owner: _owner);
             service.ReleaseConversation(_worker, _owner);
-        }
-    }
-
-    private sealed class DictationLease(
-        VoskSpeechService service,
-        IDisposable capture,
-        IDisposable model) : IDisposable
-    {
-        private VoskSpeechService? _service = service;
-        public void Dispose()
-        {
-            if (Interlocked.Exchange(ref _service, null) is not null)
-            {
-                capture.Dispose();
-                model.Dispose();
-            }
         }
     }
 }

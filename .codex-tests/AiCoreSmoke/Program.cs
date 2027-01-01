@@ -31,6 +31,8 @@ internal static partial class Program
         await RunAsyncTest("Replacement preserves prefix on missing file, automatic save and window close", TestRegenerationBoundariesAsync);
         await RunAsyncTest("Persist tool outcomes before follow-up, across stream break, retry, cancellation and rollback", TestToolExecutionHistoryAsync);
         await RunAsyncTest("Real action providers use consistent send, retry, edit and approval paths", TestActionDispatchAsync);
+        await RunAsyncTest("Detached history snapshot retains the JSON format and no mutable UI state", TestDetachedHistorySnapshotAsync);
+        await RunAsyncTest("Stale and failed saves preserve attachment cleanup and shutdown ordering", TestHistoryWriteOrderingAsync);
         RunTest("P0-1 Local route blocks reverse/negation, questions, generic short keywords, and keeps full tools", TestLocalActionRouteSafetyAndTools);
         await RunAsyncTest("P0-2 Dictation stop/send preserves delayed trailing final result and cancel discards stale events", TestDictationStopPreservesTrailingFinalAsync);
         await RunAsyncTest("P0-3 OpenAI compatible service handles empty args, finish_reason, missing index, reasoning, array content, and timeouts", TestOpenAiCompatibleProtocolAndTimeoutsAsync);

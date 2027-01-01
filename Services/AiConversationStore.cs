@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
@@ -35,7 +36,7 @@ public sealed class AiConversationStore : IDisposable
     private readonly TimeSpan _debounceDelay;
     private readonly TimeSpan _maxDebounceDelay;
     private readonly Timer _debounceTimer;
-    private readonly HashSet<string> _pendingDeleteFiles = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, long> _pendingDeleteFiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _activePersistingFiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _persistedSinceStartup = new(StringComparer.OrdinalIgnoreCase);
 
@@ -157,7 +158,8 @@ public sealed class AiConversationStore : IDisposable
             {
                 if (IsValidStorageFileName(attachment.StorageFileName))
                 {
-                    _pendingDeleteFiles.Add(attachment.StorageFileName!);
+                    // An older write still in flight must not consume a newer deletion request.
+                    _pendingDeleteFiles[attachment.StorageFileName!] = Volatile.Read(ref _dirtyVersion) + 1;
                 }
             }
         }
@@ -273,10 +275,6 @@ public sealed class AiConversationStore : IDisposable
         if (Volatile.Read(ref _persistedVersion) < Volatile.Read(ref _dirtyVersion))
         {
             FlushPendingSynchronously();
-        }
-        else
-        {
-            DrainPendingDeletionsBestEffort(CollectReferencedFileNames());
         }
 
         bool shouldUnsubscribeUiShutdown;
@@ -567,64 +565,74 @@ public sealed class AiConversationStore : IDisposable
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"[SystemTools] AI 对话快照序列化失败：{ex.GetType().Name}");
+            Console.Error.WriteLine($"[SystemTools] AI 对话快照创建失败：{ex.GetType().Name}");
         }
     }
 
-    private PendingSnapshot CaptureSnapshot(long version)
+    // Only copy mutable state here. The background writer must never enumerate a live UI collection.
+    internal PendingSnapshot CaptureSnapshot(long version)
     {
         for (var attempt = 1; ; attempt++)
         {
             try
             {
-                var conversationList = Conversations.ToList();
                 var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var attachment in conversationList
-                             .SelectMany(conversation => conversation.Messages)
-                             .SelectMany(message => message.Attachments))
+                var conversations = new List<ConversationSnapshot>(Conversations.Count);
+                foreach (var conversation in Conversations)
                 {
-                    if (IsValidStorageFileName(attachment.StorageFileName))
+                    var messages = new List<MessageSnapshot>(conversation.Messages.Count);
+                    foreach (var message in conversation.Messages)
                     {
-                        referenced.Add(attachment.StorageFileName!);
+                        messages.Add(new MessageSnapshot(
+                            message.Id, CaptureAttachments(message, referenced), message.ToolExecutions?.ToArray(),
+                            message.Role, message.Content));
                     }
+
+                    conversations.Add(new ConversationSnapshot(
+                        conversation.Id, conversation.Title, conversation.CreatedAt, conversation.UpdatedAt, messages));
                 }
 
-                var document = new ConversationStoreDocument
-                {
-                    ActiveConversationId = ActiveConversationId,
-                    Conversations = conversationList
-                };
-                var payload = JsonSerializer.SerializeToUtf8Bytes(document, SerializerOptions);
-                return new PendingSnapshot(version, payload, referenced);
+                return new PendingSnapshot(version, new StoreSnapshot(ActiveConversationId, conversations), referenced);
             }
             catch (InvalidOperationException) when (attempt < 3)
             {
-                Thread.Sleep(5 * attempt);
+                // A headless caller can mutate a collection while a timer is taking a snapshot.
+                Thread.Yield();
             }
         }
     }
 
-    private HashSet<string> CollectReferencedFileNames()
+    private static IReadOnlyList<AttachmentSnapshot> CaptureAttachments(
+        AiConversationMessage message, HashSet<string> referenced)
     {
-        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        try
+        if (message.Attachments.Count == 0) return [];
+
+        var attachments = new List<AttachmentSnapshot>(message.Attachments.Count);
+        foreach (var attachment in message.Attachments)
         {
-            foreach (var attachment in Conversations.ToList()
-                         .SelectMany(conversation => conversation.Messages)
-                         .SelectMany(message => message.Attachments))
+            var file = attachment.StorageFileName;
+            if (IsValidStorageFileName(file))
             {
-                if (IsValidStorageFileName(attachment.StorageFileName))
-                {
-                    referenced.Add(attachment.StorageFileName!);
-                }
+                referenced.Add(file!);
             }
-        }
-        catch (InvalidOperationException)
-        {
-            // Skip best-effort orphan cleanup if collection changed concurrently.
+
+            // Only a failed migration or a legacy caller can still have inline bytes.
+            attachments.Add(new AttachmentSnapshot(
+                attachment.Id, attachment.FileName, attachment.Kind, attachment.MediaType,
+                attachment.Size, file, attachment.Data?.ToArray(), attachment.Text));
         }
 
-        return referenced;
+        return attachments;
+    }
+
+    // Caller holds _ioLock. Publish a version and release unreferenced files only after the atomic rename.
+    private void PersistSnapshot(PendingSnapshot snapshot)
+    {
+        AtomicConfigFile.WriteStreamAtomically(_filePath, output =>
+            JsonSerializer.Serialize(output, snapshot.Document, SerializerOptions));
+        Volatile.Write(ref _persistedVersion, snapshot.Version);
+        Interlocked.Increment(ref _diskWriteCount);
+        DrainPendingDeletionsBestEffort(snapshot);
     }
 
     private void DrainSnapshotsToDisk()
@@ -653,17 +661,12 @@ public sealed class AiConversationStore : IDisposable
 
                 try
                 {
-                    AtomicConfigFile.WriteBytesAtomically(_filePath, snapshot.Payload);
-                    Interlocked.Increment(ref _diskWriteCount);
-                    Volatile.Write(ref _persistedVersion, snapshot.Version);
+                    PersistSnapshot(snapshot);
                 }
                 catch (Exception ex)
                 {
                     Console.Error.WriteLine($"[SystemTools] 后台保存 AI 对话失败：{ex.GetType().Name}");
-                    continue;
                 }
-
-                DrainPendingDeletionsBestEffort(snapshot.ReferencedFiles);
             }
         }
     }
@@ -681,21 +684,15 @@ public sealed class AiConversationStore : IDisposable
                     return;
                 }
 
-                PendingSnapshot snapshot;
                 try
                 {
-                    snapshot = CaptureSnapshot(versionToPersist);
-                    AtomicConfigFile.WriteBytesAtomically(_filePath, snapshot.Payload);
-                    Interlocked.Increment(ref _diskWriteCount);
-                    Volatile.Write(ref _persistedVersion, versionToPersist);
+                    PersistSnapshot(CaptureSnapshot(versionToPersist));
                 }
                 catch (Exception ex)
                 {
                     Console.Error.WriteLine($"[SystemTools] 保存 AI 对话失败：{ex.GetType().Name}");
                     return;
                 }
-
-                DrainPendingDeletionsBestEffort(snapshot.ReferencedFiles);
 
                 if (Volatile.Read(ref _dirtyVersion) == versionToPersist)
                 {
@@ -706,7 +703,7 @@ public sealed class AiConversationStore : IDisposable
         }
     }
 
-    private void DrainPendingDeletionsBestEffort(HashSet<string> referencedFiles)
+    private void DrainPendingDeletionsBestEffort(PendingSnapshot snapshot)
     {
         List<string> candidates;
         lock (_stateLock)
@@ -717,9 +714,14 @@ public sealed class AiConversationStore : IDisposable
             }
 
             candidates = [];
-            foreach (var fileName in _pendingDeleteFiles.ToList())
+            foreach (var (fileName, minimumVersion) in _pendingDeleteFiles.ToArray())
             {
-                if (referencedFiles.Contains(fileName))
+                if (snapshot.Version < minimumVersion)
+                {
+                    continue;
+                }
+
+                if (snapshot.ReferencedFiles.Contains(fileName))
                 {
                     _pendingDeleteFiles.Remove(fileName);
                     continue;
@@ -781,8 +783,11 @@ public sealed class AiConversationStore : IDisposable
 
         try
         {
-            var json = File.ReadAllText(_filePath);
-            var document = JsonSerializer.Deserialize<ConversationStoreDocument>(json, SerializerOptions);
+            ConversationStoreDocument? document;
+            using (var input = File.OpenRead(_filePath))
+            {
+                document = JsonSerializer.Deserialize<ConversationStoreDocument>(input, SerializerOptions);
+            }
             if (document?.Conversations is null)
             {
                 return;
@@ -937,8 +942,24 @@ public sealed class AiConversationStore : IDisposable
         public List<AiConversation> Conversations { get; init; } = [];
     }
 
-    private readonly record struct PendingSnapshot(
+    internal readonly record struct PendingSnapshot(
         long Version,
-        byte[] Payload,
+        StoreSnapshot Document,
         HashSet<string> ReferencedFiles);
+
+    internal readonly record struct StoreSnapshot(Guid? ActiveConversationId, IReadOnlyList<ConversationSnapshot> Conversations);
+
+    internal readonly record struct ConversationSnapshot(
+        Guid Id, string Title, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, IReadOnlyList<MessageSnapshot> Messages);
+
+    internal readonly record struct MessageSnapshot(
+        Guid Id, IReadOnlyList<AttachmentSnapshot> Attachments,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AiToolExecution[]? ToolExecutions,
+        string Role, string Content);
+
+    internal readonly record struct AttachmentSnapshot(
+        Guid Id, string FileName, AiAttachmentKind Kind, string MediaType, long Size,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? StorageFileName,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] byte[]? Data,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Text);
 }

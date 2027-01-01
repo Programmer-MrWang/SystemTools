@@ -73,6 +73,15 @@ internal static class AtomicConfigFile
     }
 
     public static void WriteBytesAtomically(string path, ReadOnlySpan<byte> utf8Bytes)
+        => WriteAtomically(path, utf8Bytes, null);
+
+    internal static void WriteStreamAtomically(string path, Action<Stream> writer)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        WriteAtomically(path, default, writer);
+    }
+
+    private static void WriteAtomically(string path, ReadOnlySpan<byte> utf8Bytes, Action<Stream>? writer)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
@@ -97,7 +106,14 @@ internal static class AtomicConfigFile
         {
             using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.None))
             {
-                stream.Write(utf8Bytes);
+                if (writer is null)
+                {
+                    stream.Write(utf8Bytes);
+                }
+                else
+                {
+                    writer(stream);
+                }
                 stream.Flush(flushToDisk: true);
             }
 

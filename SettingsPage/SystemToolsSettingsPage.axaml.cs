@@ -251,6 +251,12 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
         }
 
         button.Content = "重新检查";
+        UpdateCurrentVoskModelText();
+        CurrentVoskModelText.IsVisible = true;
+    }
+
+    private void UpdateCurrentVoskModelText()
+    {
         try
         {
             var modelDirectory = DependencyPaths.FindSpeechRecognitionModelDirectory();
@@ -270,8 +276,6 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
         {
             CurrentVoskModelText.Text = $"检查当前模型失败：{ex.Message}";
         }
-
-        CurrentVoskModelText.IsVisible = true;
     }
 
     private async Task<bool> ShowAiServiceAgreementAsync()
@@ -796,24 +800,12 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
 
     private async void OnDownloadFfmpegClick(object? sender, RoutedEventArgs e)
     {
-        var success = await ViewModel.DownloadFfmpegAsync(ShowErrorDialogAsync, ShowMd5ErrorDialogAsync);
+        var success = await ViewModel.DownloadFfmpegAsync(ShowErrorDetailDialogAsync, ShowMd5ErrorDialogAsync);
 
         if (success)
         {
             UpdateDownloadButtonStates();
         }
-    }
-
-    private async Task ShowErrorDialogAsync()
-    {
-        var dialog = new FAContentDialog
-        {
-            Title = "错误",
-            Content = "下载出错，请重试！",
-            PrimaryButtonText = "确定",
-            DefaultButton = FAContentDialogButton.Primary
-        };
-        await dialog.ShowAsync();
     }
 
     private async Task ShowMd5ErrorDialogAsync()
@@ -868,7 +860,13 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
     {
         if (ViewModel.IsSelectedSpeechRecognitionModelInstalled())
         {
-            await ViewModel.DeleteSelectedSpeechRecognitionModelAsync(ShowErrorDialogAsync);
+            var selectedModel = ViewModel.SelectedSpeechRecognitionModel;
+            if (selectedModel is not null && !await ConfirmSpeechRecognitionModelDeleteAsync(selectedModel))
+            {
+                return;
+            }
+
+            await ViewModel.DeleteSelectedSpeechRecognitionModelAsync(ShowErrorDetailDialogAsync);
         }
         else
         {
@@ -878,10 +876,41 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
                 return;
             }
 
-            await ViewModel.DownloadSpeechRecognitionModelAsync(ShowErrorDialogAsync, ShowMd5ErrorDialogAsync);
+            await ViewModel.DownloadSpeechRecognitionModelAsync(ShowErrorDetailDialogAsync, ShowMd5ErrorDialogAsync);
         }
 
         UpdateDownloadButtonStates();
+        if (CurrentVoskModelText.IsVisible)
+        {
+            UpdateCurrentVoskModelText();
+        }
+    }
+
+    private async Task<bool> ConfirmSpeechRecognitionModelDeleteAsync(SpeechRecognitionDownloadOption model)
+    {
+        var hint = Config.EnableVoiceWakeAi
+            ? $"确定删除语音识别模型「{model.DisplayName}」吗？删除前将自动停止语音服务；若删除后无其他可用模型，语音唤醒 AI 开关也将同步关闭。"
+            : $"确定删除语音识别模型「{model.DisplayName}」吗？删除前将自动停止正在运行的语音识别服务。";
+
+        var dialog = new FAContentDialog
+        {
+            Title = "确认删除语音识别模型？",
+            Content = new TextBlock
+            {
+                Text = hint,
+                TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                MaxWidth = 520
+            },
+            PrimaryButtonText = "确认删除",
+            CloseButtonText = "取消",
+            DefaultButton = FAContentDialogButton.Close
+        };
+
+        var owner = TopLevel.GetTopLevel(this);
+        var result = owner is null
+            ? await dialog.ShowAsync()
+            : await dialog.ShowAsync(owner);
+        return result == FAContentDialogResult.Primary;
     }
 
     private async Task<bool> ConfirmSpeechRecognitionModelDownloadAsync(SpeechRecognitionDownloadOption model)
@@ -925,7 +954,7 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
 
     private async void OnDownloadVoskWorkerClick(object? sender, RoutedEventArgs e)
     {
-        await ViewModel.DownloadVoskWorkerAsync(ShowErrorDialogAsync, ShowMd5ErrorDialogAsync);
+        await ViewModel.DownloadVoskWorkerAsync(ShowErrorDetailDialogAsync, ShowMd5ErrorDialogAsync);
         UpdateDownloadButtonStates();
     }
 }

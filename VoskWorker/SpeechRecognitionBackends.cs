@@ -15,9 +15,12 @@ internal interface ISpeechRecognitionModel : IDisposable
 
 internal interface IRecognitionSession : IDisposable
 {
+    bool HasPendingSegments => false;
     WorkerMessage? AcceptAudio(byte[] audio);
     bool TryBeginPartialRecognition();
     Task<string?> GetPartialTextAsync();
+    Task<string?> RecognizeNextSegmentAsync() => Task.FromResult<string?>(null);
+    void DiscardPendingSegments() { }
     Task<string> GetFinalTextAsync();
 }
 
@@ -368,28 +371,108 @@ internal sealed class SenseVoiceRecognitionModel : ISpeechRecognitionModel
         _inferenceLock.Dispose();
     }
 
-    private sealed class SenseVoiceRecognitionSession(SenseVoiceRecognitionModel model) : IRecognitionSession
+    internal sealed class SenseVoiceRecognitionSession : IRecognitionSession
     {
-        private const int SampleRate = 16000;
+        internal const int SampleRate = 16000;
+        internal const int MelBins = 80;
+        internal const int SpeechLevelThreshold = 450;
         private const int MinimumPartialSamples = SampleRate / 2;
         private const int PartialIntervalSamples = SampleRate;
+        private const int DefaultMinNaturalSegmentSamples = SampleRate * 3;
+        private const int DefaultNaturalSilenceSamples = (int)(SampleRate * 1.2);
+        private const int DefaultSoftMaxSegmentSamples = SampleRate * 15;
+        private const int DefaultSoftSilenceSamples = (int)(SampleRate * 0.35);
+        private const int DefaultHardMaxSegmentSamples = SampleRate * 20;
+        private const int DefaultHardSplitLookbackSamples = (int)(SampleRate * 1.5);
+        private const int MaxPendingSegments = 16;
+
+        private readonly Func<float[], int, Task<string>> _recognizeAsync;
+        private readonly int _minNaturalSegmentSamples;
+        private readonly int _naturalSilenceSamples;
+        private readonly int _softMaxSegmentSamples;
+        private readonly int _softSilenceSamples;
+        private readonly int _hardMaxSegmentSamples;
+        private readonly int _hardSplitLookbackSamples;
         private readonly object _syncRoot = new();
-        private readonly OnlineFbank _fbank = new(
-            dither: 1,
-            snip_edges: true,
-            sample_rate: SampleRate,
-            num_bins: 80,
-            frame_shift: 10,
-            frame_length: 25,
-            energy_floor: 0,
-            debug_mel: false,
-            window_type: "hamming");
         private readonly List<float> _features = [];
-        private int _sampleCount;
+        private readonly List<AudioCheckpoint> _checkpoints = [];
+        private readonly Queue<SealedSegment> _pendingSegments = new();
+        private OnlineFbank _fbank = CreateFbank();
+        private int _segmentSampleCount;
+        private int _segmentSilenceSamples;
         private int _lastPartialSampleCount;
+        private int _activeSegmentId;
         private int _partialRecognitionRunning;
+        private bool _segmentHasSpeech;
         private bool _inputFinished;
         private bool _disposed;
+
+        public SenseVoiceRecognitionSession(SenseVoiceRecognitionModel model)
+            : this(model.RecognizeAsync)
+        {
+        }
+
+        internal SenseVoiceRecognitionSession(
+            Func<float[], int, Task<string>> recognizeAsync,
+            int minNaturalSegmentSamples = DefaultMinNaturalSegmentSamples,
+            int naturalSilenceSamples = DefaultNaturalSilenceSamples,
+            int softMaxSegmentSamples = DefaultSoftMaxSegmentSamples,
+            int softSilenceSamples = DefaultSoftSilenceSamples,
+            int hardMaxSegmentSamples = DefaultHardMaxSegmentSamples,
+            int hardSplitLookbackSamples = DefaultHardSplitLookbackSamples)
+        {
+            _recognizeAsync = recognizeAsync;
+            _minNaturalSegmentSamples = minNaturalSegmentSamples;
+            _naturalSilenceSamples = naturalSilenceSamples;
+            _softMaxSegmentSamples = softMaxSegmentSamples;
+            _softSilenceSamples = softSilenceSamples;
+            _hardMaxSegmentSamples = hardMaxSegmentSamples;
+            _hardSplitLookbackSamples = hardSplitLookbackSamples;
+        }
+
+        public bool HasPendingSegments
+        {
+            get
+            {
+                lock (_syncRoot)
+                {
+                    return !_disposed && _pendingSegments.Count > 0;
+                }
+            }
+        }
+
+        internal int CurrentFeatureFrameCount
+        {
+            get
+            {
+                lock (_syncRoot)
+                {
+                    return _features.Count / MelBins;
+                }
+            }
+        }
+
+        internal int ActiveSegmentId
+        {
+            get
+            {
+                lock (_syncRoot)
+                {
+                    return _activeSegmentId;
+                }
+            }
+        }
+
+        internal int PendingSegmentCount
+        {
+            get
+            {
+                lock (_syncRoot)
+                {
+                    return _pendingSegments.Count;
+                }
+            }
+        }
 
         public WorkerMessage? AcceptAudio(byte[] audio)
         {
@@ -400,14 +483,37 @@ internal sealed class SenseVoiceRecognitionModel : ISpeechRecognitionModel
                     return null;
                 }
 
-                var samples = new float[audio.Length / sizeof(short)];
-                for (var i = 0; i < samples.Length; i++)
+                var sampleCount = audio.Length / sizeof(short);
+                if (sampleCount == 0)
                 {
-                    samples[i] = BitConverter.ToInt16(audio, i * sizeof(short));
+                    return null;
                 }
 
-                _sampleCount += samples.Length;
+                var samples = new float[sampleCount];
+                double squaredSum = 0;
+                for (var i = 0; i < sampleCount; i++)
+                {
+                    var pcmSample = BitConverter.ToInt16(audio, i * sizeof(short));
+                    samples[i] = pcmSample;
+                    squaredSum += (double)pcmSample * pcmSample;
+                }
+
+                var rms = Math.Sqrt(squaredSum / sampleCount);
+                _segmentSampleCount += sampleCount;
+                if (rms >= SpeechLevelThreshold)
+                {
+                    _segmentHasSpeech = true;
+                    _segmentSilenceSamples = 0;
+                }
+                else
+                {
+                    _segmentSilenceSamples += sampleCount;
+                }
+
                 _features.AddRange(_fbank.GetFbank(samples));
+                _checkpoints.Add(new AudioCheckpoint(_features.Count, _segmentSampleCount, rms));
+
+                EvaluateSegmentationLocked();
                 return null;
             }
         }
@@ -417,14 +523,15 @@ internal sealed class SenseVoiceRecognitionModel : ISpeechRecognitionModel
             lock (_syncRoot)
             {
                 if (_disposed || _inputFinished ||
-                    _sampleCount < MinimumPartialSamples ||
-                    _sampleCount - _lastPartialSampleCount < PartialIntervalSamples ||
+                    !_segmentHasSpeech ||
+                    _segmentSampleCount < MinimumPartialSamples ||
+                    _segmentSampleCount - _lastPartialSampleCount < PartialIntervalSamples ||
                     Interlocked.CompareExchange(ref _partialRecognitionRunning, 1, 0) != 0)
                 {
                     return false;
                 }
 
-                _lastPartialSampleCount = _sampleCount;
+                _lastPartialSampleCount = _segmentSampleCount;
                 return true;
             }
         }
@@ -433,8 +540,22 @@ internal sealed class SenseVoiceRecognitionModel : ISpeechRecognitionModel
         {
             try
             {
-                var (features, frameCount) = SnapshotFeatures(final: false);
-                return await model.RecognizeAsync(features, frameCount);
+                var (features, frameCount, segmentId) = SnapshotFeatures(final: false);
+                if (frameCount <= 0)
+                {
+                    return null;
+                }
+
+                var text = await _recognizeAsync(features, frameCount);
+                lock (_syncRoot)
+                {
+                    if (_disposed || _inputFinished || segmentId != _activeSegmentId)
+                    {
+                        return null;
+                    }
+                }
+
+                return text;
             }
             finally
             {
@@ -442,19 +563,53 @@ internal sealed class SenseVoiceRecognitionModel : ISpeechRecognitionModel
             }
         }
 
-        public Task<string> GetFinalTextAsync()
+        public async Task<string?> RecognizeNextSegmentAsync()
         {
-            var (features, frameCount) = SnapshotFeatures(final: true);
-            return model.RecognizeAsync(features, frameCount);
+            SealedSegment segment;
+            lock (_syncRoot)
+            {
+                if (_disposed || _pendingSegments.Count == 0)
+                {
+                    return null;
+                }
+
+                segment = _pendingSegments.Dequeue();
+            }
+
+            if (segment.FrameCount <= 0)
+            {
+                return string.Empty;
+            }
+
+            return await _recognizeAsync(segment.Features, segment.FrameCount);
         }
 
-        private (float[] Features, int FrameCount) SnapshotFeatures(bool final)
+        public void DiscardPendingSegments()
+        {
+            lock (_syncRoot)
+            {
+                _pendingSegments.Clear();
+            }
+        }
+
+        public Task<string> GetFinalTextAsync()
+        {
+            var (features, frameCount, _) = SnapshotFeatures(final: true);
+            return frameCount <= 0
+                ? Task.FromResult(string.Empty)
+                : _recognizeAsync(features, frameCount);
+        }
+
+        internal (float[] Features, int FrameCount, int SegmentId) SnapshotFeaturesForTest(bool final) =>
+            SnapshotFeatures(final);
+
+        private (float[] Features, int FrameCount, int SegmentId) SnapshotFeatures(bool final)
         {
             lock (_syncRoot)
             {
                 if (_disposed)
                 {
-                    return ([], 0);
+                    return ([], 0, _activeSegmentId);
                 }
 
                 if (final && !_inputFinished)
@@ -464,9 +619,144 @@ internal sealed class SenseVoiceRecognitionModel : ISpeechRecognitionModel
                     _features.AddRange(_fbank.GetFbank([]));
                 }
 
-                return (_features.ToArray(), _features.Count / 80);
+                if (!_segmentHasSpeech || _features.Count < MelBins)
+                {
+                    return ([], 0, _activeSegmentId);
+                }
+
+                return (_features.ToArray(), _features.Count / MelBins, _activeSegmentId);
             }
         }
+
+        private void EvaluateSegmentationLocked()
+        {
+            if (!_segmentHasSpeech)
+            {
+                if (_segmentSampleCount >= _hardMaxSegmentSamples)
+                {
+                    // Pure silence: discard buffered features without spending ONNX inference.
+                    ResetSegmentBufferLocked(preserveTail: [], remainingSampleCount: 0, hasSpeech: false);
+                }
+
+                return;
+            }
+
+            var naturalPauseReached = _segmentSampleCount >= _minNaturalSegmentSamples &&
+                                      _segmentSilenceSamples >= _naturalSilenceSamples;
+            var softLimitPauseReached = _segmentSampleCount >= _softMaxSegmentSamples &&
+                                        _segmentSilenceSamples >= _softSilenceSamples;
+            if (naturalPauseReached || softLimitPauseReached)
+            {
+                FlushAndSealEntireSegmentLocked();
+                return;
+            }
+
+            if (_segmentSampleCount >= _hardMaxSegmentSamples)
+            {
+                SplitAtLowestEnergyBoundaryLocked();
+            }
+        }
+
+        private void FlushAndSealEntireSegmentLocked()
+        {
+            _fbank.InputFinished();
+            _features.AddRange(_fbank.GetFbank([]));
+
+            if (_features.Count >= MelBins)
+            {
+                EnqueueSegmentLocked(_features.ToArray());
+            }
+
+            ResetSegmentBufferLocked(preserveTail: [], remainingSampleCount: 0, hasSpeech: false);
+        }
+
+        private void SplitAtLowestEnergyBoundaryLocked()
+        {
+            var lookbackStart = Math.Max(0, _segmentSampleCount - _hardSplitLookbackSamples);
+            AudioCheckpoint? bestCheckpoint = null;
+
+            for (var i = 0; i < _checkpoints.Count; i++)
+            {
+                var checkpoint = _checkpoints[i];
+                if (checkpoint.SampleCount < lookbackStart ||
+                    checkpoint.FeatureOffset <= 0 ||
+                    checkpoint.FeatureOffset >= _features.Count)
+                {
+                    continue;
+                }
+
+                if (bestCheckpoint is null || checkpoint.Rms < bestCheckpoint.Value.Rms)
+                {
+                    bestCheckpoint = checkpoint;
+                }
+            }
+
+            if (bestCheckpoint is null)
+            {
+                FlushAndSealEntireSegmentLocked();
+                return;
+            }
+
+            var splitOffset = bestCheckpoint.Value.FeatureOffset;
+            var sealedFeatures = new float[splitOffset];
+            _features.CopyTo(0, sealedFeatures, 0, splitOffset);
+            var tailLength = _features.Count - splitOffset;
+            var tailFeatures = new float[tailLength];
+            _features.CopyTo(splitOffset, tailFeatures, 0, tailLength);
+
+            if (sealedFeatures.Length >= MelBins)
+            {
+                EnqueueSegmentLocked(sealedFeatures);
+            }
+
+            var remainingSamples = Math.Max(0, _segmentSampleCount - bestCheckpoint.Value.SampleCount);
+            ResetSegmentBufferLocked(
+                preserveTail: tailFeatures,
+                remainingSampleCount: remainingSamples,
+                hasSpeech: true);
+        }
+
+        private void EnqueueSegmentLocked(float[] features)
+        {
+            while (_pendingSegments.Count >= MaxPendingSegments)
+            {
+                _pendingSegments.Dequeue();
+            }
+
+            _pendingSegments.Enqueue(new SealedSegment(features, features.Length / MelBins));
+        }
+
+        private void ResetSegmentBufferLocked(
+            float[] preserveTail,
+            int remainingSampleCount,
+            bool hasSpeech)
+        {
+            _fbank.Dispose();
+            _fbank = CreateFbank();
+            _features.Clear();
+            if (preserveTail.Length > 0)
+            {
+                _features.AddRange(preserveTail);
+            }
+
+            _checkpoints.Clear();
+            _segmentSampleCount = remainingSampleCount;
+            _segmentSilenceSamples = 0;
+            _lastPartialSampleCount = 0;
+            _segmentHasSpeech = hasSpeech;
+            _activeSegmentId++;
+        }
+
+        private static OnlineFbank CreateFbank() => new(
+            dither: 0,
+            snip_edges: true,
+            sample_rate: SampleRate,
+            num_bins: MelBins,
+            frame_shift: 10,
+            frame_length: 25,
+            energy_floor: 0,
+            debug_mel: false,
+            window_type: "hamming");
 
         public void Dispose()
         {
@@ -480,8 +770,14 @@ internal sealed class SenseVoiceRecognitionModel : ISpeechRecognitionModel
                 _disposed = true;
                 _fbank.Dispose();
                 _features.Clear();
+                _checkpoints.Clear();
+                _pendingSegments.Clear();
             }
         }
+
+        private readonly record struct AudioCheckpoint(int FeatureOffset, int SampleCount, double Rms);
+
+        private readonly record struct SealedSegment(float[] Features, int FrameCount);
     }
 }
 

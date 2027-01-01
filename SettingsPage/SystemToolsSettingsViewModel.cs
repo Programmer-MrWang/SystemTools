@@ -1086,6 +1086,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
 
     public void Dispose()
     {
+        CancelCurrentDownload();
         DeactivateFloatingWindowSync();
     }
 
@@ -1311,7 +1312,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
         DependencyPaths.IsSpeechRecognitionModelInstalled(model.ModelName);
 
     public async Task<bool> DownloadVoskWorkerAsync(
-        Func<Task> onError,
+        Func<string, Task> onError,
         Func<Task> onMd5Error)
     {
         if (!IsVoskWorkerDownloadEnabled || !await TryBeginDownloadAsync())
@@ -1319,100 +1320,54 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
             return false;
         }
 
-        string? zipPath = null;
-        string? stagingPath = null;
-        string? workerPath = null;
+        var cts = new CancellationTokenSource();
+        _activeDownloadCts = cts;
+        CanCancelDownload = true;
 
         try
         {
             ShowDownloadProgress = true;
             DownloadProgress = 0;
-            DownloadStatusText = "正在下载语音识别服务 - 0%";
+            DownloadStatusText = "正在连接下载服务器…";
 
             DependencyPaths.EnsureDependencyDirectories();
             var dependencyRoot = DependencyPaths.GetDependencyRoot();
-            zipPath = Path.Combine(dependencyRoot, VoskWorkerZipFileName);
-            stagingPath = Path.Combine(dependencyRoot, ".VoskWorker.extracting");
-            workerPath = DependencyPaths.GetDownloadedSpeechRecognitionWorkerDirectory();
+            var workerPath = DependencyPaths.GetDownloadedSpeechRecognitionWorkerDirectory();
+            var progress = CreateSpeechDownloadProgressReporter(cts);
 
-            if (File.Exists(zipPath))
-            {
-                File.Delete(zipPath);
-            }
-
-            if (Directory.Exists(stagingPath))
-            {
-                Directory.Delete(stagingPath, true);
-            }
-
-            using var httpClient = new HttpClient
-            {
-                Timeout = TimeSpan.FromHours(1)
-            };
-            using var response = await httpClient.GetAsync(
+            await SpeechDependencyInstaller.DownloadAndInstallWorkerAsync(
                 VoskWorkerUrl,
-                HttpCompletionOption.ResponseHeadersRead);
-            response.EnsureSuccessStatusCode();
+                VoskWorkerMd5,
+                dependencyRoot,
+                workerPath,
+                StopSpeechServicesAsync,
+                progress,
+                cts.Token);
 
-            var totalBytes = response.Content.Headers.ContentLength ?? -1L;
-            var downloadedBytes = 0L;
-            await using (var contentStream = await response.Content.ReadAsStreamAsync())
-            await using (var fileStream = new FileStream(zipPath, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                var buffer = new byte[1024 * 1024];
-                int bytesRead;
-                while ((bytesRead = await contentStream.ReadAsync(buffer)) > 0)
-                {
-                    await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead));
-                    downloadedBytes += bytesRead;
-                    if (totalBytes > 0)
-                    {
-                        await UpdateProgressAsync((double)downloadedBytes / totalBytes * 100);
-                    }
-                }
-            }
-
-            await UpdateStatusAsync("正在校验语音识别服务 MD5…");
-            var actualMd5 = await CalculateMd5Async(zipPath);
-            if (!string.Equals(actualMd5, VoskWorkerMd5, StringComparison.OrdinalIgnoreCase))
-            {
-                File.Delete(zipPath);
-                await onMd5Error();
-                return false;
-            }
-
-            await UpdateStatusAsync("正在解压语音识别服务…");
-            Directory.CreateDirectory(stagingPath);
-            await Task.Run(() => ZipFile.ExtractToDirectory(zipPath, stagingPath, true));
-            NormalizeVoskWorkerLayout(stagingPath, workerPath);
-
-            if (!DependencyPaths.HasDownloadedSpeechRecognitionWorker())
-            {
-                throw new InvalidDataException("解压完成，但 VoskWorker 文件不满足语音识别服务检测要求。");
-            }
-
-            File.Delete(zipPath);
             await UpdateStatusAsync("处理完成！");
-            await Task.Delay(1000);
+            await Task.Delay(800);
             return true;
+        }
+        catch (SpeechPackageChecksumException)
+        {
+            await onMd5Error();
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"[SystemTools] VoskWorker 下载失败: {ex.Message}");
-            FaceDependencyInstaller.TryDeleteFile(zipPath);
-            FaceDependencyInstaller.TryDeleteDirectory(stagingPath);
-
-            if (workerPath is not null && Directory.Exists(workerPath) &&
-                !DependencyPaths.HasDownloadedSpeechRecognitionWorker())
-            {
-                FaceDependencyInstaller.TryDeleteDirectory(workerPath);
-            }
-
-            await onError();
+            await onError($"下载或安装语音识别服务失败：{ex.Message}");
             return false;
         }
         finally
         {
+            _activeDownloadCts = null;
+            CanCancelDownload = false;
+            cts.Dispose();
             try
             {
                 CompleteDownload();
@@ -1424,32 +1379,8 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
         }
     }
 
-    private static void NormalizeVoskWorkerLayout(string stagingPath, string workerPath)
-    {
-        var sourcePath = Directory
-            .EnumerateDirectories(stagingPath, "*", SearchOption.AllDirectories)
-            .Prepend(stagingPath)
-            .FirstOrDefault(DependencyPaths.IsSpeechRecognitionWorkerInstallationDirectory)
-            ?? throw new InvalidDataException("压缩包中找不到完整的 VoskWorker 文件夹。");
-
-        if (Directory.Exists(workerPath))
-        {
-            Directory.Delete(workerPath, true);
-        }
-
-        if (string.Equals(sourcePath, stagingPath, StringComparison.OrdinalIgnoreCase))
-        {
-            Directory.Move(stagingPath, workerPath);
-        }
-        else
-        {
-            Directory.Move(sourcePath, workerPath);
-            Directory.Delete(stagingPath, true);
-        }
-    }
-
     public async Task<bool> DownloadSpeechRecognitionModelAsync(
-        Func<Task> onError,
+        Func<string, Task> onError,
         Func<Task> onMd5Error)
     {
         var model = SelectedSpeechRecognitionModel;
@@ -1459,104 +1390,56 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
             return false;
         }
 
-        string? zipPath = null;
-        string? stagingPath = null;
-        string? modelPath = null;
+        var cts = new CancellationTokenSource();
+        _activeDownloadCts = cts;
+        CanCancelDownload = true;
 
         try
         {
             ShowDownloadProgress = true;
             DownloadProgress = 0;
-            DownloadStatusText = $"正在下载 {model.DisplayName} - 0%";
+            DownloadStatusText = "正在连接下载服务器…";
 
             DependencyPaths.EnsureDependencyDirectories();
             var dependencyRoot = DependencyPaths.GetDependencyRoot();
-            modelPath = DependencyPaths.GetSpeechRecognitionModelDirectory(model.ModelName);
-            zipPath = Path.Combine(dependencyRoot, $"{model.ModelName}.zip");
-            stagingPath = Path.Combine(dependencyRoot, $".{model.ModelName}.extracting");
+            var modelPath = DependencyPaths.GetSpeechRecognitionModelDirectory(model.ModelName);
+            var progress = CreateSpeechDownloadProgressReporter(cts);
 
-            if (File.Exists(zipPath))
-            {
-                File.Delete(zipPath);
-            }
-
-            if (Directory.Exists(stagingPath))
-            {
-                Directory.Delete(stagingPath, true);
-            }
-
-            using var httpClient = new HttpClient
-            {
-                Timeout = TimeSpan.FromHours(2)
-            };
-            using var response = await httpClient.GetAsync(
+            await SpeechDependencyInstaller.DownloadAndInstallModelAsync(
                 model.Url,
-                HttpCompletionOption.ResponseHeadersRead);
-            response.EnsureSuccessStatusCode();
-
-            var totalBytes = response.Content.Headers.ContentLength ?? -1L;
-            var downloadedBytes = 0L;
-            await using (var contentStream = await response.Content.ReadAsStreamAsync())
-            await using (var fileStream = new FileStream(zipPath, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                var buffer = new byte[1024 * 1024];
-                int bytesRead;
-                while ((bytesRead = await contentStream.ReadAsync(buffer)) > 0)
-                {
-                    await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead));
-                    downloadedBytes += bytesRead;
-                    if (totalBytes > 0)
-                    {
-                        await UpdateProgressAsync((double)downloadedBytes / totalBytes * 100);
-                    }
-                }
-            }
-
-            await UpdateStatusAsync("正在校验模型 MD5…");
-            var actualMd5 = await CalculateMd5Async(zipPath);
-            if (!string.Equals(actualMd5, model.ExpectedMd5, StringComparison.OrdinalIgnoreCase))
-            {
-                File.Delete(zipPath);
-                await onMd5Error();
-                return false;
-            }
-
-            await UpdateStatusAsync("正在解压语音识别服务与模型…");
-            Directory.CreateDirectory(stagingPath);
-            await Task.Run(() => ZipFile.ExtractToDirectory(zipPath, stagingPath, true));
-            NormalizeSpeechRecognitionModelLayout(stagingPath, modelPath);
-
-            if (!DependencyPaths.IsSpeechRecognitionModelInstalled(model.ModelName))
-            {
-                throw new InvalidDataException("解压完成，但模型文件不满足语音识别检测要求。");
-            }
-
-            if (File.Exists(zipPath))
-            {
-                File.Delete(zipPath);
-            }
+                model.ExpectedMd5,
+                model.ModelName,
+                model.DisplayName,
+                dependencyRoot,
+                modelPath,
+                StopSpeechServicesAsync,
+                progress,
+                cts.Token);
 
             await UpdateStatusAsync("处理完成！");
-            await Task.Delay(1000);
+            await Task.Delay(800);
             return true;
+        }
+        catch (SpeechPackageChecksumException)
+        {
+            await onMd5Error();
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"[SystemTools] 语音模型下载失败: {ex.Message}");
-            FaceDependencyInstaller.TryDeleteFile(zipPath);
-            FaceDependencyInstaller.TryDeleteDirectory(stagingPath);
-
-            if (modelPath is not null && Directory.Exists(modelPath) &&
-                !DependencyPaths.IsSpeechRecognitionModelInstalled(model.ModelName))
-            {
-                FaceDependencyInstaller.TryDeleteDirectory(modelPath);
-            }
-
-            await onError();
+            await onError($"下载或安装语音识别模型失败：{ex.Message}");
             return false;
         }
         finally
         {
+            _activeDownloadCts = null;
+            CanCancelDownload = false;
+            cts.Dispose();
             try
             {
                 CompleteDownload();
@@ -1568,7 +1451,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
         }
     }
 
-    public async Task<bool> DeleteSelectedSpeechRecognitionModelAsync(Func<Task> onError)
+    public async Task<bool> DeleteSelectedSpeechRecognitionModelAsync(Func<string, Task> onError)
     {
         var model = SelectedSpeechRecognitionModel;
         if (model is null || !IsSelectedSpeechRecognitionModelInstalled() ||
@@ -1579,15 +1462,30 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
 
         try
         {
+            ShowDownloadProgress = true;
+            DownloadProgress = 0;
+            CanCancelDownload = false;
+            await UpdateStatusAsync("正在停止语音识别服务…");
+            await StopSpeechServicesAsync();
+
             var modelPath = DependencyPaths.GetSpeechRecognitionModelDirectory(model.ModelName);
-            await UpdateStatusAsync("正在删除语音识别服务与模型…");
-            await Task.Run(() => Directory.Delete(modelPath, true));
+            await UpdateStatusAsync($"正在删除 {model.DisplayName}…");
+            await Task.Run(() => DeleteDirectoryWithRetry(modelPath));
+
+            if (Settings.EnableVoiceWakeAi &&
+                !DependencyPaths.CheckSpeechRecognitionDependencies().IsAvailable)
+            {
+                Settings.EnableVoiceWakeAi = false;
+                _configHandler.Save();
+                IAppHost.TryGetService<AiVoiceConversationService>()?.ApplyConfig();
+            }
+
             return true;
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"[SystemTools] 删除语音模型失败: {ex.Message}");
-            await onError();
+            await onError($"删除语音识别模型失败：{ex.Message}");
             return false;
         }
         finally
@@ -1603,34 +1501,70 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
         }
     }
 
-    private static void NormalizeSpeechRecognitionModelLayout(string stagingPath, string modelPath)
+    private IProgress<SpeechDownloadProgress> CreateSpeechDownloadProgressReporter(
+        CancellationTokenSource cts)
     {
-        var directories = Directory.GetDirectories(stagingPath);
-        var files = Directory.GetFiles(stagingPath);
-        var sourcePath = directories.Length == 1 && files.Length == 0
-            ? directories[0]
-            : stagingPath;
-
-        if (Directory.Exists(modelPath))
+        return new Progress<SpeechDownloadProgress>(p =>
         {
-            Directory.Delete(modelPath, true);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!ReferenceEquals(_activeDownloadCts, cts))
+                {
+                    return;
+                }
+
+                DownloadProgress = p.Percent;
+                DownloadStatusText = p.StatusText;
+                CanCancelDownload = p.CanCancel;
+            });
+        });
+    }
+
+    private static async Task StopSpeechServicesAsync()
+    {
+        var voiceConversation = IAppHost.TryGetService<AiVoiceConversationService>();
+        if (voiceConversation is not null)
+        {
+            await voiceConversation.StopConversationAndWaitAsync(TimeSpan.FromSeconds(5));
         }
 
-        if (string.Equals(sourcePath, stagingPath, StringComparison.OrdinalIgnoreCase))
+        var voskSpeech = IAppHost.TryGetService<VoskSpeechService>();
+        if (voskSpeech is not null)
         {
-            Directory.Move(stagingPath, modelPath);
-        }
-        else
-        {
-            Directory.Move(sourcePath, modelPath);
-            Directory.Delete(stagingPath, true);
+            await voskSpeech.StopAndUnloadWorkerAsync();
         }
     }
 
-    public async Task<bool> DownloadFfmpegAsync(Func<Task> onError, Func<Task> onMd5Error)
+    private static void DeleteDirectoryWithRetry(string directoryPath)
+    {
+        if (!Directory.Exists(directoryPath))
+        {
+            return;
+        }
+
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                Directory.Delete(directoryPath, true);
+                return;
+            }
+            catch (Exception ex) when (
+                ex is IOException or UnauthorizedAccessException &&
+                attempt < 2)
+            {
+                Thread.Sleep(150);
+            }
+        }
+    }
+
+    public async Task<bool> DownloadFfmpegAsync(Func<string, Task> onError, Func<Task> onMd5Error)
     {
         if (!IsFfmpegDownloadEnabled || !await TryBeginDownloadAsync()) return false;
 
+        var cts = new CancellationTokenSource();
+        _activeDownloadCts = cts;
+        CanCancelDownload = true;
         string? tempPath = null;
 
         try
@@ -1646,43 +1580,45 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
             var targetPath = DependencyPaths.GetFfmpegPath();
 
             using var httpClient = new HttpClient();
-            using var response = await httpClient.GetAsync(DownloadUrl, HttpCompletionOption.ResponseHeadersRead);
+            using var response = await httpClient.GetAsync(
+                DownloadUrl,
+                HttpCompletionOption.ResponseHeadersRead,
+                cts.Token);
             response.EnsureSuccessStatusCode();
 
             var totalBytes = response.Content.Headers.ContentLength ?? -1L;
             var downloadedBytes = 0L;
 
-            await using var contentStream = await response.Content.ReadAsStreamAsync();
-            await using var fileStream = new FileStream(downloadTempPath, FileMode.Create, FileAccess.Write, FileShare.None);
-
-            var buffer = new byte[4 * 1024 * 1024];
-            int bytesRead;
-
-            while ((bytesRead = await contentStream.ReadAsync(buffer)) > 0)
+            await using (var contentStream = await response.Content.ReadAsStreamAsync(cts.Token))
+            await using (var fileStream = new FileStream(downloadTempPath, FileMode.Create, FileAccess.Write, FileShare.None))
             {
-                await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead));
-                downloadedBytes += bytesRead;
+                var buffer = new byte[4 * 1024 * 1024];
+                int bytesRead;
 
-                if (totalBytes > 0)
+                while ((bytesRead = await contentStream.ReadAsync(buffer, cts.Token)) > 0)
                 {
-                    var progress = (double)downloadedBytes / totalBytes * 100;
-                    await UpdateProgressAsync(progress);
+                    await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), cts.Token);
+                    downloadedBytes += bytesRead;
+
+                    if (totalBytes > 0)
+                    {
+                        var progress = (double)downloadedBytes / totalBytes * 100;
+                        await UpdateProgressAsync(progress);
+                    }
                 }
             }
 
-            fileStream.Close();
-            await Task.Delay(500);
             await UpdateStatusAsync("正在校验MD5…");
-
-            var actualMd5 = await CalculateMd5Async(downloadTempPath);
+            var actualMd5 = await CalculateMd5Async(downloadTempPath, cts.Token);
             if (!string.Equals(actualMd5, ExpectedMd5, StringComparison.OrdinalIgnoreCase))
             {
-                File.Delete(downloadTempPath);
+                FaceDependencyInstaller.TryDeleteFile(downloadTempPath);
                 await onMd5Error();
                 return false;
             }
 
-            await Task.Delay(500);
+            CanCancelDownload = false;
+            cts.Token.ThrowIfCancellationRequested();
             if (File.Exists(targetPath))
             {
                 File.Delete(targetPath);
@@ -1694,21 +1630,28 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
 
             return true;
         }
+        catch (OperationCanceledException)
+        {
+            FaceDependencyInstaller.TryDeleteFile(tempPath);
+            return false;
+        }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"[SystemTools] 下载失败: {ex.Message}");
 
             if (tempPath != null && File.Exists(tempPath))
             {
-                await Task.Delay(2000);
                 FaceDependencyInstaller.TryDeleteFile(tempPath);
             }
 
-            await onError();
+            await onError($"下载 FFmpeg 失败：{ex.Message}");
             return false;
         }
         finally
         {
+            _activeDownloadCts = null;
+            CanCancelDownload = false;
+            cts.Dispose();
             try
             {
                 CompleteDownload();
@@ -1936,10 +1879,12 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
         await Dispatcher.UIThread.InvokeAsync(() => { DownloadStatusText = status; });
     }
 
-    private static async Task<string> CalculateMd5Async(string filePath)
+    private static async Task<string> CalculateMd5Async(
+        string filePath,
+        CancellationToken cancellationToken = default)
     {
         await using var stream = File.OpenRead(filePath);
-        var hash = await MD5.HashDataAsync(stream);
+        var hash = await MD5.HashDataAsync(stream, cancellationToken);
         return Convert.ToHexString(hash);
     }
 }

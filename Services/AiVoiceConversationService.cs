@@ -69,6 +69,7 @@ public sealed class AiVoiceConversationService(
     private readonly object _syncRoot = new();
     private IDisposable? _wakeRegistration;
     private CancellationTokenSource? _conversationCancellation;
+    private Task? _conversationTask;
     private CancellationTokenSource? _wakeWordDebounceCts;
     private RefCounted<AudioPlaybackDevice>.Lease? _audioPlaybackLease;
     private AiVoiceConversationOverlayWindow? _overlay;
@@ -259,16 +260,44 @@ public sealed class AiVoiceConversationService(
             return false;
         }
 
+        CancellationTokenSource? cancellation = null;
         try
         {
-            _ = Task.Run(() => RunConversationAsync(
-                keywordSuspension,
-                allowWhenDisabled,
-                initialRequest));
+            cancellation = new CancellationTokenSource();
+            lock (_syncRoot)
+            {
+                if (_disposed)
+                {
+                    cancellation.Dispose();
+                    keywordSuspension.Dispose();
+                    Interlocked.Exchange(ref _conversationRunning, 0);
+                    return false;
+                }
+
+                _conversationCancellation = cancellation;
+                if (!allowWhenDisabled && !configHandler.Data.EnableVoiceWakeAi)
+                {
+                    cancellation.Cancel();
+                }
+
+                _conversationTask = Task.Run(() => RunConversationAsync(
+                    keywordSuspension,
+                    allowWhenDisabled,
+                    initialRequest,
+                    cancellation));
+            }
             return true;
         }
         catch (Exception ex)
         {
+            lock (_syncRoot)
+            {
+                if (ReferenceEquals(_conversationCancellation, cancellation))
+                {
+                    _conversationCancellation = null;
+                }
+            }
+            cancellation?.Dispose();
             keywordSuspension.Dispose();
             Interlocked.Exchange(ref _conversationRunning, 0);
             logger.LogWarning(ex, "无法调度语音对话任务");
@@ -279,25 +308,10 @@ public sealed class AiVoiceConversationService(
     private async Task RunConversationAsync(
         IDisposable keywordSuspension,
         bool allowWhenDisabled,
-        string? initialRequest)
+        string? initialRequest,
+        CancellationTokenSource cancellation)
     {
-        var cancellation = new CancellationTokenSource();
-        lock (_syncRoot)
-        {
-            if (_disposed)
-            {
-                keywordSuspension.Dispose();
-                cancellation.Dispose();
-                Interlocked.Exchange(ref _conversationRunning, 0);
-                return;
-            }
-
-            _conversationCancellation = cancellation;
-            if (!allowWhenDisabled && !configHandler.Data.EnableVoiceWakeAi)
-            {
-                cancellation.Cancel();
-            }
-        }
+        _ = allowWhenDisabled;
 
         IDisposable? captureLease = null;
         IDisposable? mainWindowVisibilityLease = null;
@@ -1346,6 +1360,43 @@ public sealed class AiVoiceConversationService(
         }
     }
 
+    public async Task StopConversationAndWaitAsync(TimeSpan? timeout = null)
+    {
+        CancellationTokenSource? cancellation;
+        Task? conversationTask;
+        lock (_syncRoot)
+        {
+            cancellation = _conversationCancellation;
+            conversationTask = _conversationTask;
+        }
+
+        try
+        {
+            cancellation?.Cancel();
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "取消语音对话失败");
+        }
+
+        if (conversationTask is { IsCompleted: false })
+        {
+            var waitTimeout = timeout ?? TimeSpan.FromSeconds(5);
+            try
+            {
+                await conversationTask.WaitAsync(waitTimeout).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                logger.LogWarning("等待语音对话停止超时（{TimeoutMs}ms）", waitTimeout.TotalMilliseconds);
+            }
+            catch (Exception ex)
+            {
+                logger.LogDebug(ex, "等待语音对话停止时出现异常");
+            }
+        }
+    }
+
     private void UnregisterWakeWord()
     {
         _wakeRegistration?.Dispose();
@@ -1660,6 +1711,7 @@ public sealed class AiVoiceConversationService(
                     return;
                 }
 
+                var shouldRefreshActivity = !_hasActivity;
                 if (isFinal)
                 {
                     _committed = AppendText(_committed, text);
@@ -1667,11 +1719,19 @@ public sealed class AiVoiceConversationService(
                 }
                 else
                 {
-                    _partial = text.Trim();
+                    var trimmed = text.Trim();
+                    if (!string.Equals(_partial, trimmed, StringComparison.Ordinal))
+                    {
+                        _partial = trimmed;
+                        shouldRefreshActivity = true;
+                    }
                 }
 
-                _hasActivity = true;
-                _lastActivityUtc = DateTime.UtcNow;
+                if (shouldRefreshActivity)
+                {
+                    _hasActivity = true;
+                    _lastActivityUtc = DateTime.UtcNow;
+                }
             }
         }
 

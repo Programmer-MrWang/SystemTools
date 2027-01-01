@@ -894,31 +894,30 @@ internal static partial class Program
             $"Expected SilenceAfterSpeech, got {normalResult}");
         Assert(normalTurn.GetText() == "你好", $"Expected '你好', got '{normalTurn.GetText()}'");
 
-        // Case 3: Continuous background noise keeps refreshing activity -> MaxDurationReached
-        var noisyTurn = new AiVoiceConversationService.CaptureTurn(
-            silenceDuration: TimeSpan.FromMilliseconds(120),
-            noSpeechTimeout: TimeSpan.FromMilliseconds(500),
-            maxTurnDuration: TimeSpan.FromMilliseconds(180));
-        using var noiseCts = new CancellationTokenSource();
-        var noiseTask = Task.Run(async () =>
+        // Continuous activity must not extend the absolute deadline.
+        var clock = new TurnClock();
+        var noisyTurn = new AiVoiceConversationService.CaptureTurn(TimeSpan.FromSeconds(3), timeProvider: clock);
+        var started = clock.GetTimestamp();
+        for (var i = 0; i < 30; i++)
         {
-            while (!noiseCts.IsCancellationRequested)
-            {
-                noisyTurn.OnSpeechActivity();
-                await Task.Delay(25);
-            }
-        });
-        try
-        {
-            var noisyResult = await noisyTurn.WaitForSilenceAsync(CancellationToken.None);
-            Assert(noisyResult == AiVoiceConversationService.TurnWaitResult.MaxDurationReached,
-                $"Expected MaxDurationReached, got {noisyResult}");
+            noisyTurn.OnSpeechActivity();
+            Assert(noisyTurn.CheckCompletion(started) is null, "Noisy turn ended early.");
+            clock.Advance(TimeSpan.FromSeconds(1));
         }
-        finally
-        {
-            noiseCts.Cancel();
-            try { await noiseTask; } catch { }
-        }
+        Assert(noisyTurn.CheckCompletion(started) == AiVoiceConversationService.TurnWaitResult.MaxDurationReached,
+            "Continuous activity must stop at 30 seconds.");
+
+        var quiet = new AiVoiceConversationService.CaptureTurn(TimeSpan.FromSeconds(3), timeProvider: clock);
+        started = clock.GetTimestamp();
+        clock.Advance(TimeSpan.FromSeconds(15) - TimeSpan.FromTicks(1));
+        Assert(quiet.CheckCompletion(started) is null, "No-speech timeout fired early.");
+        clock.Advance(TimeSpan.FromTicks(1));
+        Assert(quiet.CheckCompletion(started) == AiVoiceConversationService.TurnWaitResult.NoSpeechTimeout,
+            "Missing no-speech timeout at 15 seconds.");
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await AssertThrowsAsync<OperationCanceledException>(() => quiet.WaitForSilenceAsync(cancelled.Token),
+            "Cancellation must terminate the wait.");
 
         // Case 4: Discarded turn exits immediately with Discarded
         var discardedTurn = new AiVoiceConversationService.CaptureTurn(
@@ -1414,24 +1413,46 @@ internal static partial class Program
         }
     }
 
+    private sealed class TurnClock : TimeProvider
+    {
+        private long _ticks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _ticks;
+        public void Advance(TimeSpan delta) => _ticks += delta.Ticks;
+    }
+
     private static async Task TestCaptureTurnDelayedFinalDoesNotResetSilenceAsync()
     {
-        var turn = new AiVoiceConversationService.CaptureTurn(
-            silenceDuration: TimeSpan.FromMilliseconds(220),
-            noSpeechTimeout: TimeSpan.FromSeconds(5),
-            maxTurnDuration: TimeSpan.FromSeconds(5));
-        turn.OnSpeechActivity();
-        await Task.Delay(120);
-        // Simulate SenseVoice delayed final emitted after speech already paused.
-        turn.OnText("你好世界", isFinal: true);
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        var result = await turn.WaitForSilenceAsync(CancellationToken.None);
-        sw.Stop();
-        Assert(result == AiVoiceConversationService.TurnWaitResult.SilenceAfterSpeech,
-            $"Expected SilenceAfterSpeech, got {result}");
-        Assert(sw.ElapsedMilliseconds < 180,
-            $"Delayed final must not reset silence timer; waited {sw.ElapsedMilliseconds}ms.");
-        Assert(turn.GetText() == "你好世界", $"Unexpected text: '{turn.GetText()}'");
+        foreach (var duration in new[] { TimeSpan.FromMilliseconds(220), TimeSpan.FromSeconds(3) })
+        {
+            var clock = new TurnClock();
+            var turn = new AiVoiceConversationService.CaptureTurn(duration, timeProvider: clock);
+            var started = clock.GetTimestamp();
+            turn.OnSpeechActivity();
+            var delay = TimeSpan.FromMilliseconds(120);
+            clock.Advance(delay);
+            turn.OnText("你好世界", isFinal: true);
+            clock.Advance(duration - delay - TimeSpan.FromTicks(1));
+            Assert(turn.CheckCompletion(started) is null, "Final ended the turn too early.");
+            clock.Advance(TimeSpan.FromTicks(1));
+            Assert(turn.CheckCompletion(started) == AiVoiceConversationService.TurnWaitResult.SilenceAfterSpeech,
+                "Delayed final moved the original silence deadline.");
+            var result = await turn.WaitForSilenceAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(result == AiVoiceConversationService.TurnWaitResult.SilenceAfterSpeech &&
+                   turn.GetText() == "你好世界", "Silence completion lost final text.");
+
+            var partial = new AiVoiceConversationService.CaptureTurn(duration, timeProvider: clock);
+            started = clock.GetTimestamp();
+            partial.OnText("你", isFinal: false);
+            clock.Advance(delay);
+            partial.OnText("你好", isFinal: false);
+            clock.Advance(duration - delay);
+            Assert(partial.CheckCompletion(started) is null, "New partial must refresh the deadline.");
+            partial.OnText("你好", isFinal: false);
+            clock.Advance(delay);
+            Assert(partial.CheckCompletion(started) == AiVoiceConversationService.TurnWaitResult.SilenceAfterSpeech,
+                "Repeated identical partial must not refresh the deadline.");
+        }
     }
 
     private static void TestSafeZipAndSpeechInstaller()

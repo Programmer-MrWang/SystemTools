@@ -95,6 +95,8 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
     [ObservableProperty] private string _faceDownloadButtonText = "下载模型（59 MB）";
     [ObservableProperty] private string _faceDependencyStatusText = "未安装";
     [ObservableProperty] private bool _isVoskWorkerDownloadEnabled = true;
+    [ObservableProperty] private string _voskWorkerButtonText =
+        $"点击下载（{SpeechDependencyInstaller.VoskWorkerSizeDisplay}）";
     [ObservableProperty] private bool _isMoreFeaturesClickEnabled = true;
     [ObservableProperty] private bool _isDownloadInProgress;
     [ObservableProperty] private bool _canCancelDownload;
@@ -130,6 +132,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
     private volatile bool _isFloatingWindowSyncActive;
     private int _floatingSyncGeneration;
     private bool _isEntriesChangedSubscribed;
+    private bool _isVoskAutoUpdateSubscribed;
     private readonly Dictionary<RowRulesetConfig, INotifyPropertyChanged?> _rowRulesetSubscriptions =
         new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<ButtonRulesetConfig, INotifyPropertyChanged?> _buttonRulesetSubscriptions =
@@ -174,10 +177,8 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
     // 新版 YuNet + SFace ONNX 依赖包统一定义在 FaceDependencyInstaller 中，确保主设置页与修复卡片一致。
     private const string FaceModelsUrl = FaceDependencyInstaller.FaceModelsUrl;
 
-    private const string VoskWorkerUrl =
-        "https://livefile.xesimg.com/programme/python_assets/5f382436a14e07bc59186b61b02735a0.zip";
-    private const string VoskWorkerMd5 = "5f382436a14e07bc59186b61b02735a0";
-    private const string VoskWorkerZipFileName = "VoskWorker.zip";
+    private const string VoskWorkerUrl = SpeechDependencyInstaller.VoskWorkerUrl;
+    private const string VoskWorkerMd5 = SpeechDependencyInstaller.VoskWorkerMd5;
 
     public SystemToolsSettingsViewModel(MainConfigHandler configHandler, FloatingWindowService floatingWindowService)
     {
@@ -1087,7 +1088,46 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
     public void Dispose()
     {
         CancelCurrentDownload();
+        DeactivateVoskWorkerUpdateSync();
         DeactivateFloatingWindowSync();
+    }
+
+    public void ActivateVoskWorkerUpdateSync()
+    {
+        if (_isVoskAutoUpdateSubscribed)
+        {
+            return;
+        }
+
+        var service = IAppHost.TryGetService<VoskWorkerAutoUpdateService>();
+        if (service is null)
+        {
+            return;
+        }
+
+        service.StateChanged += OnVoskWorkerAutoUpdateStateChanged;
+        _isVoskAutoUpdateSubscribed = true;
+    }
+
+    public void DeactivateVoskWorkerUpdateSync()
+    {
+        if (!_isVoskAutoUpdateSubscribed)
+        {
+            return;
+        }
+
+        var service = IAppHost.TryGetService<VoskWorkerAutoUpdateService>();
+        if (service is not null)
+        {
+            service.StateChanged -= OnVoskWorkerAutoUpdateStateChanged;
+        }
+
+        _isVoskAutoUpdateSubscribed = false;
+    }
+
+    private void OnVoskWorkerAutoUpdateStateChanged(object? sender, EventArgs e)
+    {
+        Dispatcher.UIThread.Post(RefreshDownloadButtonStates);
     }
 
     private static bool AreRowsEqual(IReadOnlyList<List<string>>? left, IReadOnlyList<List<string>> right)
@@ -1144,6 +1184,25 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
         FaceDownloadButtonText = faceInstalled ? "重新下载" : "下载模型（59 MB）";
         UpdateFaceDependencyStatusText(faceInstalled);
 
+        var workerAutoUpdating = IAppHost.TryGetService<VoskWorkerAutoUpdateService>()?.IsUpdating == true;
+        var workerInstalled = false;
+        var workerNeedsUpdate = false;
+        try
+        {
+            var workerDirectory = DependencyPaths.GetDownloadedSpeechRecognitionWorkerDirectory();
+            workerInstalled = DependencyPaths.IsSpeechRecognitionWorkerInstallationDirectory(workerDirectory);
+            workerNeedsUpdate = workerInstalled &&
+                                SpeechDependencyInstaller.NeedsDownloadedWorkerUpdate(workerDirectory, VoskWorkerMd5);
+        }
+        catch
+        {
+            // Keep default not-installed state when dependency path is unavailable.
+        }
+        VoskWorkerButtonText = ResolveVoskWorkerButtonText(
+            workerInstalled,
+            workerNeedsUpdate,
+            workerAutoUpdating);
+
         if (IsDownloadInProgress)
         {
             IsFfmpegDownloadEnabled = false;
@@ -1160,7 +1219,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
         IsFaceModelsDownloadEnabled = true;
         IsFaceModelsImportEnabled = true;
         IsFaceModelsDeleteEnabled = faceInstalled || DependencyPaths.GetFaceRecognitionInstalledBytes() > 0;
-        IsVoskWorkerDownloadEnabled = !DependencyPaths.HasDownloadedSpeechRecognitionWorker();
+        IsVoskWorkerDownloadEnabled = !workerAutoUpdating && (!workerInstalled || workerNeedsUpdate);
         IsSpeechRecognitionModelSelectionEnabled = true;
         if (SelectedSpeechRecognitionModel is { } model)
         {
@@ -1311,12 +1370,46 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
         SelectedSpeechRecognitionModel is { } model &&
         DependencyPaths.IsSpeechRecognitionModelInstalled(model.ModelName);
 
+    internal static string ResolveVoskWorkerButtonText(
+        bool isInstalled,
+        bool needsUpdate,
+        bool isAutoUpdating)
+    {
+        if (isAutoUpdating)
+        {
+            return "正在自动更新…";
+        }
+
+        if (!isInstalled)
+        {
+            return $"点击下载（{SpeechDependencyInstaller.VoskWorkerSizeDisplay}）";
+        }
+
+        return needsUpdate
+            ? $"点击更新（{SpeechDependencyInstaller.VoskWorkerSizeDisplay}）"
+            : "已安装（最新）";
+    }
+
     public async Task<bool> DownloadVoskWorkerAsync(
         Func<string, Task> onError,
         Func<Task> onMd5Error)
     {
         if (!IsVoskWorkerDownloadEnabled || !await TryBeginDownloadAsync())
         {
+            return false;
+        }
+
+        if (!await SpeechDependencyInstaller.WorkerInstallGate.WaitAsync(0))
+        {
+            try
+            {
+                CompleteDownload();
+            }
+            finally
+            {
+                _downloadSemaphore.Release();
+            }
+
             return false;
         }
 
@@ -1344,6 +1437,9 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
                 progress,
                 cts.Token);
 
+            Settings.LastVoskWorkerAutoUpdateAttemptMd5 = VoskWorkerMd5;
+            _configHandler.ScheduleSave();
+
             await UpdateStatusAsync("处理完成！");
             await Task.Delay(800);
             return true;
@@ -1368,6 +1464,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
             _activeDownloadCts = null;
             CanCancelDownload = false;
             cts.Dispose();
+            SpeechDependencyInstaller.WorkerInstallGate.Release();
             try
             {
                 CompleteDownload();

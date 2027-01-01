@@ -424,7 +424,7 @@
                                                      Description="下载并安装语音识别所需的 VoskWorker 依赖。"
                                                      IconSource="{ci:FluentIconSource &#xED53;}">
                         <controls:SettingsExpanderItem.Footer>
-                            <Button Content="点击下载（52 MB）"
+                            <Button Content="{Binding ViewModel.VoskWorkerButtonText}"
                                     Width="165"
                                     Click="OnDownloadVoskWorkerClick"
                                     IsEnabled="{Binding ViewModel.IsVoskWorkerDownloadEnabled}" />

@@ -324,8 +324,13 @@ public partial class Plugin : PluginBase
 
         services.AddSingleton<KeywordSpeechService>();
         services.AddSingleton<VoskSpeechService>();
+        services.AddSingleton<VoskWorkerAutoUpdateService>();
        // ========== 版本检查 ==========
-        AppBase.Current.AppStarted += (_, _) => { VersionCheckService.CheckAndNotify(); };
+        AppBase.Current.AppStarted += (_, _) =>
+        {
+            VersionCheckService.CheckAndNotify();
+            IAppHost.TryGetService<VoskWorkerAutoUpdateService>()?.Start();
+        };
 
         // ========== 订阅关闭事件 ==========
         RegisterShutdownRequestedHandler();
@@ -1117,6 +1122,7 @@ public partial class Plugin : PluginBase
         systemShutdownMonitor.Dispose();
         IAppHost.TryGetService<AiChatWindowService>()?.Close();
         IAppHost.TryGetService<AiConversationStore>()?.Dispose();
+        IAppHost.TryGetService<VoskWorkerAutoUpdateService>()?.Dispose();
         IAppHost.TryGetService<FaceRecognitionRuntimeHost>()?.Dispose();
         IAppHost.TryGetService<VoskSpeechService>()?.Dispose();
         IAppHost.TryGetService<KeywordSpeechService>()?.Dispose();

@@ -277,7 +277,8 @@ public sealed class ClassIslandActionAiService
         "禁止"
     ];
 
-    private readonly IActionService _actionService;
+    private readonly Func<ActionSet, Task> _invokeActionSetAsync;
+    private readonly Func<ActionSet, Task> _interruptActionSetAsync;
     private readonly IManagementService? _managementService;
     private readonly Func<bool> _isManagementEnabled;
     private readonly Func<ManagementPolicy> _getPolicy;
@@ -293,7 +294,8 @@ public sealed class ClassIslandActionAiService
         IManagementService managementService,
         ILogger<ClassIslandActionAiService> logger)
         : this(
-            actionService,
+            set => actionService.InvokeActionSetAsync(set, isRevertable: false),
+            actionService.InterruptActionSetAsync,
             () => managementService.IsManagementEnabled,
             () => managementService.Policy,
             () => managementService.CredentialConfig,
@@ -303,14 +305,16 @@ public sealed class ClassIslandActionAiService
     }
 
     internal ClassIslandActionAiService(
-        IActionService actionService,
+        Func<ActionSet, Task> invokeActionSetAsync,
+        Func<ActionSet, Task> interruptActionSetAsync,
         Func<bool> isManagementEnabled,
         Func<ManagementPolicy> getPolicy,
         Func<ManagementCredentialConfig> getCredentialConfig,
         ILogger<ClassIslandActionAiService> logger,
         IManagementService? managementService = null)
     {
-        _actionService = actionService;
+        _invokeActionSetAsync = invokeActionSetAsync;
+        _interruptActionSetAsync = interruptActionSetAsync;
         _isManagementEnabled = isManagementEnabled;
         _getPolicy = getPolicy;
         _getCredentialConfig = getCredentialConfig;
@@ -673,10 +677,10 @@ public sealed class ClassIslandActionAiService
         }
 
         preview.WasDispatched = true;
-        var executionTask = _actionService.InvokeActionSetAsync(actionSet, isRevertable: false);
+        var executionTask = _invokeActionSetAsync(actionSet);
         using var cancellationRegistration = cancellationToken.Register(() =>
         {
-            _ = _actionService.InterruptActionSetAsync(actionSet);
+            _ = _interruptActionSetAsync(actionSet);
         });
         await executionTask;
         cancellationToken.ThrowIfCancellationRequested();

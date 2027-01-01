@@ -75,6 +75,54 @@ internal static partial class Program
                                        (complete ? "data: [DONE]\n\n" : ""));
     }
 
+    private static async Task TestAttachmentSendLifetimeAsync()
+    {
+        foreach (var mode in new[] { "stop", "close", "next draft" })
+        {
+            using var scenario = new ChatScenario();
+            var calls = 0;
+            scenario.Server.Handler = context =>
+            {
+                calls++;
+                return SendTextAsync(context.Response, "answer");
+            };
+            var chat = scenario.Chat;
+            chat.InputText = "first message";
+            Assert(chat.TryBeginAttachmentUpdate(), "Expected attachment lease.");
+            chat.AddPendingAttachments([new AiAttachment
+            {
+                Kind = AiAttachmentKind.Text, FileName = "example.txt", MediaType = "text/plain", Text = "text", Size = 4
+            }]);
+            chat.EndAttachmentUpdate();
+            var entered = false;
+            chat.PropertyChanged += (_, e) =>
+            {
+                if (entered || e.PropertyName != nameof(chat.IsGenerating) || !chat.IsGenerating) return;
+                entered = true;
+                if (mode == "close") chat.Dispose();
+                else if (mode == "stop") chat.StopGeneration();
+                else chat.InputText = "next draft";
+            };
+
+            await chat.SendAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(entered && !scenario.Gate.IsBusy && !chat.IsGenerating, $"Stuck generation on {mode}.");
+            if (mode == "next draft")
+            {
+                Assert(calls == 1 && scenario.Conversation.Messages[0].Content == "first message" &&
+                       chat.InputText == "next draft", "Saving an attachment cleared the next composer draft.");
+                continue;
+            }
+
+            Assert(calls == 0 && scenario.Conversation.Messages.Count == 0, $"Request escaped after {mode}.");
+            if (mode == "stop")
+            {
+                Assert(chat.InputText == "first message" && chat.PendingAttachments.Count == 1, "Lost cancelled draft.");
+                await chat.SendAsync();
+                Assert(calls == 1 && scenario.Conversation.Messages.Count == 2, "Could not resend cancelled draft.");
+            }
+        }
+    }
+
     private static async Task TestRegenerationBoundariesAsync()
     {
         using var scenario = new ChatScenario();

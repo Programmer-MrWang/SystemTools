@@ -29,6 +29,7 @@ internal static partial class Program
         await RunAsyncTest("Retry preserves committed history and attachments until success", () => TestRegenerationAsync(false));
         await RunAsyncTest("Edit preserves committed history, attachments and draft until success", () => TestRegenerationAsync(true));
         await RunAsyncTest("Replacement preserves prefix on missing file, automatic save and window close", TestRegenerationBoundariesAsync);
+        await RunAsyncTest("Attachment preparation respects close, stop and the next draft", TestAttachmentSendLifetimeAsync);
         await RunAsyncTest("Persist tool outcomes before follow-up, across stream break, retry, cancellation and rollback", TestToolExecutionHistoryAsync);
         await RunAsyncTest("Real action providers use consistent send, retry, edit and approval paths", TestActionDispatchAsync);
         await RunAsyncTest("Detached history snapshot retains the JSON format and no mutable UI state", TestDetachedHistorySnapshotAsync);

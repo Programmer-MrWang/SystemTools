@@ -431,6 +431,47 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
 
     public Task StopCaptureAsync() => StopCaptureAsync(expected: null, owner: null);
 
+    /// <summary>
+    /// Stops any active capture and synchronously shuts down the worker process on a background thread
+    /// without marking this service disposed, allowing future sessions to restart cleanly.
+    /// </summary>
+    public async Task StopAndUnloadWorkerAsync(CancellationToken cancellationToken = default)
+    {
+        WorkerSession? worker;
+        CaptureSession? capture;
+        lock (_lock)
+        {
+            worker = _worker;
+            if (worker is null)
+            {
+                return;
+            }
+
+            _worker = null;
+            capture = _capture;
+            _capture = null;
+            _modelLeaseCount = 0;
+            _exclusiveOwner = null;
+        }
+
+        worker.Ready.TrySetResult(false);
+        capture?.Started.TrySetResult(false);
+        capture?.Stopped.TrySetResult(true);
+        capture?.CancellationRegistration.Dispose();
+        SafeInvokeError(capture, "语音识别服务正在停止或更新，请稍后重试。");
+        RaiseDictationStateChanged();
+
+        var shutdownTask = Task.Run(() => ShutdownProcess(worker.Process, worker.Job));
+        if (cancellationToken.CanBeCanceled)
+        {
+            await shutdownTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            await shutdownTask.ConfigureAwait(false);
+        }
+    }
+
     private async Task StopCaptureAsync(
         CaptureSession? expected,
         object? owner,
@@ -949,6 +990,11 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
         bool shouldStop;
         lock (_lock)
         {
+            if (!ReferenceEquals(_worker, expected))
+            {
+                return;
+            }
+
             if (_modelLeaseCount > 0)
             {
                 _modelLeaseCount--;
@@ -956,8 +1002,7 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
 
             shouldStop = _modelLeaseCount == 0 &&
                          _capture is null &&
-                         _exclusiveOwner is null &&
-                         ReferenceEquals(_worker, expected);
+                         _exclusiveOwner is null;
         }
 
         if (shouldStop)
@@ -1012,16 +1057,17 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
                 changed = true;
             }
 
-            if (_modelLeaseCount > 0)
+            if (ReferenceEquals(_worker, expected))
             {
-                _modelLeaseCount--;
-            }
+                if (_modelLeaseCount > 0)
+                {
+                    _modelLeaseCount--;
+                }
 
-            if (_modelLeaseCount == 0 &&
-                _capture is null &&
-                ReferenceEquals(_worker, expected))
-            {
-                workerToStop = expected;
+                if (_modelLeaseCount == 0 && _capture is null)
+                {
+                    workerToStop = expected;
+                }
             }
         }
 

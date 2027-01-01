@@ -1116,6 +1116,7 @@ public partial class Plugin : PluginBase
         }
         systemShutdownMonitor.Dispose();
         IAppHost.TryGetService<AiChatWindowService>()?.Close();
+        IAppHost.TryGetService<AiConversationStore>()?.Dispose();
         IAppHost.TryGetService<FaceRecognitionRuntimeHost>()?.Dispose();
         IAppHost.TryGetService<VoskSpeechService>()?.Dispose();
         IAppHost.TryGetService<KeywordSpeechService>()?.Dispose();

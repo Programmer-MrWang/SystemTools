@@ -158,6 +158,15 @@ public static class AiAttachmentService
             Size = data.LongLength,
             Data = data
         };
+        try
+        {
+            using var thumbStream = new MemoryStream(data, writable: false);
+            attachment.SetPredecodedThumbnail(Bitmap.DecodeToWidth(thumbStream, 160));
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Pasted image data stays usable even if predecoding the thumbnail fails.
+        }
         return true;
     }
 
@@ -184,10 +193,11 @@ public static class AiAttachmentService
 
         if (TryDetectImageType(data, out var imageMediaType))
         {
+            Bitmap decoded;
             try
             {
                 using var stream = new MemoryStream(data, writable: false);
-                using var decoded = Bitmap.DecodeToWidth(stream, 160);
+                decoded = Bitmap.DecodeToWidth(stream, 160);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -203,6 +213,7 @@ public static class AiAttachmentService
                 Size = data.LongLength,
                 Data = data
             };
+            attachment.SetPredecodedThumbnail(decoded);
             return true;
         }
 

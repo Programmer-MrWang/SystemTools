@@ -194,17 +194,43 @@ internal static class Program
             {
                 // WASAPI callbacks are drained, so the new capture can start while
                 // any already-running model inference finishes before disposal.
+                session.DiscardPendingSegments();
+                var pendingSegmentTask = session.WaitForSegmentCommitAsync();
                 session.TryCommitDiscard();
                 CompleteCapture(session);
                 CaptureLock.Release();
                 captureLockHeld = false;
                 await IgnoreDiscardedRecognitionAsync(partialTask);
+                await IgnoreDiscardedRecognitionAsync(pendingSegmentTask);
                 return;
             }
 
             await partialTask;
             if (session.ShouldDiscardResults)
             {
+                session.DiscardPendingSegments();
+                session.TryCommitDiscard();
+                CompleteCapture(session);
+                return;
+            }
+
+            session.TryStartSegmentCommit(() => DrainPendingSegmentsAsync(session));
+            var segmentCommitTask = session.WaitForSegmentCommitAsync();
+            if (await DiscardRequestedBeforeCompletionAsync(session, segmentCommitTask))
+            {
+                session.DiscardPendingSegments();
+                session.TryCommitDiscard();
+                CompleteCapture(session);
+                CaptureLock.Release();
+                captureLockHeld = false;
+                await IgnoreDiscardedRecognitionAsync(segmentCommitTask);
+                return;
+            }
+
+            await segmentCommitTask;
+            if (session.ShouldDiscardResults)
+            {
+                session.DiscardPendingSegments();
                 session.TryCommitDiscard();
                 CompleteCapture(session);
                 return;
@@ -376,7 +402,39 @@ internal static class Program
                 captureId: session.Id);
         }
 
+        session.TryStartSegmentCommit(() => DrainPendingSegmentsAsync(session));
         session.TryStartPartialRecognition(() => PublishPartialRecognitionAsync(session));
+    }
+
+    private static async Task DrainPendingSegmentsAsync(CaptureSession session)
+    {
+        try
+        {
+            while (ReferenceEquals(Volatile.Read(ref _capture), session) &&
+                   !session.ShouldDiscardResults &&
+                   session.HasPendingSegments)
+            {
+                var text = await session.RecognizeNextSegmentAsync();
+                if (!string.IsNullOrWhiteSpace(text) &&
+                    ReferenceEquals(Volatile.Read(ref _capture), session) &&
+                    !session.ShouldDiscardResults)
+                {
+                    session.ResetLastDeferredPartial();
+                    WriteMessage("final", text, captureId: session.Id);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (ReferenceEquals(Volatile.Read(ref _capture), session))
+            {
+                WriteMessage(
+                    "error",
+                    message: $"语音分段识别失败：{ex.Message}",
+                    captureId: session.Id);
+                _ = QueueStopCapture(session.Id, CaptureStopMode.Finish);
+            }
+        }
     }
 
     private static async Task PublishPartialRecognitionAsync(CaptureSession session)
@@ -471,6 +529,7 @@ internal static class Program
         private readonly object _callbackGate = new();
         private readonly object _recognizerLock = new();
         private readonly object _partialTaskLock = new();
+        private readonly object _segmentTaskLock = new();
         private readonly object _stopStateLock = new();
         private readonly TaskCompletionSource<bool> _discardRequested = new(
             TaskCreationOptions.RunContinuationsAsynchronously);
@@ -482,6 +541,7 @@ internal static class Program
         private TaskCompletionSource<bool>? _callbacksDrained;
         private TaskCompletionSource<bool>? _stopCompletion;
         private Task _partialRecognitionTask = Task.CompletedTask;
+        private Task _segmentCommitTask = Task.CompletedTask;
         private string _lastDeferredPartial = string.Empty;
         private CaptureStopMode _stopMode;
         private int _activeAudioCallbacks;
@@ -624,6 +684,64 @@ internal static class Program
             {
                 return _disposed ? null : _recognizer.AcceptAudio(audio);
             }
+        }
+
+        public bool HasPendingSegments
+        {
+            get
+            {
+                lock (_recognizerLock)
+                {
+                    return !_disposed && _recognizer.HasPendingSegments;
+                }
+            }
+        }
+
+        public void TryStartSegmentCommit(Func<Task> drainSegments)
+        {
+            lock (_segmentTaskLock)
+            {
+                if (_disposed || !_segmentCommitTask.IsCompleted || !HasPendingSegments)
+                {
+                    return;
+                }
+
+                _segmentCommitTask = Task.Run(drainSegments);
+            }
+        }
+
+        public Task<string?> RecognizeNextSegmentAsync()
+        {
+            lock (_recognizerLock)
+            {
+                return _disposed
+                    ? Task.FromResult<string?>(null)
+                    : _recognizer.RecognizeNextSegmentAsync();
+            }
+        }
+
+        public void DiscardPendingSegments()
+        {
+            lock (_recognizerLock)
+            {
+                if (!_disposed)
+                {
+                    _recognizer.DiscardPendingSegments();
+                }
+            }
+        }
+
+        public Task WaitForSegmentCommitAsync()
+        {
+            lock (_segmentTaskLock)
+            {
+                return _segmentCommitTask;
+            }
+        }
+
+        public void ResetLastDeferredPartial()
+        {
+            Volatile.Write(ref _lastDeferredPartial, string.Empty);
         }
 
         public void TryStartPartialRecognition(Func<Task> recognition)

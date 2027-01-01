@@ -24,6 +24,10 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
     private const string VoiceInputModelLoadingMessage =
         "\u6B63\u5728\u52A0\u8F7D\u8BED\u97F3\u8F93\u5165\u6A21\u578B\u2026\u2026";
     private const string VoiceInputStoppingMessage = "正在整理语音识别结果……";
+    internal const int DefaultMaxBinaryAttachmentUserTurns = 2;
+    internal const long DefaultMaxHistoricalBinaryBytes = 15L * 1024 * 1024;
+    internal const int DefaultMaxHistoricalTextChars = 40_000;
+    internal const int DefaultHistoricalTextPreviewChars = 500;
     private readonly AiConversationStore _store;
     private readonly IOpenAiCompatibleService _aiService;
     private readonly AiPromptService _promptService;
@@ -513,6 +517,19 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
                 return;
             }
 
+            if (!_useTransientConversation && attachments.Count > 0)
+            {
+                try
+                {
+                    await _store.PersistAttachmentsAsync(attachments);
+                }
+                catch (Exception ex)
+                {
+                    StatusText = $"保存附件失败：{ex.Message}";
+                    return;
+                }
+            }
+
             InputText = string.Empty;
             StatusText = string.Empty;
 
@@ -607,7 +624,11 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
             message.Content = editedText;
             message.DraftContent = editedText;
             message.IsEditing = false;
-            RemoveMessagesAfter(conversation, messageIndex);
+            var removedAttachments = RemoveMessagesAfter(conversation, messageIndex);
+            if (!_useTransientConversation && removedAttachments.Count > 0)
+            {
+                _store.ScheduleDeleteAttachments(removedAttachments);
+            }
 
             if (conversation.Messages.Take(messageIndex).All(x => !x.IsUser))
             {
@@ -657,7 +678,11 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         {
             var userMessage = conversation.Messages[userMessageIndex];
             var localRoute = TryResolveLocalRoute(userMessage.Content, userMessage.Attachments.Count);
-            RemoveMessagesAfter(conversation, userMessageIndex);
+            var removedAttachments = RemoveMessagesAfter(conversation, userMessageIndex);
+            if (!_useTransientConversation && removedAttachments.Count > 0)
+            {
+                _store.ScheduleDeleteAttachments(removedAttachments);
+            }
             _store.Touch(conversation);
             TrySaveStore();
             StatusText = string.Empty;
@@ -847,11 +872,10 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
                 systemMessages.Add(new AiChatMessage("system", localRoute.ContextMessage));
             }
 
-            requestMessages = systemMessages
-                .Concat(conversation.Messages
-                    .Where(x => !string.IsNullOrWhiteSpace(x.Content) || x.Attachments.Count > 0)
-                    .Select(CreateRequestMessage))
-                .ToArray();
+            requestMessages = await BuildRequestMessagesAsync(
+                systemMessages,
+                conversation.Messages,
+                _store);
         }
         catch (Exception ex)
         {
@@ -1754,61 +1778,205 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         }
     }
 
-    private static AiChatMessage CreateRequestMessage(AiConversationMessage message)
+    internal static async Task<AiChatMessage[]> BuildRequestMessagesAsync(
+        IReadOnlyList<AiChatMessage> systemMessages,
+        IReadOnlyList<AiConversationMessage> conversationMessages,
+        AiConversationStore store,
+        int maxBinaryAttachmentUserTurns = DefaultMaxBinaryAttachmentUserTurns,
+        long maxHistoricalBinaryBytes = DefaultMaxHistoricalBinaryBytes,
+        int maxHistoricalTextChars = DefaultMaxHistoricalTextChars,
+        int historicalTextPreviewChars = DefaultHistoricalTextPreviewChars,
+        CancellationToken cancellationToken = default)
     {
-        if (message.Attachments.Count == 0)
+        var eligible = conversationMessages
+            .Where(x => !string.IsNullOrWhiteSpace(x.Content) || x.Attachments.Count > 0)
+            .ToList();
+        var currentUserIndex = -1;
+        for (var i = eligible.Count - 1; i >= 0; i--)
         {
-            return new AiChatMessage(message.Role, message.Content);
-        }
-
-        var contents = new List<AiChatContent>(message.Attachments.Count);
-        foreach (var attachment in message.Attachments)
-        {
-            switch (attachment.Kind)
+            if (eligible[i].IsUser)
             {
-                case AiAttachmentKind.Text:
-                    contents.Add(new AiTextContent(CreateAttachmentText(attachment)));
-                    break;
-                case AiAttachmentKind.Image:
-                case AiAttachmentKind.Pdf:
-                    contents.Add(new AiDataContent(
-                        attachment.Data ?? throw new InvalidDataException(
-                            $"附件 {attachment.FileName} 缺少原始数据。"),
-                        attachment.MediaType,
-                        attachment.FileName));
-                    break;
-                default:
-                    throw new InvalidDataException($"附件 {attachment.FileName} 的类型无效。");
+                currentUserIndex = i;
+                break;
             }
         }
 
-        return new AiChatMessage(message.Role, message.Content)
+        var resolved = new AiChatMessage[eligible.Count];
+        var binaryUserTurnsUsed = 0;
+        var historicalBinaryBytesUsed = 0L;
+        var historicalTextCharsUsed = 0;
+
+        for (var i = eligible.Count - 1; i >= 0; i--)
         {
-            Contents = contents
-        };
+            cancellationToken.ThrowIfCancellationRequested();
+            var message = eligible[i];
+            if (message.Attachments.Count == 0)
+            {
+                resolved[i] = new AiChatMessage(message.Role, message.Content);
+                continue;
+            }
+
+            var isCurrentUserTurn = i == currentUserIndex;
+            var contents = new List<AiChatContent>(message.Attachments.Count);
+            var turnIncludedBinary = false;
+            var allowBinaryForThisTurn = isCurrentUserTurn || binaryUserTurnsUsed < maxBinaryAttachmentUserTurns;
+
+            foreach (var attachment in message.Attachments)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                switch (attachment.Kind)
+                {
+                    case AiAttachmentKind.Text:
+                    {
+                        var text = await store.ReadAttachmentTextAsync(attachment, cancellationToken);
+                        if (text is null)
+                        {
+                            if (isCurrentUserTurn)
+                            {
+                                throw new InvalidDataException($"附件 {attachment.FileName} 本地文件缺失，请重新添加。");
+                            }
+
+                            contents.Add(new AiTextContent(
+                                CreateMissingHistoricalAttachmentPlaceholder(attachment)));
+                            break;
+                        }
+
+                        if (isCurrentUserTurn ||
+                            historicalTextCharsUsed + text.Length <= maxHistoricalTextChars)
+                        {
+                            contents.Add(new AiTextContent(CreateAttachmentText(attachment, text)));
+                            if (!isCurrentUserTurn)
+                            {
+                                historicalTextCharsUsed += text.Length;
+                            }
+                        }
+                        else
+                        {
+                            contents.Add(new AiTextContent(
+                                CreateTruncatedHistoricalTextPlaceholder(
+                                    attachment,
+                                    text,
+                                    historicalTextPreviewChars)));
+                        }
+
+                        break;
+                    }
+                    case AiAttachmentKind.Image:
+                    case AiAttachmentKind.Pdf:
+                    {
+                        if (!allowBinaryForThisTurn)
+                        {
+                            contents.Add(new AiTextContent(
+                                CreateOmittedHistoricalBinaryPlaceholder(attachment)));
+                            break;
+                        }
+
+                        var data = await store.ReadAttachmentBytesAsync(attachment, cancellationToken);
+                        if (data is null || data.Length == 0)
+                        {
+                            if (isCurrentUserTurn)
+                            {
+                                throw new InvalidDataException($"附件 {attachment.FileName} 本地文件缺失，请重新添加。");
+                            }
+
+                            contents.Add(new AiTextContent(
+                                CreateMissingHistoricalAttachmentPlaceholder(attachment)));
+                            break;
+                        }
+
+                        if (isCurrentUserTurn ||
+                            historicalBinaryBytesUsed + data.LongLength <= maxHistoricalBinaryBytes)
+                        {
+                            contents.Add(new AiDataContent(data, attachment.MediaType, attachment.FileName));
+                            turnIncludedBinary = true;
+                            if (!isCurrentUserTurn)
+                            {
+                                historicalBinaryBytesUsed += data.LongLength;
+                            }
+                        }
+                        else
+                        {
+                            contents.Add(new AiTextContent(
+                                CreateOmittedHistoricalBinaryPlaceholder(attachment)));
+                        }
+
+                        break;
+                    }
+                    default:
+                        throw new InvalidDataException($"附件 {attachment.FileName} 的类型无效。");
+                }
+            }
+
+            if (turnIncludedBinary)
+            {
+                binaryUserTurnsUsed++;
+            }
+
+            resolved[i] = new AiChatMessage(message.Role, message.Content)
+            {
+                Contents = contents
+            };
+        }
+
+        var result = new AiChatMessage[systemMessages.Count + resolved.Length];
+        for (var i = 0; i < systemMessages.Count; i++)
+        {
+            result[i] = systemMessages[i];
+        }
+
+        Array.Copy(resolved, 0, result, systemMessages.Count, resolved.Length);
+        return result;
     }
 
-    private static string CreateAttachmentText(AiAttachment attachment)
+    private static string CreateAttachmentText(AiAttachment attachment, string text)
     {
         var id = attachment.Id.ToString("D");
         return $"[附件开始 id={id} 文件名={JsonSerializer.Serialize(attachment.FileName)}]" +
                Environment.NewLine +
-               (attachment.Text ?? string.Empty) +
+               text +
                Environment.NewLine +
                $"[附件结束 id={id}]";
     }
 
-    private static void RemoveMessagesAfter(AiConversation conversation, int messageIndex)
+    private static string CreateOmittedHistoricalBinaryPlaceholder(AiAttachment attachment)
     {
+        return $"[历史附件已省略原始二进制内容以节省上下文：文件名={JsonSerializer.Serialize(attachment.FileName)}，类型={attachment.KindLabel}，大小={attachment.SizeText}。如当前问题仍需查看该文件，请重新上传。]";
+    }
+
+    private static string CreateMissingHistoricalAttachmentPlaceholder(AiAttachment attachment)
+    {
+        return $"[历史附件本地文件缺失，已跳过：文件名={JsonSerializer.Serialize(attachment.FileName)}，类型={attachment.KindLabel}，大小={attachment.SizeText}。]";
+    }
+
+    private static string CreateTruncatedHistoricalTextPlaceholder(
+        AiAttachment attachment,
+        string text,
+        int previewChars)
+    {
+        var length = Math.Clamp(previewChars, 0, text.Length);
+        var preview = text[..length];
+        return $"[历史文本附件已裁剪以节省上下文：文件名={JsonSerializer.Serialize(attachment.FileName)}，大小={attachment.SizeText}，前 {length} 字预览如下]" +
+               Environment.NewLine +
+               preview +
+               Environment.NewLine +
+               "[历史文本附件预览结束。如需全文，请重新上传该文件。]";
+    }
+
+    private static List<AiAttachment> RemoveMessagesAfter(AiConversation conversation, int messageIndex)
+    {
+        var removedAttachments = new List<AiAttachment>();
         while (conversation.Messages.Count > messageIndex + 1)
         {
             foreach (var attachment in conversation.Messages[^1].Attachments)
             {
+                removedAttachments.Add(attachment);
                 attachment.Dispose();
             }
 
             conversation.Messages.RemoveAt(conversation.Messages.Count - 1);
         }
+
+        return removedAttachments;
     }
 
     private static int FindPreviousUserMessageIndex(AiConversation conversation, int startIndex)
@@ -2033,7 +2201,7 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
 
         try
         {
-            _store.Save();
+            _store.ScheduleSave();
         }
         catch (Exception ex)
         {

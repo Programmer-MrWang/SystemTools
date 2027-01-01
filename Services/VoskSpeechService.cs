@@ -32,6 +32,7 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
     internal sealed class WorkerSession
     {
         public required Process Process { get; init; }
+        public ChildProcessJob? Job { get; set; }
         public TaskCompletionSource<bool> Ready { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
@@ -628,6 +629,19 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
                 throw new InvalidOperationException("语音识别工作进程未能启动。");
             }
 
+            var job = ChildProcessJob.TryCreate();
+            if (job is not null)
+            {
+                if (job.TryAssignProcess(process))
+                {
+                    session.Job = job;
+                }
+                else
+                {
+                    job.Dispose();
+                }
+            }
+
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
             if (!await session.Ready.Task.WaitAsync(ModelStartupTimeout, cancellationToken))
@@ -898,6 +912,7 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
         }
 
         RaiseDictationStateChanged();
+        worker.Job?.Dispose();
         process.Dispose();
     }
 
@@ -1094,7 +1109,7 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
         }
     }
 
-    private void StopWorker(WorkerSession? expected)
+    private void StopWorker(WorkerSession? expected, bool waitForExit = false)
     {
         WorkerSession? worker;
         CaptureSession? capture;
@@ -1111,22 +1126,37 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
         capture?.Started.TrySetResult(false);
         capture?.Stopped.TrySetResult(true);
         capture?.CancellationRegistration.Dispose();
-        _ = Task.Run(() => ShutdownWorker(worker.Process));
+        if (waitForExit)
+        {
+            ShutdownProcess(worker.Process, worker.Job);
+        }
+        else
+        {
+            _ = Task.Run(() => ShutdownProcess(worker.Process, worker.Job));
+        }
         RaiseDictationStateChanged();
     }
 
-    private static void ShutdownWorker(Process process)
+    internal static void ShutdownProcess(Process process, IDisposable? job = null)
     {
         try
         {
             if (!process.HasExited)
             {
-                process.StandardInput.WriteLine("shutdown");
-                process.StandardInput.Flush();
+                try
+                {
+                    process.StandardInput.WriteLine("shutdown");
+                    process.StandardInput.Flush();
+                }
+                catch
+                {
+                    // Process stdin may not be redirected or may already be closed.
+                }
+
                 if (!process.WaitForExit(WorkerExitTimeoutMilliseconds))
                 {
                     process.Kill(entireProcessTree: true);
-                    process.WaitForExit();
+                    process.WaitForExit(1000);
                 }
             }
         }
@@ -1134,7 +1164,11 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
         {
             try
             {
-                if (!process.HasExited) process.Kill(entireProcessTree: true);
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                    process.WaitForExit(1000);
+                }
             }
             catch
             {
@@ -1143,6 +1177,7 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
         }
         finally
         {
+            job?.Dispose();
             process.Dispose();
         }
     }
@@ -1161,7 +1196,7 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
             _disposed = true;
         }
 
-        StopWorker(null);
+        StopWorker(null, waitForExit: true);
     }
 
     private sealed class ModelLease(VoskSpeechService service, WorkerSession worker) : IDisposable

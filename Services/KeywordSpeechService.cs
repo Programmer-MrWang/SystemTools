@@ -17,11 +17,15 @@ public class KeywordSpeechService : IDisposable
     private readonly ILogger<KeywordSpeechService> _logger;
     private SpeechRecognitionEngine? _engine;
     private Thread? _thread;
+    private CancellationTokenSource? _engineCts;
+    private long _engineGeneration;
     private volatile bool _disposed;
     private readonly object _lock = new();
     private readonly List<RegisteredKeyword> _registrations = new();
     private RegisteredDictation? _dictation;
     private int _listeningSuspensionCount;
+
+    public string? LastError { get; private set; }
 
     private class RegisteredKeyword
     {
@@ -160,10 +164,7 @@ public class KeywordSpeechService : IDisposable
         }
 
         // Recreate the dictation grammar so the new conversation context is applied.
-        if (_engine != null)
-        {
-            StopEngine();
-        }
+        RequestEngineStop();
         EnsureStarted();
         DictationStateChanged?.Invoke(this, EventArgs.Empty);
         _logger.LogInformation("[KeywordSpeech] AI dictation started");
@@ -211,11 +212,20 @@ public class KeywordSpeechService : IDisposable
     public void EnsureStarted()
     {
         if (!OperatingSystem.IsWindows()) return;
-        if (_engine != null) return;
         lock (_lock)
         {
-            if (_engine != null || _listeningSuspensionCount > 0) return;
-            if (_thread is { IsAlive: true }) return;
+            if (_disposed ||
+                _listeningSuspensionCount > 0 ||
+                (_registrations.Count == 0 && _dictation == null))
+            {
+                return;
+            }
+
+            if (_thread is { IsAlive: true })
+            {
+                return;
+            }
+
             _thread = new Thread(SpeechThread)
             {
                 IsBackground = true,
@@ -226,99 +236,158 @@ public class KeywordSpeechService : IDisposable
         }
     }
 
+    internal static RecognizerInfo? SelectPreferredRecognizer(IReadOnlyCollection<RecognizerInfo> recognizers)
+    {
+        if (recognizers.Count == 0)
+        {
+            return null;
+        }
+
+        return recognizers.FirstOrDefault(r =>
+                   string.Equals(r.Culture.Name, "zh-CN", StringComparison.OrdinalIgnoreCase))
+               ?? recognizers.FirstOrDefault(r =>
+                   r.Culture.TwoLetterISOLanguageName.Equals("zh", StringComparison.OrdinalIgnoreCase))
+               ?? recognizers.FirstOrDefault();
+    }
+
     private void SpeechThread()
     {
-        var startFailed = false;
-        SpeechRecognitionEngine? createdEngine = null;
         try
         {
-            var culture = new CultureInfo("zh-CN");
-            var engine = new SpeechRecognitionEngine(culture);
-            createdEngine = engine;
-            engine.SetInputToDefaultAudioDevice();
-            TryConfigureDictationEngine(engine);
+            while (true)
+            {
+                long generation;
+                CancellationTokenSource cts;
+                RegisteredDictation? activeDictation;
+                lock (_lock)
+                {
+                    if (_disposed ||
+                        _listeningSuspensionCount > 0 ||
+                        (_registrations.Count == 0 && _dictation == null))
+                    {
+                        _thread = null;
+                        return;
+                    }
 
-            var dictationGrammar = new DictationGrammar();
-            RegisteredDictation? activeDictation;
-            lock (_lock)
-            {
-                activeDictation = _dictation;
-            }
-            if (!string.IsNullOrWhiteSpace(activeDictation?.Context))
-            {
+                    generation = _engineGeneration;
+                    cts = new CancellationTokenSource();
+                    _engineCts = cts;
+                    activeDictation = _dictation;
+                }
+
+                var startFailed = false;
+                SpeechRecognitionEngine? createdEngine = null;
                 try
                 {
-                    dictationGrammar.SetDictationContext(activeDictation.Context, null);
+                    var recognizer = SelectPreferredRecognizer(SpeechRecognitionEngine.InstalledRecognizers());
+                    if (recognizer is null)
+                    {
+                        LastError = "未检测到可用的 Windows 语音识别语言包（建议安装中文 zh-CN 语音识别组件）。";
+                        _logger.LogWarning("[KeywordSpeech] {Message}", LastError);
+                        FailDictation(LastError);
+                        startFailed = true;
+                    }
+                    else
+                    {
+                        if (!string.Equals(recognizer.Culture.Name, "zh-CN", StringComparison.OrdinalIgnoreCase))
+                        {
+                            _logger.LogWarning(
+                                "[KeywordSpeech] 未找到 zh-CN 识别器，已回退使用 {Culture}",
+                                recognizer.Culture.Name);
+                        }
+
+                        var engine = new SpeechRecognitionEngine(recognizer);
+                        createdEngine = engine;
+                        engine.SetInputToDefaultAudioDevice();
+                        TryConfigureDictationEngine(engine);
+
+                        var dictationGrammar = new DictationGrammar();
+                        if (!string.IsNullOrWhiteSpace(activeDictation?.Context))
+                        {
+                            try
+                            {
+                                dictationGrammar.SetDictationContext(activeDictation.Context, null);
+                            }
+                            catch (Exception ex)
+                            {
+                                _logger.LogDebug(
+                                    ex,
+                                    "[KeywordSpeech] Current SAPI engine does not support dictation context");
+                            }
+                        }
+
+                        engine.LoadGrammar(dictationGrammar);
+                        engine.SpeechHypothesized += OnSpeechHypothesized;
+                        engine.SpeechRecognized += OnSpeechRecognized;
+
+                        bool shouldRun;
+                        lock (_lock)
+                        {
+                            shouldRun = !_disposed &&
+                                        _listeningSuspensionCount == 0 &&
+                                        _engineGeneration == generation &&
+                                        (_registrations.Count > 0 || _dictation != null);
+                            if (shouldRun)
+                            {
+                                _engine = engine;
+                                LastError = null;
+                            }
+                        }
+
+                        if (shouldRun)
+                        {
+                            engine.RecognizeAsync(RecognizeMode.Multiple);
+                            _logger.LogInformation("[KeywordSpeech] Started ({Culture})", recognizer.Culture.Name);
+                            cts.Token.WaitHandle.WaitOne();
+                        }
+                    }
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogDebug(
-                        ex,
-                        "[KeywordSpeech] Current SAPI engine does not support dictation context");
+                    startFailed = true;
+                    LastError = $"无法启动语音输入：{ex.Message}";
+                    _logger.LogError(ex, "[KeywordSpeech] Start failed: {Message}", ex.Message);
+                    FailDictation(LastError);
                 }
-            }
-            engine.LoadGrammar(dictationGrammar);
-            engine.SpeechHypothesized += OnSpeechHypothesized;
-            engine.SpeechRecognized += OnSpeechRecognized;
-
-            lock (_lock)
-            {
-                if (_disposed ||
-                    _listeningSuspensionCount > 0 ||
-                    (_registrations.Count == 0 && _dictation == null))
+                finally
                 {
-                    engine.Dispose();
+                    lock (_lock)
+                    {
+                        if (ReferenceEquals(_engine, createdEngine))
+                        {
+                            _engine = null;
+                        }
+
+                        if (ReferenceEquals(_engineCts, cts))
+                        {
+                            _engineCts = null;
+                        }
+                    }
+
+                    // 始终在创建 COM 引擎的同一 STA 线程内完成停止与释放。
+                    DisposeEngine(createdEngine);
+                    cts.Dispose();
+                }
+
+                if (startFailed)
+                {
+                    lock (_lock)
+                    {
+                        _thread = null;
+                    }
+
                     return;
                 }
-
-                _engine = engine;
             }
-
-            engine.RecognizeAsync(RecognizeMode.Multiple);
-            _logger.LogInformation("[KeywordSpeech] Started (zh-CN)");
-            while (!_disposed)
-            {
-                lock (_lock)
-                {
-                    if (!ReferenceEquals(_engine, engine))
-                    {
-                        break;
-                    }
-                }
-
-                Thread.Sleep(500);
-            }
-        }
-        catch (Exception ex)
-        {
-            startFailed = true;
-            _logger.LogError(ex, "[KeywordSpeech] Start failed: {Message}", ex.Message);
-            lock (_lock)
-            {
-                if (ReferenceEquals(_engine, createdEngine))
-                {
-                    _engine = null;
-                }
-            }
-            DisposeEngine(createdEngine);
-            FailDictation($"无法启动语音输入：{ex.Message}");
         }
         finally
         {
-            bool shouldRestart;
             lock (_lock)
             {
-                _thread = null;
-                shouldRestart = !startFailed &&
-                                !_disposed &&
-                                _listeningSuspensionCount == 0 &&
-                                _engine == null &&
-                                (_registrations.Count > 0 || _dictation != null);
-            }
-
-            if (shouldRestart)
-            {
-                EnsureStarted();
+                if (_thread == Thread.CurrentThread)
+                {
+                    _thread = null;
+                }
             }
         }
     }
@@ -501,21 +570,31 @@ public class KeywordSpeechService : IDisposable
         return candidates;
     }
 
-    private void StopEngine()
+    private void StopEngine() => RequestEngineStop();
+
+    private void RequestEngineStop()
     {
-        SpeechRecognitionEngine? engine;
+        CancellationTokenSource? cts;
         lock (_lock)
         {
-            engine = _engine;
+            _engineGeneration++;
             _engine = null;
+            cts = _engineCts;
         }
 
-        DisposeEngine(engine);
+        try
+        {
+            cts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The STA thread already disposed this generation token.
+        }
     }
 
     private void StopEngineIfSuspended()
     {
-        SpeechRecognitionEngine? engine;
+        CancellationTokenSource? cts;
         lock (_lock)
         {
             if (_listeningSuspensionCount == 0)
@@ -523,14 +602,19 @@ public class KeywordSpeechService : IDisposable
                 return;
             }
 
-            // Detach the engine while holding the same lock used by
-            // ResumeListening. If the suspension is released immediately,
-            // a newly created engine cannot be stopped by this cleanup.
-            engine = _engine;
+            _engineGeneration++;
             _engine = null;
+            cts = _engineCts;
         }
 
-        DisposeEngine(engine);
+        try
+        {
+            cts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The STA thread already disposed this generation token.
+        }
     }
 
     private void DisposeEngine(SpeechRecognitionEngine? engine)
@@ -715,13 +799,33 @@ public class KeywordSpeechService : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        Thread? thread;
+        CancellationTokenSource? cts;
         lock (_lock)
         {
+            if (_disposed) return;
+            _disposed = true;
             _dictation = null;
+            _engineGeneration++;
+            _engine = null;
+            thread = _thread;
+            cts = _engineCts;
         }
-        StopEngine();
+
+        try
+        {
+            cts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Already disposed on STA thread.
+        }
+
+        if (thread is { IsAlive: true } && thread != Thread.CurrentThread)
+        {
+            thread.Join(TimeSpan.FromSeconds(2));
+        }
+
         DictationStateChanged?.Invoke(this, EventArgs.Empty);
     }
 

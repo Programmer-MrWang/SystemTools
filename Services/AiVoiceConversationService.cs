@@ -51,7 +51,15 @@ public sealed class AiVoiceConversationService(
     private const string SystemSpeechProviderId = "classisland.speech.system";
     private const string DebugAutomaticRequest = "把今天最后一节课改成自习";
     private const double EstimatedSpeechCharactersPerSecond = 3.0;
+    private const int MaxConsecutiveEmptyTurns = 3;
+    private const int MaxErrorDetailLength = 120;
     private static readonly TimeSpan SilenceDuration = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan NoSpeechTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan MaxTurnDuration = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan ErrorDisplayDuration = TimeSpan.FromSeconds(2.5);
+    private static readonly TimeSpan ExitNoticeDisplayDuration = TimeSpan.FromSeconds(1.2);
+    private static readonly TimeSpan WakeWordDebounceDelay = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan OverlayExitTimeout = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan SpeechPlaybackIdleThreshold = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan SpeechPlaybackStartTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan SpeechPlaybackTotalTimeout = TimeSpan.FromMinutes(10);
@@ -61,6 +69,7 @@ public sealed class AiVoiceConversationService(
     private readonly object _syncRoot = new();
     private IDisposable? _wakeRegistration;
     private CancellationTokenSource? _conversationCancellation;
+    private CancellationTokenSource? _wakeWordDebounceCts;
     private RefCounted<AudioPlaybackDevice>.Lease? _audioPlaybackLease;
     private AiVoiceConversationOverlayWindow? _overlay;
     private int _conversationRunning;
@@ -127,10 +136,14 @@ public sealed class AiVoiceConversationService(
 
     private void OnConfigPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(MainConfigData.EnableVoiceWakeAi) or nameof(MainConfigData.AiWakeWord) or
-            nameof(MainConfigData.AiModel))
+        if (e.PropertyName is nameof(MainConfigData.EnableVoiceWakeAi) or nameof(MainConfigData.AiModel))
         {
+            CancelWakeWordDebounce();
             Dispatcher.UIThread.Post(ApplyConfig);
+        }
+        else if (e.PropertyName == nameof(MainConfigData.AiWakeWord))
+        {
+            ScheduleDebouncedApplyConfig();
         }
 
         /*
@@ -383,7 +396,7 @@ public sealed class AiVoiceConversationService(
                     },
                     suppressClassIslandNotificationSharing: true,
                     useVoiceWakePrompt: true,
-                    useTransientConversation: !string.IsNullOrWhiteSpace(initialRequest));
+                    useTransientConversation: true);
 
                 var appearanceMainWindow = AppBase.Current.MainWindow;
                 opacitySource = appearanceMainWindow?.FindControl<Control>("GridRoot");
@@ -469,11 +482,12 @@ public sealed class AiVoiceConversationService(
             }
 
             await SetOverlayStatusAsync("已就绪；请讲……", null, cancellation.Token);
+            var consecutiveEmptyTurns = 0;
 
             while (!cancellation.IsCancellationRequested)
             {
                 await listeningGate.WaitUntilResumedAsync(cancellation.Token);
-                var turn = new CaptureTurn(SilenceDuration);
+                var turn = new CaptureTurn(SilenceDuration, NoSpeechTimeout, MaxTurnDuration);
                 var listeningTurn = listeningGate.TryBeginTurn(turn, cancellation.Token);
                 if (listeningTurn is null)
                 {
@@ -481,6 +495,7 @@ public sealed class AiVoiceConversationService(
                 }
 
                 string userText;
+                var waitResult = TurnWaitResult.Discarded;
                 using (listeningTurn)
                 {
                     await Dispatcher.UIThread.InvokeAsync(() =>
@@ -563,7 +578,11 @@ public sealed class AiVoiceConversationService(
 
                             try
                             {
-                                await turn.WaitForSilenceAsync(listeningTurn.CancellationToken);
+                                waitResult = await turn.WaitForSilenceAsync(listeningTurn.CancellationToken);
+                                if (waitResult is TurnWaitResult.NoSpeechTimeout or TurnWaitResult.Discarded)
+                                {
+                                    discardTurn = true;
+                                }
                             }
                             catch (OperationCanceledException) when (
                                 !cancellation.IsCancellationRequested &&
@@ -604,6 +623,12 @@ public sealed class AiVoiceConversationService(
                         }
                     }
 
+                    if (waitResult == TurnWaitResult.NoSpeechTimeout)
+                    {
+                        await ShowNoticeAsync("未检测到说话", "即将退出语音对话", ExitNoticeDisplayDuration, cancellation.Token);
+                        break;
+                    }
+
                     if (discardTurn ||
                         turn.IsDiscarded ||
                         !listeningGate.IsCurrent(listeningTurn))
@@ -616,9 +641,17 @@ public sealed class AiVoiceConversationService(
 
                 if (string.IsNullOrWhiteSpace(userText))
                 {
+                    consecutiveEmptyTurns++;
+                    if (consecutiveEmptyTurns >= MaxConsecutiveEmptyTurns)
+                    {
+                        await ShowNoticeAsync("未识别到有效语音", "即将退出语音对话", ExitNoticeDisplayDuration, cancellation.Token);
+                        break;
+                    }
+
                     continue;
                 }
 
+                consecutiveEmptyTurns = 0;
                 await ProcessUserTurnAsync(chatViewModel, userText, cancellation.Token);
             }
         }
@@ -689,6 +722,7 @@ public sealed class AiVoiceConversationService(
 
                 try
                 {
+                    Task? exitAnimationTask = null;
                     await Dispatcher.UIThread.InvokeAsync(() =>
                     {
                         DisposeBestEffort(escapeHotkeyLease, "注销 Esc 热键");
@@ -710,7 +744,7 @@ public sealed class AiVoiceConversationService(
                                 {
                                     overlay.ListeningToggleRequested -= listeningToggleHandler;
                                 }
-                                overlay.CloseFromOwner();
+                                exitAnimationTask = overlay.CloseFromOwnerAsync();
                             }
                             catch (Exception ex)
                             {
@@ -722,7 +756,23 @@ public sealed class AiVoiceConversationService(
                         {
                             _overlay = null;
                         }
+                    });
 
+                    // 先等待悬浮窗退场动画完成，再恢复 ClassIsland 主界面，避免重叠闪烁。
+                    if (exitAnimationTask is not null)
+                    {
+                        try
+                        {
+                            await exitAnimationTask.WaitAsync(OverlayExitTimeout);
+                        }
+                        catch (Exception ex)
+                        {
+                            logger.LogDebug(ex, "等待语音对话悬浮窗退场动画超时或异常");
+                        }
+                    }
+
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
                         DisposeBestEffort(occlusionSuspension, "恢复主界面遮挡检测");
                         DisposeBestEffort(mainWindowVisibilityLease, "恢复 ClassIsland 主界面");
                     });
@@ -769,6 +819,7 @@ public sealed class AiVoiceConversationService(
     {
         await SetOverlayStatusAsync("正在等待回应……", null, cancellationToken);
         string? reply;
+        string? errorMessage = null;
         try
         {
             reply = await SendTurnAsync(chatViewModel, userText, cancellationToken);
@@ -781,6 +832,7 @@ public sealed class AiVoiceConversationService(
         {
             logger.LogWarning(ex, "语音对话 AI 请求失败");
             reply = null;
+            errorMessage = TruncateErrorMessage(ex.Message);
         }
 
         if (beforeReplyAsync is not null)
@@ -788,14 +840,38 @@ public sealed class AiVoiceConversationService(
             await beforeReplyAsync();
         }
 
-        await SetOverlayStatusAsync(
-            "正在回复……",
-            string.IsNullOrWhiteSpace(reply) ? "AI 暂时没有返回内容。" : null,
-            cancellationToken);
-        if (!string.IsNullOrWhiteSpace(reply))
+        if (string.IsNullOrWhiteSpace(reply))
         {
-            await SpeakReplyAsync(reply, cancellationToken);
+            await ShowNoticeAsync(
+                errorMessage is null ? "AI 暂时没有返回内容" : "请求失败",
+                errorMessage,
+                ErrorDisplayDuration,
+                cancellationToken);
+            return;
         }
+
+        await SetOverlayStatusAsync("正在回复……", null, cancellationToken);
+        await SpeakReplyAsync(reply, cancellationToken);
+    }
+
+    private async Task ShowNoticeAsync(
+        string status,
+        string? detail,
+        TimeSpan duration,
+        CancellationToken cancellationToken)
+    {
+        await SetOverlayStatusAsync(status, detail, cancellationToken);
+        await Task.Delay(duration, cancellationToken);
+    }
+
+    private static string TruncateErrorMessage(string? message)
+    {
+        var normalized = string.IsNullOrWhiteSpace(message)
+            ? "请求未能完成，请稍后重试。"
+            : message.Trim().ReplaceLineEndings(" ");
+        return normalized.Length <= MaxErrorDetailLength
+            ? normalized
+            : normalized[..MaxErrorDetailLength] + "…";
     }
 
     private async Task ShowDebugApprovalPreviewAsync(CancellationToken cancellationToken)
@@ -912,7 +988,8 @@ public sealed class AiVoiceConversationService(
         {
             var existingPlayers =
                 TryGetActivePlaybackComponents()?.ToHashSet() ?? new HashSet<ISoundPlayer>();
-            classIslandSpeechService.ClearSpeechQueue();
+            // 不在入队前清空宿主播报队列，避免误吞正在排队的上下课/提醒语音。
+            // 关闭语音对话时仍按用户预期在 finally 中执行 ClearSpeechQueue() 中途打断。
             var speechText = SystemToolsNotificationProvider.NormalizeAiReply(reply);
             if (string.IsNullOrWhiteSpace(speechText))
             {
@@ -1275,11 +1352,75 @@ public sealed class AiVoiceConversationService(
         _wakeRegistration = null;
     }
 
+    private void ScheduleDebouncedApplyConfig()
+    {
+        CancellationTokenSource cts;
+        lock (_syncRoot)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _wakeWordDebounceCts?.Cancel();
+            _wakeWordDebounceCts?.Dispose();
+            cts = new CancellationTokenSource();
+            _wakeWordDebounceCts = cts;
+        }
+
+        _ = RunDebouncedApplyConfigAsync(cts);
+    }
+
+    private async Task RunDebouncedApplyConfigAsync(CancellationTokenSource cts)
+    {
+        try
+        {
+            await Task.Delay(WakeWordDebounceDelay, cts.Token);
+            if (!cts.IsCancellationRequested && !_disposed)
+            {
+                Dispatcher.UIThread.Post(ApplyConfig);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // A newer wake word change superseded this scheduled refresh.
+        }
+        finally
+        {
+            lock (_syncRoot)
+            {
+                if (ReferenceEquals(_wakeWordDebounceCts, cts))
+                {
+                    _wakeWordDebounceCts = null;
+                }
+            }
+
+            cts.Dispose();
+        }
+    }
+
+    private void CancelWakeWordDebounce()
+    {
+        CancellationTokenSource? cts;
+        lock (_syncRoot)
+        {
+            cts = _wakeWordDebounceCts;
+            _wakeWordDebounceCts = null;
+        }
+
+        if (cts is not null)
+        {
+            cts.Cancel();
+            cts.Dispose();
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
         configHandler.Data.PropertyChanged -= OnConfigPropertyChanged;
+        CancelWakeWordDebounce();
         StopConversation();
         UnregisterWakeWord();
     }
@@ -1434,8 +1575,21 @@ public sealed class AiVoiceConversationService(
         }
     }
 
-    private sealed class CaptureTurn(TimeSpan silenceDuration)
+    internal enum TurnWaitResult
     {
+        SilenceAfterSpeech,
+        NoSpeechTimeout,
+        MaxDurationReached,
+        Discarded
+    }
+
+    internal sealed class CaptureTurn(
+        TimeSpan silenceDuration,
+        TimeSpan? noSpeechTimeout = null,
+        TimeSpan? maxTurnDuration = null)
+    {
+        private readonly TimeSpan _noSpeechTimeout = noSpeechTimeout ?? AiVoiceConversationService.NoSpeechTimeout;
+        private readonly TimeSpan _maxTurnDuration = maxTurnDuration ?? AiVoiceConversationService.MaxTurnDuration;
         private readonly object _lock = new();
         private string _committed = string.Empty;
         private string _partial = string.Empty;
@@ -1521,15 +1675,17 @@ public sealed class AiVoiceConversationService(
             }
         }
 
-        public async Task WaitForSilenceAsync(CancellationToken cancellationToken)
+        public async Task<TurnWaitResult> WaitForSilenceAsync(CancellationToken cancellationToken)
         {
+            var startedUtc = DateTime.UtcNow;
             while (true)
             {
+                var now = DateTime.UtcNow;
                 lock (_lock)
                 {
                     if (_discarded)
                     {
-                        return;
+                        return TurnWaitResult.Discarded;
                     }
 
                     if (_error is not null)
@@ -1537,13 +1693,26 @@ public sealed class AiVoiceConversationService(
                         throw new InvalidOperationException(_error);
                     }
 
-                    if (_hasActivity && DateTime.UtcNow - _lastActivityUtc >= silenceDuration)
+                    if (_hasActivity && now - _lastActivityUtc >= silenceDuration)
                     {
-                        return;
+                        return TurnWaitResult.SilenceAfterSpeech;
+                    }
+
+                    if (!_hasActivity && now - startedUtc >= _noSpeechTimeout)
+                    {
+                        return TurnWaitResult.NoSpeechTimeout;
+                    }
+
+                    if (now - startedUtc >= _maxTurnDuration)
+                    {
+                        return TurnWaitResult.MaxDurationReached;
                     }
                 }
 
-                await Task.Delay(100, cancellationToken);
+                var pollDelay = silenceDuration < TimeSpan.FromMilliseconds(100)
+                    ? TimeSpan.FromMilliseconds(15)
+                    : TimeSpan.FromMilliseconds(100);
+                await Task.Delay(pollDelay, cancellationToken);
             }
         }
 

@@ -99,6 +99,7 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         Conversations.CollectionChanged += OnConversationsCollectionChanged;
         _operationGate.StateChanged += OnOperationGateStateChanged;
         _speechService.DictationStateChanged += OnDictationStateChanged;
+        _configHandler.Data.PropertyChanged += OnConfigDataPropertyChanged;
 
         var selected = useTransientConversation
             ? new AiConversation()
@@ -783,6 +784,8 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            reply = "（已停止行动执行）";
+            await UpdateAssistantContentAsync(assistantMessage, reply);
             StatusText = "已停止行动执行。";
         }
         catch (Exception ex)
@@ -801,12 +804,13 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
                 {
                     conversation.Messages.Remove(assistantMessage);
                 }
+
+                _store.Touch(conversation);
+                IsGenerating = false;
             });
 
-            _store.Touch(conversation);
             TrySaveStore();
             _generatingConversation = null;
-            IsGenerating = false;
             _generationCancellation?.Dispose();
             _generationCancellation = null;
 
@@ -899,6 +903,7 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         CancelVoiceInputImmediately();
         _operationGate.StateChanged -= OnOperationGateStateChanged;
         _speechService.DictationStateChanged -= OnDictationStateChanged;
+        _configHandler.Data.PropertyChanged -= OnConfigDataPropertyChanged;
         IsUpdatingAttachments = false;
         Interlocked.Exchange(ref _attachmentUpdateLease, null)?.Dispose();
         foreach (var attachment in PendingAttachments)
@@ -1034,6 +1039,42 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         else
         {
             Dispatcher.UIThread.Post(NotifyBinding);
+        }
+    }
+
+    private void OnConfigDataPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is not (nameof(MainConfigData.AiModel) or
+            nameof(MainConfigData.ShareAiRepliesWithClassIslandNotifications)))
+        {
+            return;
+        }
+
+        void NotifyConfigBindings()
+        {
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            if (e.PropertyName == nameof(MainConfigData.AiModel))
+            {
+                OnPropertyChanged(nameof(CurrentModelName));
+                OnPropertyChanged(nameof(InputPlaceholder));
+            }
+            else if (e.PropertyName == nameof(MainConfigData.ShareAiRepliesWithClassIslandNotifications))
+            {
+                OnPropertyChanged(nameof(IsClassIslandNotificationSharingEnabled));
+            }
+        }
+
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            NotifyConfigBindings();
+        }
+        else
+        {
+            Dispatcher.UIThread.Post(NotifyConfigBindings);
         }
     }
 
@@ -1443,20 +1484,34 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         }
         finally
         {
+            var sideEffectSummary = BuildToolSideEffectFallbackSummary(
+                profileStateIsUncertain,
+                profileWriteWasRolledBack,
+                profileWasModified,
+                actionExecutionCompleted,
+                actionExecutionWasAuthorized);
             await RunOnUiThreadAsync(() =>
             {
                 assistantMessage.ActivityText = string.Empty;
                 assistantMessage.IsStreaming = false;
                 if (string.IsNullOrWhiteSpace(assistantMessage.Content))
                 {
-                    conversation.Messages.Remove(assistantMessage);
+                    if (sideEffectSummary is not null)
+                    {
+                        assistantMessage.Content = sideEffectSummary;
+                    }
+                    else
+                    {
+                        conversation.Messages.Remove(assistantMessage);
+                    }
                 }
+
+                _store.Touch(conversation);
+                IsGenerating = false;
             });
 
-            _store.Touch(conversation);
             TrySaveStore();
             _generatingConversation = null;
-            IsGenerating = false;
             _generationCancellation?.Dispose();
             _generationCancellation = null;
 
@@ -1474,6 +1529,43 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
                 }
             }
         }
+    }
+
+    private static string? BuildToolSideEffectFallbackSummary(
+        bool profileStateIsUncertain,
+        bool profileWriteWasRolledBack,
+        bool profileWasModified,
+        bool actionExecutionCompleted,
+        bool actionExecutionWasAuthorized)
+    {
+        if (profileStateIsUncertain)
+        {
+            return "（档案提交与自动回滚均发生异常，请立即在档案编辑器中核对；后续回复未能完成。）";
+        }
+
+        if (profileWriteWasRolledBack)
+        {
+            return profileWasModified
+                ? "（此前档案修改已保存；后续写入失败并已自动回滚，回复未能完整生成。）"
+                : "（档案写入失败，已自动回滚；后续回复未能完整生成。）";
+        }
+
+        if (profileWasModified)
+        {
+            return "（档案修改已保存，但后续回复未能完整生成。）";
+        }
+
+        if (actionExecutionCompleted)
+        {
+            return "（行动已执行，但后续回复未能完整生成。）";
+        }
+
+        if (actionExecutionWasAuthorized)
+        {
+            return "（行动已获允许且可能已经执行，但后续回复未能完整生成。）";
+        }
+
+        return null;
     }
 
     private static string GetToolActivityText(string toolName)

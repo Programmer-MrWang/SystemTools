@@ -36,6 +36,14 @@ public static class AiActionSecurityPolicy
         "SystemTools.DisableDevice",
         "SystemTools.EnableDevice",
         "SystemTools.DisableMouse",
+        "SystemTools.SimulateKeyCombination",
+        "SystemTools.SimulateKeyboard",
+        "SystemTools.SimulateMouse",
+        "SystemTools.ClickSimulation",
+        "SystemTools.TypeContent",
+        "SystemTools.AltF4",
+        "SystemTools.WindowOperation",
+        "SystemTools.EnterKey",
         "SystemTools.RestartAsAdmin",
         "SystemTools.Shutdown",
         "SystemTools.AdvancedShutdown",
@@ -80,12 +88,7 @@ public static class AiActionSecurityPolicy
         "SystemTools.ShowAiChatDialog",
         "SystemTools.OpenAppSettings",
         "SystemTools.OpenProfileEditor",
-        "SystemTools.OpenClassSwapWindow",
-        "SystemTools.EnterKey",
-        "SystemTools.EscKey",
-        "SystemTools.CtrlZ",
-        "SystemTools.AltTab",
-        "SystemTools.F11Key"
+        "SystemTools.OpenClassSwapWindow"
     };
 
     private static readonly HashSet<string> DirectLocalRouteAllowedActionIds = new(StringComparer.Ordinal)

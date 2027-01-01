@@ -157,9 +157,9 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
 
         if (toggleSwitch.IsChecked != true)
         {
-            Config.EnableAiService = false;
+            RunWithoutRestartPrompt(() => Config.EnableAiService = false);
             GlobalConstants.MainConfig?.Save();
-            RestartClassIsland();
+            RequestRestart();
             return;
         }
 
@@ -172,9 +172,9 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
             return;
         }
 
-        Config.EnableAiService = true;
+        RunWithoutRestartPrompt(() => Config.EnableAiService = true);
         GlobalConstants.MainConfig?.Save();
-        RestartClassIsland();
+        RequestRestart();
     }
 
     private async void VoiceWakeAiToggle_OnClick(object? sender, RoutedEventArgs e)
@@ -863,34 +863,6 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
         RequestRestart();
     }
 
-
-    private static void RestartClassIsland()
-    {
-        try
-        {
-            var startInfo = new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = Environment.ProcessPath?.Replace(".dll", ".exe"),
-                UseShellExecute = true
-            };
-
-            startInfo.ArgumentList.Add("-m");
-
-            var args = Environment.GetCommandLineArgs().ToList();
-            args.RemoveAt(0);
-            foreach (var arg in args)
-            {
-                startInfo.ArgumentList.Add(arg);
-            }
-
-            System.Diagnostics.Process.Start(startInfo);
-            AppBase.Current.Stop();
-        }
-        catch
-        {
-            // Silently fail if restart is not possible.
-        }
-    }
 
     private async void OnSpeechRecognitionModelActionClick(object? sender, RoutedEventArgs e)
     {

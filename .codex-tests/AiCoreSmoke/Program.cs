@@ -28,6 +28,10 @@ internal static class Program
         await RunAsyncTest("P0-2 Dictation stop/send preserves delayed trailing final result and cancel discards stale events", TestDictationStopPreservesTrailingFinalAsync);
         await RunAsyncTest("P0-3 OpenAI compatible service handles empty args, finish_reason, missing index, reasoning, array content, and timeouts", TestOpenAiCompatibleProtocolAndTimeoutsAsync);
         await RunAsyncTest("P0-4 Profile patch partitioning preserves RFC 6902 order and enforces policy before confirmation", TestProfilePatchOrderingAndEarlyPolicyAsync);
+        await RunAsyncTest("M2 CaptureTurn enforces no-speech timeout, silence completion, and max turn duration", TestCaptureTurnTimeoutsAsync);
+        RunTest("M3 ChildProcessJob and VoskSpeechService.ShutdownProcess terminate child processes synchronously", TestChildProcessJobAndShutdown);
+        RunTest("M4 KeywordSpeechService rapid lifecycle and empty recognizer fallback stay safe", TestKeywordSpeechLifecycleSafety);
+        await RunAsyncTest("M5 AiChatSettingsViewModel syncs config across windows and retains tool side-effect audit record", TestViewModelConfigSyncAndToolAuditRetentionAsync);
 
         Console.WriteLine($"Summary: {_passed} passed, {_failed} failed.");
         return _failed == 0 ? 0 : 1;
@@ -849,6 +853,264 @@ internal static class Program
             Assert(!confirmCalled, "Case 6: Confirmation dialog must NOT be shown when effective changes violate DisableProfileClassPlanEditing.");
             Assert(res.RootElement.GetProperty("status").GetString() == "error",
                 $"Case 6 expected error status, got {res.RootElement.GetRawText()}");
+        }
+    }
+
+    private static async Task TestCaptureTurnTimeoutsAsync()
+    {
+        // Case 1: No speech at all -> NoSpeechTimeout
+        var silentTurn = new AiVoiceConversationService.CaptureTurn(
+            silenceDuration: TimeSpan.FromMilliseconds(40),
+            noSpeechTimeout: TimeSpan.FromMilliseconds(90),
+            maxTurnDuration: TimeSpan.FromMilliseconds(400));
+        var silentResult = await silentTurn.WaitForSilenceAsync(CancellationToken.None);
+        Assert(silentResult == AiVoiceConversationService.TurnWaitResult.NoSpeechTimeout,
+            $"Expected NoSpeechTimeout, got {silentResult}");
+
+        // Case 2: Speech activity followed by silence -> SilenceAfterSpeech
+        var normalTurn = new AiVoiceConversationService.CaptureTurn(
+            silenceDuration: TimeSpan.FromMilliseconds(60),
+            noSpeechTimeout: TimeSpan.FromMilliseconds(500),
+            maxTurnDuration: TimeSpan.FromMilliseconds(1000));
+        normalTurn.OnText("你好", isFinal: true);
+        var normalResult = await normalTurn.WaitForSilenceAsync(CancellationToken.None);
+        Assert(normalResult == AiVoiceConversationService.TurnWaitResult.SilenceAfterSpeech,
+            $"Expected SilenceAfterSpeech, got {normalResult}");
+        Assert(normalTurn.GetText() == "你好", $"Expected '你好', got '{normalTurn.GetText()}'");
+
+        // Case 3: Continuous background noise keeps refreshing activity -> MaxDurationReached
+        var noisyTurn = new AiVoiceConversationService.CaptureTurn(
+            silenceDuration: TimeSpan.FromMilliseconds(120),
+            noSpeechTimeout: TimeSpan.FromMilliseconds(500),
+            maxTurnDuration: TimeSpan.FromMilliseconds(180));
+        using var noiseCts = new CancellationTokenSource();
+        var noiseTask = Task.Run(async () =>
+        {
+            while (!noiseCts.IsCancellationRequested)
+            {
+                noisyTurn.OnSpeechActivity();
+                await Task.Delay(25);
+            }
+        });
+        try
+        {
+            var noisyResult = await noisyTurn.WaitForSilenceAsync(CancellationToken.None);
+            Assert(noisyResult == AiVoiceConversationService.TurnWaitResult.MaxDurationReached,
+                $"Expected MaxDurationReached, got {noisyResult}");
+        }
+        finally
+        {
+            noiseCts.Cancel();
+            try { await noiseTask; } catch { }
+        }
+
+        // Case 4: Discarded turn exits immediately with Discarded
+        var discardedTurn = new AiVoiceConversationService.CaptureTurn(
+            silenceDuration: TimeSpan.FromSeconds(5),
+            noSpeechTimeout: TimeSpan.FromSeconds(5),
+            maxTurnDuration: TimeSpan.FromSeconds(5));
+        discardedTurn.Discard();
+        var discardedResult = await discardedTurn.WaitForSilenceAsync(CancellationToken.None);
+        Assert(discardedResult == AiVoiceConversationService.TurnWaitResult.Discarded,
+            $"Expected Discarded, got {discardedResult}");
+    }
+
+    private static void TestChildProcessJobAndShutdown()
+    {
+        // Case 1: Disposing ChildProcessJob kills the assigned process via kernel handle close.
+        var job = ChildProcessJob.TryCreate();
+        Assert(job is not null, "Expected Windows ChildProcessJob.TryCreate() to succeed.");
+        using var sleepProc1 = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = "cmd.exe",
+            Arguments = "/c ping -n 30 127.0.0.1 >nul",
+            UseShellExecute = false,
+            CreateNoWindow = true
+        }) ?? throw new InvalidOperationException("Failed to start child process 1.");
+        try
+        {
+            Assert(job!.TryAssignProcess(sleepProc1), "Failed to assign child process 1 to job.");
+            job.Dispose();
+            Assert(sleepProc1.WaitForExit(3000), "Disposing ChildProcessJob must terminate assigned process.");
+        }
+        finally
+        {
+            try { if (!sleepProc1.HasExited) sleepProc1.Kill(entireProcessTree: true); } catch { }
+            sleepProc1.Dispose();
+        }
+
+        // Case 2: VoskSpeechService.ShutdownProcess kills a non-responsive process synchronously.
+        var job2 = ChildProcessJob.TryCreate();
+        var sleepProc2 = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = "cmd.exe",
+            Arguments = "/c ping -n 30 127.0.0.1 >nul",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true
+        }) ?? throw new InvalidOperationException("Failed to start child process 2.");
+        job2?.TryAssignProcess(sleepProc2);
+        var pid = sleepProc2.Id;
+        VoskSpeechService.ShutdownProcess(sleepProc2, job2);
+        try
+        {
+            using var check = System.Diagnostics.Process.GetProcessById(pid);
+            Assert(check.HasExited, $"Process {pid} should have exited after ShutdownProcess.");
+        }
+        catch (ArgumentException)
+        {
+            // Expected: process has already exited and been reaped.
+        }
+    }
+
+    private static void TestKeywordSpeechLifecycleSafety()
+    {
+        Assert(KeywordSpeechService.SelectPreferredRecognizer([]) is null,
+            "Empty recognizer list must return null.");
+
+        var service = new KeywordSpeechService(NullLogger<KeywordSpeechService>.Instance);
+        var reg1 = service.RegisterWakeWord("你好ci", 0.2, s => s.Dispose());
+        var sus1 = service.SuspendListening();
+        sus1.Dispose();
+        reg1.Dispose();
+        service.Dispose();
+        service.Dispose();
+    }
+
+    private static async Task TestViewModelConfigSyncAndToolAuditRetentionAsync()
+    {
+        var tempDir = CreateTempDir("AiCoreM5");
+        var previousMainConfig = GlobalConstants.MainConfig;
+        try
+        {
+            using var configHandler = new MainConfigHandler(tempDir);
+            configHandler.Data.EnableAiService = true;
+            configHandler.Data.AiModel = "model-a";
+            configHandler.Data.ShareAiRepliesWithClassIslandNotifications = false;
+
+            var store = new AiConversationStore();
+            using var server = new MockOpenAiServer();
+            configHandler.Data.AiApiUrl = server.BaseUrl;
+            using var aiService = new OpenAiCompatibleService(configHandler);
+            var promptService = new AiPromptService(CreateExactTimeService());
+            var gate = new AiChatOperationGate();
+            using var speechService = new VoskSpeechService(NullLogger<VoskSpeechService>.Instance);
+            var notificationProvider = (SystemToolsNotificationProvider)
+                RuntimeHelpers.GetUninitializedObject(typeof(SystemToolsNotificationProvider));
+
+            var profile = new Profile { Name = "原始档案" };
+            profile.ClassPlanGroups.TryAdd(ClassPlanGroup.DefaultGroupGuid, new ClassPlanGroup { Name = "默认课表群" });
+            profile.ClassPlanGroups.TryAdd(ClassPlanGroup.GlobalGroupGuid, new ClassPlanGroup { Name = "全局课表群", IsGlobal = true });
+            var profileService = CreateProfileAiService(profile);
+            var actionService = CreateActionAiService();
+
+            var viewModel = new AiChatSettingsViewModel(
+                store,
+                aiService,
+                promptService,
+                gate,
+                speechService,
+                configHandler,
+                notificationProvider,
+                profileService,
+                actionService,
+                _ => Task.FromResult(true),
+                _ => Task.FromResult(false),
+                useTransientConversation: true);
+
+            // 1. Cross-window config synchronization + unsubscribe on Dispose
+            var changedProperties = new List<string?>();
+            viewModel.PropertyChanged += (_, args) => changedProperties.Add(args.PropertyName);
+
+            configHandler.Data.AiModel = "model-b";
+            configHandler.Data.ShareAiRepliesWithClassIslandNotifications = true;
+            Assert(viewModel.CurrentModelName == "model-b",
+                $"Expected CurrentModelName 'model-b', got '{viewModel.CurrentModelName}'");
+            Assert(changedProperties.Contains(nameof(AiChatSettingsViewModel.CurrentModelName)),
+                "CurrentModelName PropertyChanged must fire when AiModel updates.");
+            Assert(changedProperties.Contains(nameof(AiChatSettingsViewModel.InputPlaceholder)),
+                "InputPlaceholder PropertyChanged must fire when AiModel updates.");
+            Assert(changedProperties.Contains(nameof(AiChatSettingsViewModel.IsClassIslandNotificationSharingEnabled)),
+                "IsClassIslandNotificationSharingEnabled PropertyChanged must fire when ShareAiRepliesWithClassIslandNotifications updates.");
+
+            // 2. Round 1 reads profile, Round 2 patches profile (applied), Round 3 fails with HTTP 500 -> audit record preserved.
+            var readJson = await profileService.ExecuteToolAsync(
+                new AiToolCall("seed", ClassIslandProfileAiService.ReadProfileToolName, "{}"),
+                _ => Task.FromResult(false),
+                CancellationToken.None);
+            using var readDoc = JsonDocument.Parse(readJson);
+            var revision = readDoc.RootElement.GetProperty("revision").GetString()!;
+            var patchArgs = JsonSerializer.Serialize(new
+            {
+                baseRevision = revision,
+                summary = "修改档案名",
+                operations = new[] { new { op = "replace", path = "/Name", value = "新档案名" } }
+            });
+            var callIndex = 0;
+            server.Handler = async ctx =>
+            {
+                callIndex++;
+                if (callIndex == 1)
+                {
+                    var sseEvent = JsonSerializer.Serialize(new
+                    {
+                        id = "s1",
+                        model = "model-b",
+                        choices = new[]
+                        {
+                            new
+                            {
+                                delta = new
+                                {
+                                    tool_calls = new[]
+                                    {
+                                        new
+                                        {
+                                            index = 0,
+                                            id = "call_p",
+                                            type = "function",
+                                            function = new
+                                            {
+                                                name = "patch_classisland_profile",
+                                                arguments = patchArgs
+                                            }
+                                        }
+                                    }
+                                },
+                                finish_reason = "tool_calls"
+                            }
+                        }
+                    });
+                    await WriteSseAsync(ctx.Response, $"data: {sseEvent}\n\ndata: [DONE]\n\n");
+                    return;
+                }
+
+                ctx.Response.StatusCode = 500;
+                ctx.Response.ContentType = "application/json";
+                var err = Encoding.UTF8.GetBytes("{\"error\":{\"message\":\"simulated outage\"}}");
+                await ctx.Response.OutputStream.WriteAsync(err);
+                ctx.Response.Close();
+            };
+
+            viewModel.InputText = "把档案名改为新档案名";
+            await viewModel.SendAsync();
+            Assert(profile.Name == "新档案名", $"Expected profile Name to be updated to '新档案名', got '{profile.Name}'.");
+            var assistantMessages = viewModel.SelectedConversation!.Messages.Where(m => m.IsAssistant).ToArray();
+            Assert(assistantMessages.Length == 1,
+                $"Assistant audit message must NOT be removed when follow-up fails after tool side effect; found {assistantMessages.Length}.");
+            Assert(assistantMessages[0].Content.Contains("档案修改已保存", StringComparison.Ordinal),
+                $"Expected fallback audit summary mentioning '档案修改已保存', got '{assistantMessages[0].Content}'.");
+
+            // 3. After Dispose, external config changes must not fire notifications.
+            viewModel.Dispose();
+            changedProperties.Clear();
+            configHandler.Data.AiModel = "model-c";
+            Assert(changedProperties.Count == 0, "Disposed ViewModel must unsubscribe from config PropertyChanged.");
+        }
+        finally
+        {
+            GlobalConstants.MainConfig = previousMainConfig;
+            TryDeleteDir(tempDir);
         }
     }
 

@@ -41,6 +41,11 @@ internal static class Program
         RunTest("P1-3A SafeZipExtractor and SpeechDependencyInstaller block malicious archives, rollback, and honor cancellation", TestSafeZipAndSpeechInstaller);
         await RunAsyncTest("P1-3B VoskSpeechService.StopAndUnloadWorkerAsync resets state safely without disposing service", TestVoskStopAndUnloadAsync);
         await RunAsyncTest("P1-3C VoskWorkerAutoUpdateService silent upgrade, offline fallback, busy defer, and button states", TestVoskWorkerAutoUpdateAsync);
+        RunTest("P2-1 VoiceWaveformControl reduce-motion timer gating", TestWaveformReduceMotionGating);
+        RunTest("P2-2 AiChatSettingsViewModel adaptive streaming Markdown interval", TestStreamingRenderInterval);
+        RunTest("P2-3 Floating chat bounds and voice overlay high-DPI / bottom-dock layout clamping", TestWindowAndOverlayLayoutClamping);
+        await RunAsyncTest("P2-5A OpenAiCompatibleService URL normalization and TestConnectionAsync", TestUrlNormalizationAndConnectionTestAsync);
+        RunTest("P2-5B AiPromptService cleanup, voice rule exemption, wake chime WAV, and threshold clamp", TestPromptCleanupAndWakeSettings);
 
         Console.WriteLine($"Summary: {_passed} passed, {_failed} failed.");
         return _failed == 0 ? 0 : 1;
@@ -1676,6 +1681,176 @@ internal static class Program
             GlobalConstants.MainConfig = previousMainConfig;
             TryDeleteDir(tempDir);
         }
+    }
+
+    private static void TestWaveformReduceMotionGating()
+    {
+        // Normal motion always keeps timer running.
+        Assert(SystemTools.Views.VoiceWaveformControl.ShouldKeepTimerRunning(
+                   reduceMotion: false, isListening: false, 0, 0, 0, 0, 0),
+            "Normal motion mode must keep timer running.");
+        // Reduce motion + idle + settled -> stops timer (0% idle CPU).
+        Assert(!SystemTools.Views.VoiceWaveformControl.ShouldKeepTimerRunning(
+                   reduceMotion: true, isListening: false, 0, 0, 0, 0, 0),
+            "Reduce motion idle settled state must stop timer.");
+        Assert(!SystemTools.Views.VoiceWaveformControl.ShouldKeepTimerRunning(
+                   reduceMotion: true, isListening: false, 0, 0, 1, 1, 0),
+            "Reduce motion paused settled state must stop timer.");
+        // Reduce motion + active audio level -> runs timer to animate level decay.
+        Assert(SystemTools.Views.VoiceWaveformControl.ShouldKeepTimerRunning(
+                   reduceMotion: true, isListening: true, 0.4, 0.1, 0, 0, 0),
+            "Reduce motion listening with changing audio level must run timer.");
+        Assert(SystemTools.Views.VoiceWaveformControl.ShouldKeepTimerRunning(
+                   reduceMotion: true, isListening: true, 0.3, 0.3, 0, 0, 0),
+            "Reduce motion listening with sustained audio level must run timer.");
+    }
+
+    private static void TestStreamingRenderInterval()
+    {
+        Assert(AiChatSettingsViewModel.GetStreamingRenderIntervalMs(0) == 60, "0 chars -> 60ms");
+        Assert(AiChatSettingsViewModel.GetStreamingRenderIntervalMs(500) == 60, "500 chars -> 60ms");
+        Assert(AiChatSettingsViewModel.GetStreamingRenderIntervalMs(501) == 120, "501 chars -> 120ms");
+        Assert(AiChatSettingsViewModel.GetStreamingRenderIntervalMs(1500) == 120, "1500 chars -> 120ms");
+        Assert(AiChatSettingsViewModel.GetStreamingRenderIntervalMs(2500) == 200, "2500 chars -> 200ms");
+        Assert(AiChatSettingsViewModel.GetStreamingRenderIntervalMs(4500) == 300, "4500 chars -> 300ms");
+    }
+
+    private static void TestWindowAndOverlayLayoutClamping()
+    {
+        // Floating window on 1366x768 @ 100% DPI -> clamps height <= 768 * 0.86
+        var smallBounds = SystemTools.Views.AiChatFloatingWindow.CalculateInitialWindowBounds(
+            new Avalonia.PixelRect(0, 0, 1366, 728), 1.0);
+        Assert(smallBounds.Width <= 820 && smallBounds.Height <= 728 * 0.86 + 0.1,
+            $"Small screen bounds exceeded: {smallBounds.Width}x{smallBounds.Height}");
+        Assert(smallBounds.Position.X >= 0 && smallBounds.Position.Y >= 0,
+            "Floating window position must stay inside working area.");
+
+        // Floating window on 1920x1080 @ 150% DPI (1280x720 logical)
+        var hiDpiBounds = SystemTools.Views.AiChatFloatingWindow.CalculateInitialWindowBounds(
+            new Avalonia.PixelRect(0, 0, 1920, 1020), 1.5);
+        Assert(hiDpiBounds.Width <= 820 && hiDpiBounds.Height <= (1020 / 1.5) * 0.86 + 0.1,
+            $"HiDPI bounds exceeded: {hiDpiBounds.Width}x{hiDpiBounds.Height}");
+
+        // Overlay top-docked @ 150% DPI: physical-pixel centering, expand downward
+        var topLayout = SystemTools.Views.AiVoiceConversationOverlayWindow.CalculateOverlayLayout(
+            anchorPosition: new Avalonia.PixelPoint(600, 10),
+            anchorWidthDip: 400,
+            anchorHeightDip: 60,
+            desiredWidthDip: 480,
+            desiredHeightDip: 260,
+            workingArea: new Avalonia.PixelRect(0, 0, 1920, 1020),
+            scaling: 1.5);
+        Assert(!topLayout.ExpandUpward, "Top-docked overlay must expand downward.");
+        Assert(topLayout.Position.X == 540, $"Expected 150% DPI centered X=540, got {topLayout.Position.X}.");
+        Assert(topLayout.Position.Y == 10, $"Expected top Y=10, got {topLayout.Position.Y}.");
+
+        // Overlay bottom-docked: must expand upward and stay inside screen
+        var bottomLayout = SystemTools.Views.AiVoiceConversationOverlayWindow.CalculateOverlayLayout(
+            anchorPosition: new Avalonia.PixelPoint(500, 960),
+            anchorWidthDip: 400,
+            anchorHeightDip: 60,
+            desiredWidthDip: 480,
+            desiredHeightDip: 500,
+            workingArea: new Avalonia.PixelRect(0, 0, 1920, 1020),
+            scaling: 1.0);
+        Assert(bottomLayout.ExpandUpward, "Bottom-docked overlay must expand upward.");
+        Assert(bottomLayout.Position.Y + bottomLayout.Height <= 1020,
+            $"Bottom overlay clipped past bottom: y={bottomLayout.Position.Y}, h={bottomLayout.Height}");
+        Assert(bottomLayout.Position.Y >= 12,
+            $"Bottom overlay clipped past top: y={bottomLayout.Position.Y}");
+
+        // Oversized approval card clamps to working area height
+        var clamped = SystemTools.Views.AiVoiceConversationOverlayWindow.CalculateOverlayLayout(
+            anchorPosition: new Avalonia.PixelPoint(500, 50),
+            anchorWidthDip: 400,
+            anchorHeightDip: 60,
+            desiredWidthDip: 480,
+            desiredHeightDip: 2000,
+            workingArea: new Avalonia.PixelRect(0, 0, 1920, 800),
+            scaling: 1.0);
+        Assert(clamped.Height <= 800 - 24 + 0.1,
+            $"Oversized overlay must clamp to working area height; got {clamped.Height}");
+    }
+
+    private static async Task TestUrlNormalizationAndConnectionTestAsync()
+    {
+        Assert(OpenAiCompatibleService.NormalizeBaseApiUri("https://api.deepseek.com/v1").ToString()
+               == "https://api.deepseek.com/v1/", "Standard /v1 URL mismatch.");
+        Assert(OpenAiCompatibleService.NormalizeBaseApiUri("https://api.deepseek.com/v1/chat/completions").ToString()
+               == "https://api.deepseek.com/v1/", "Must strip /chat/completions suffix.");
+        Assert(OpenAiCompatibleService.NormalizeBaseApiUri("https://api.deepseek.com/v1/CHAT/COMPLETIONS/").ToString()
+               == "https://api.deepseek.com/v1/", "Must strip case-insensitive /chat/completions/ suffix.");
+        Assert(OpenAiCompatibleService.NormalizeBaseApiUri("https://example.com/proxy/v1/models/").ToString()
+               == "https://example.com/proxy/v1/", "Must strip /models/ suffix.");
+
+        var tempDir = CreateTempDir("AiCoreP2_5A");
+        var previousMainConfig = GlobalConstants.MainConfig;
+        try
+        {
+            using var server = new MockOpenAiServer();
+            using var configHandler = new MainConfigHandler(tempDir);
+            configHandler.Data.EnableAiService = true;
+            // Deliberately include /chat/completions suffix to verify end-to-end normalization.
+            configHandler.Data.AiApiUrl = server.BaseUrl + "/chat/completions";
+            configHandler.Data.AiModel = "ping-model";
+            configHandler.Data.AiApiKey = "sk-test";
+
+            server.Handler = async ctx =>
+            {
+                Assert(ctx.Request.Url!.AbsolutePath == "/v1/chat/completions",
+                    $"Expected normalized path /v1/chat/completions, got {ctx.Request.Url!.AbsolutePath}");
+                await WriteJsonAsync(
+                    ctx.Response,
+                    "{\"id\":\"t1\",\"model\":\"ping-model\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}");
+            };
+
+            using var aiService = new OpenAiCompatibleService(configHandler);
+            var okResult = await aiService.TestConnectionAsync();
+            Assert(okResult.Model == "ping-model" && okResult.ReplyPreview == "OK",
+                $"Unexpected test connection result: {okResult}");
+
+            server.Handler = async ctx =>
+            {
+                ctx.Response.StatusCode = 401;
+                var err = Encoding.UTF8.GetBytes("{\"error\":{\"message\":\"invalid key\"}}");
+                await ctx.Response.OutputStream.WriteAsync(err);
+                ctx.Response.Close();
+            };
+            await AssertThrowsAsync<HttpRequestException>(
+                () => aiService.TestConnectionAsync(),
+                "401 response must throw HttpRequestException.");
+        }
+        finally
+        {
+            GlobalConstants.MainConfig = previousMainConfig;
+            TryDeleteDir(tempDir);
+        }
+    }
+
+    private static void TestPromptCleanupAndWakeSettings()
+    {
+        var promptService = new AiPromptService(CreateExactTimeService());
+        var textPrompt = promptService.LoadSystemPrompt(false);
+        var voicePrompt = promptService.LoadSystemPrompt(true);
+        Assert(!textPrompt.Contains(@"\.", StringComparison.Ordinal) &&
+               !voicePrompt.Contains(@"\.", StringComparison.Ordinal),
+            "Prompts must not contain redundant '\\.' escapes.");
+        Assert(voicePrompt.Contains("免除第 6 条", StringComparison.Ordinal) &&
+               voicePrompt.Contains("50 字以内", StringComparison.Ordinal),
+            "Voice wake prompt must exempt rule 6 to avoid conflicting with 50-char limit.");
+
+        var config = new MainConfigData();
+        Assert(Math.Abs(config.AiWakeWordConfidenceThreshold - 0.2) < 0.001, "Default threshold must be 0.2.");
+        Assert(config.EnableAiWakeTone, "EnableAiWakeTone must default to true.");
+        config.AiWakeWordConfidenceThreshold = 0.01;
+        Assert(Math.Abs(config.AiWakeWordConfidenceThreshold - 0.1) < 0.001, "Lower threshold clamp must be 0.1.");
+        config.AiWakeWordConfidenceThreshold = 1.5;
+        Assert(Math.Abs(config.AiWakeWordConfidenceThreshold - 0.9) < 0.001, "Upper threshold clamp must be 0.9.");
+
+        var chime = AiVoiceConversationService.BuildWakeChimeWavBytes();
+        Assert(chime.Length > 44 && Encoding.ASCII.GetString(chime, 0, 4) == "RIFF" &&
+               Encoding.ASCII.GetString(chime, 8, 4) == "WAVE",
+            "Wake chime must be a valid RIFF/WAVE PCM buffer.");
     }
 
     private static void CreateZip(string path, IReadOnlyList<(string EntryName, byte[] Content)> entries)

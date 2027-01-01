@@ -636,15 +636,19 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
             finishReason);
     }
 
+    internal static bool IsIncompleteFinishReason(string? reason) => reason?.Trim().ToLowerInvariant() is
+        "length" or "max_tokens" or "content_filter" or "error" or "recitation" or "cancelled" or "canceled";
+
     private static void UpdateFinishReason(ref string? current, string? incoming)
     {
-        if (string.IsNullOrWhiteSpace(incoming))
+        // A gateway can append a generic stop even after an interrupted answer or tool call.
+        if (string.IsNullOrWhiteSpace(incoming) || IsIncompleteFinishReason(current))
         {
             return;
         }
 
         if (string.Equals(current, "tool_calls", StringComparison.Ordinal) &&
-            !string.Equals(incoming, "tool_calls", StringComparison.Ordinal))
+            !IsIncompleteFinishReason(incoming))
         {
             return;
         }
@@ -666,7 +670,7 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
             return;
         }
 
-        if (finishReason is "length" or "content_filter" or "error" or "recitation")
+        if (IsIncompleteFinishReason(finishReason))
         {
             throw new InvalidDataException(
                 $"AI 接口因 {finishReason} 中止了工具调用，已拒绝执行整个调用计划。");

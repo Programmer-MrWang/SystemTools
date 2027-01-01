@@ -29,6 +29,7 @@ public partial class AiChatSettingsViewModel
         private readonly int _count;
 
         public AiConversation Conversation { get; }
+        public AiConversationMessage Original => _original;
         public AiConversationMessage Request { get; }
         public ObservableCollection<AiConversationMessage> Messages { get; }
 
@@ -47,6 +48,10 @@ public partial class AiChatSettingsViewModel
                 Content = edit ?? _original.Content,
                 Attachments = _original.Attachments
             };
+            if (_original.ToolExecutions is { Count: > 0 } executions)
+            {
+                Request.AppendToolExecutions(executions);
+            }
             Messages = new ObservableCollection<AiConversationMessage>(conversation.Messages.Take(index)) { Request };
         }
 
@@ -71,6 +76,13 @@ public partial class AiChatSettingsViewModel
                 }
             }
 
+            // Replacing text cannot undo a tool already run in a later turn.
+            var earlierExecutions = Conversation.Messages.Skip(_index + 1)
+                .SelectMany(message => message.ToolExecutions ?? []).ToArray();
+            if (earlierExecutions.Length > 0)
+            {
+                _original.AppendToolExecutions(earlierExecutions);
+            }
             var removed = RemoveMessagesAfter(Conversation, _index);
             Conversation.Messages.Add(reply);
             if (!owner._useTransientConversation && removed.Count > 0)

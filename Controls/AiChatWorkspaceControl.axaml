@@ -167,6 +167,12 @@
                                                      KeyDown="EditedMessageInput_OnKeyDown" />
                                         </StackPanel>
                                     </Border>
+                                    <TextBlock Text="{Binding ToolExecutionText}"
+                                               IsVisible="{Binding HasToolExecutions}"
+                                               Margin="4,3"
+                                               FontSize="12"
+                                               Opacity="0.85"
+                                               TextWrapping="Wrap" />
                                     <StackPanel Orientation="Horizontal"
                                                 HorizontalAlignment="Right"
                                                 Spacing="2">

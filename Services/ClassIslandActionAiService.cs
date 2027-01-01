@@ -34,6 +34,8 @@ public sealed record ActionExecutionItemPreview(
 
 public sealed class ActionExecutionPreview
 {
+    internal bool WasDispatched { get; set; }
+
     public required string Summary { get; init; }
 
     public required IReadOnlyList<ActionExecutionItemPreview> Items { get; init; }
@@ -670,6 +672,7 @@ public sealed class ClassIslandActionAiService
             });
         }
 
+        preview.WasDispatched = true;
         var executionTask = _actionService.InvokeActionSetAsync(actionSet, isRevertable: false);
         using var cancellationRegistration = cancellationToken.Register(() =>
         {
@@ -699,7 +702,7 @@ public sealed class ClassIslandActionAiService
             completedCount);
         return JsonSerializer.Serialize(new
         {
-            status = failedCount == 0 ? "completed" : "partially_completed",
+            status = failedCount == 0 ? "completed" : completedCount == 0 ? "failed" : "partially_completed",
             completedCount,
             failedCount,
             results

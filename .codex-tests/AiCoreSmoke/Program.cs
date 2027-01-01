@@ -40,6 +40,7 @@ internal static class Program
         await RunAsyncTest("P1-2 CaptureTurn.OnText delayed final does not extend silence countdown", TestCaptureTurnDelayedFinalDoesNotResetSilenceAsync);
         RunTest("P1-3A SafeZipExtractor and SpeechDependencyInstaller block malicious archives, rollback, and honor cancellation", TestSafeZipAndSpeechInstaller);
         await RunAsyncTest("P1-3B VoskSpeechService.StopAndUnloadWorkerAsync resets state safely without disposing service", TestVoskStopAndUnloadAsync);
+        await RunAsyncTest("P1-3C VoskWorkerAutoUpdateService silent upgrade, offline fallback, busy defer, and button states", TestVoskWorkerAutoUpdateAsync);
 
         Console.WriteLine($"Summary: {_passed} passed, {_failed} failed.");
         return _failed == 0 ? 0 : 1;
@@ -1514,6 +1515,167 @@ internal static class Program
         await speechService.StopAndUnloadWorkerAsync();
         Assert(!speechService.IsModelLoaded && !speechService.IsDictationActive,
             "Service state must remain clean after StopAndUnloadWorkerAsync.");
+    }
+
+    private static async Task TestVoskWorkerAutoUpdateAsync()
+    {
+        Assert(SpeechDependencyInstaller.VoskWorkerMd5 == "53542467479923f5889699d89e2c6dc3",
+            "VoskWorkerMd5 must match uploaded package MD5.");
+        Assert(SpeechDependencyInstaller.VoskWorkerUrl.EndsWith("/53542467479923f5889699d89e2c6dc3.zip", StringComparison.Ordinal),
+            "VoskWorkerUrl must point to uploaded package URL.");
+
+        // 1. Button text transitions
+        Assert(SystemToolsSettingsViewModel.ResolveVoskWorkerButtonText(false, false, false) == "点击下载（51 MB）",
+            "Uninstalled button text mismatch.");
+        Assert(SystemToolsSettingsViewModel.ResolveVoskWorkerButtonText(true, true, false) == "点击更新（51 MB）",
+            "Outdated installed button text must be 点击更新（51 MB）.");
+        Assert(SystemToolsSettingsViewModel.ResolveVoskWorkerButtonText(true, true, true) == "正在自动更新…",
+            "Auto-updating button text mismatch.");
+        Assert(SystemToolsSettingsViewModel.ResolveVoskWorkerButtonText(true, false, false) == "已安装（最新）",
+            "Up-to-date button text mismatch.");
+
+        var tempDir = CreateTempDir("AiCoreP1_3C");
+        var previousMainConfig = GlobalConstants.MainConfig;
+        try
+        {
+            var depRoot = Path.Combine(tempDir, "deps");
+            var workerDir = Path.Combine(depRoot, "VoskWorker");
+            using var configHandler = new MainConfigHandler(Path.Combine(tempDir, "cfg"));
+            using var speechService = new VoskSpeechService(NullLogger<VoskSpeechService>.Instance);
+
+            var downloadCalls = 0;
+            // 2. Not installed -> must NOT auto-download.
+            using (var notInstalledUpdater = new VoskWorkerAutoUpdateService(
+                       configHandler,
+                       speechService,
+                       NullLogger<VoskWorkerAutoUpdateService>.Instance,
+                       () => depRoot,
+                       () => workerDir,
+                       SpeechDependencyInstaller.VoskWorkerUrl,
+                       SpeechDependencyInstaller.VoskWorkerMd5,
+                       TimeSpan.Zero,
+                       (_, _, _, _, _, _) => { downloadCalls++; return Task.CompletedTask; }))
+            {
+                Assert(!await notInstalledUpdater.RunOnceAsync(), "Must skip when VoskWorker is not installed.");
+                Assert(downloadCalls == 0, "Must never download for users without VoskWorker.");
+                Assert(string.IsNullOrEmpty(configHandler.Data.LastVoskWorkerAutoUpdateAttemptMd5),
+                    "Attempt marker must remain empty when never installed.");
+            }
+
+            // Seed legacy VoskWorker (all required files, no version marker).
+            Directory.CreateDirectory(workerDir);
+            string[] workerFiles =
+            [
+                "SystemTools.VoskWorker.exe",
+                "SystemTools.VoskWorker.dll",
+                "Vosk.dll",
+                "libvosk.dll",
+                "Microsoft.ML.OnnxRuntime.dll",
+                "onnxruntime.dll",
+                "KaldiNativeFbankSharp.dll",
+                "kaldi-native-fbank.dll",
+                "hostfxr.dll",
+                "coreclr.dll"
+            ];
+            foreach (var f in workerFiles)
+            {
+                await File.WriteAllBytesAsync(Path.Combine(workerDir, f), [1, 2, 3]);
+            }
+
+            Assert(SpeechDependencyInstaller.NeedsDownloadedWorkerUpdate(workerDir),
+                "Legacy VoskWorker without marker must be detected as needing update.");
+
+            // 3. Offline network failure: records one-time attempt, keeps legacy worker, shows 点击更新, does not retry next launch.
+            var failedCalls = 0;
+            using (var failingUpdater = new VoskWorkerAutoUpdateService(
+                       configHandler,
+                       speechService,
+                       NullLogger<VoskWorkerAutoUpdateService>.Instance,
+                       () => depRoot,
+                       () => workerDir,
+                       SpeechDependencyInstaller.VoskWorkerUrl,
+                       SpeechDependencyInstaller.VoskWorkerMd5,
+                       TimeSpan.Zero,
+                       (_, _, _, _, _, _) =>
+                       {
+                           failedCalls++;
+                           throw new HttpRequestException("offline");
+                       }))
+            {
+                Assert(!await failingUpdater.RunOnceAsync(), "Offline attempt should return false.");
+                Assert(failedCalls == 1, "Expected 1 network attempt.");
+                Assert(configHandler.Data.LastVoskWorkerAutoUpdateAttemptMd5 == SpeechDependencyInstaller.VoskWorkerMd5,
+                    "Failed network attempt must record LastVoskWorkerAutoUpdateAttemptMd5.");
+                Assert(SpeechDependencyInstaller.NeedsDownloadedWorkerUpdate(workerDir),
+                    "Worker must still need update after failed attempt so UI shows 点击更新.");
+                Assert(!await failingUpdater.RunOnceAsync(), "Second launch must not auto-retry failed MD5.");
+                Assert(failedCalls == 1, "Must not re-attempt after offline failure recorded.");
+            }
+
+            // 4. Busy defer: does NOT record permanent attempt so next idle launch can succeed.
+            configHandler.Data.LastVoskWorkerAutoUpdateAttemptMd5 = string.Empty;
+            using (var busyUpdater = new VoskWorkerAutoUpdateService(
+                       configHandler,
+                       speechService,
+                       NullLogger<VoskWorkerAutoUpdateService>.Instance,
+                       () => depRoot,
+                       () => workerDir,
+                       SpeechDependencyInstaller.VoskWorkerUrl,
+                       SpeechDependencyInstaller.VoskWorkerMd5,
+                       TimeSpan.Zero,
+                       (_, _, _, _, _, _) => throw new SpeechWorkerBusyException("busy")))
+            {
+                Assert(!await busyUpdater.RunOnceAsync(), "Busy worker should defer cleanly.");
+                Assert(string.IsNullOrEmpty(configHandler.Data.LastVoskWorkerAutoUpdateAttemptMd5),
+                    "Busy defer must not permanently suppress future idle auto-update.");
+            }
+
+            // 5. Successful silent upgrade via InstallWorkerArchiveCore writes marker & marks up-to-date.
+            var newWorkerZip = Path.Combine(tempDir, "new-worker.zip");
+            CreateZip(
+                newWorkerZip,
+                workerFiles.Select(f => ($"VoskWorker/{f}", new byte[] { 9, 8, 7 })).ToArray());
+            var stateEvents = 0;
+            using (var okUpdater = new VoskWorkerAutoUpdateService(
+                       configHandler,
+                       speechService,
+                       NullLogger<VoskWorkerAutoUpdateService>.Instance,
+                       () => depRoot,
+                       () => workerDir,
+                       SpeechDependencyInstaller.VoskWorkerUrl,
+                       SpeechDependencyInstaller.VoskWorkerMd5,
+                       TimeSpan.Zero,
+                       (_, expectedMd5, root, target, canSwap, ct) =>
+                       {
+                           SpeechDependencyInstaller.InstallWorkerArchiveCore(
+                               newWorkerZip,
+                               root,
+                               target,
+                               stopRunningWorkerAsync: null,
+                               SpeechDependencyInstaller.WorkerExtractionLimits,
+                               packageMd5: expectedMd5,
+                               canSwapNow: canSwap,
+                               cancellationToken: ct);
+                           return Task.CompletedTask;
+                       }))
+            {
+                okUpdater.StateChanged += (_, _) => stateEvents++;
+                Assert(await okUpdater.RunOnceAsync(), "Idle silent update must succeed.");
+                Assert(stateEvents >= 2, $"Expected StateChanged start+end events, got {stateEvents}.");
+                Assert(!okUpdater.IsUpdating, "IsUpdating must be false after completion.");
+                Assert(SpeechDependencyInstaller.IsDownloadedWorkerUpToDate(workerDir),
+                    "Marker file must mark downloaded worker as up-to-date.");
+                Assert(!SpeechDependencyInstaller.NeedsDownloadedWorkerUpdate(workerDir),
+                    "Up-to-date worker must no longer need update.");
+                Assert(!okUpdater.ShouldAttemptSilentUpdate(),
+                    "Up-to-date worker must not trigger auto-update again.");
+            }
+        }
+        finally
+        {
+            GlobalConstants.MainConfig = previousMainConfig;
+            TryDeleteDir(tempDir);
+        }
     }
 
     private static void CreateZip(string path, IReadOnlyList<(string EntryName, byte[] Content)> entries)

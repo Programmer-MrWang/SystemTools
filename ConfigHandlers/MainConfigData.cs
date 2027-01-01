@@ -594,6 +594,21 @@ public class MainConfigData : INotifyPropertyChanged
         }
     }
 
+    string _lastVoskWorkerAutoUpdateAttemptMd5 = string.Empty;
+
+    [JsonPropertyName("lastVoskWorkerAutoUpdateAttemptMd5")]
+    public string LastVoskWorkerAutoUpdateAttemptMd5
+    {
+        get => _lastVoskWorkerAutoUpdateAttemptMd5;
+        set
+        {
+            value = value?.Trim() ?? string.Empty;
+            if (string.Equals(value, _lastVoskWorkerAutoUpdateAttemptMd5, StringComparison.OrdinalIgnoreCase)) return;
+            _lastVoskWorkerAutoUpdateAttemptMd5 = value;
+            OnPropertyChanged();
+        }
+    }
+
     // ========== 公告相关 ==========
     /*string _lastAcceptedAnnouncement = string.Empty;
 

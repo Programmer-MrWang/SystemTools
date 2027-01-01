@@ -16,8 +16,18 @@ public sealed record SpeechDownloadProgress(
 
 public sealed class SpeechPackageChecksumException(string message) : Exception(message);
 
+public sealed class SpeechWorkerBusyException(string message) : Exception(message);
+
 internal static class SpeechDependencyInstaller
 {
+    public const string VoskWorkerUrl =
+        "https://livefile.xesimg.com/programme/python_assets/53542467479923f5889699d89e2c6dc3.zip";
+    public const string VoskWorkerMd5 = "53542467479923f5889699d89e2c6dc3";
+    public const string VoskWorkerSizeDisplay = "51 MB";
+    internal const string WorkerVersionMarkerFileName = ".voskworker-package-md5";
+
+    internal static readonly SemaphoreSlim WorkerInstallGate = new(1, 1);
+
     // VoskWorker self-contained release contains ~202 files (~132 MB).
     internal static readonly ZipExtractionLimits WorkerExtractionLimits = new(
         MaxEntryCount: 1024,
@@ -32,6 +42,63 @@ internal static class SpeechDependencyInstaller
 
     private static readonly int[] MoveRetryDelaysMs = [100, 200, 350];
 
+    public static string? ReadInstalledWorkerPackageMd5(string workerDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(workerDirectory))
+        {
+            return null;
+        }
+
+        try
+        {
+            var markerPath = Path.Combine(workerDirectory, WorkerVersionMarkerFileName);
+            if (!File.Exists(markerPath))
+            {
+                return null;
+            }
+
+            var text = File.ReadAllText(markerPath).Trim();
+            return string.IsNullOrWhiteSpace(text) ? null : text;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static void WriteInstalledWorkerPackageMd5(string workerDirectory, string md5)
+    {
+        if (string.IsNullOrWhiteSpace(workerDirectory) || string.IsNullOrWhiteSpace(md5))
+        {
+            return;
+        }
+
+        var markerPath = Path.Combine(workerDirectory, WorkerVersionMarkerFileName);
+        File.WriteAllText(markerPath, md5.Trim().ToLowerInvariant());
+    }
+
+    public static bool IsDownloadedWorkerUpToDate(
+        string workerDirectory,
+        string expectedMd5 = VoskWorkerMd5)
+    {
+        return DependencyPaths.IsSpeechRecognitionWorkerInstallationDirectory(workerDirectory) &&
+               string.Equals(
+                   ReadInstalledWorkerPackageMd5(workerDirectory),
+                   expectedMd5,
+                   StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool NeedsDownloadedWorkerUpdate(
+        string workerDirectory,
+        string expectedMd5 = VoskWorkerMd5)
+    {
+        return DependencyPaths.IsSpeechRecognitionWorkerInstallationDirectory(workerDirectory) &&
+               !string.Equals(
+                   ReadInstalledWorkerPackageMd5(workerDirectory),
+                   expectedMd5,
+                   StringComparison.OrdinalIgnoreCase);
+    }
+
     public static async Task DownloadAndInstallWorkerAsync(
         string url,
         string expectedMd5,
@@ -39,7 +106,8 @@ internal static class SpeechDependencyInstaller
         string targetWorkerDirectory,
         Func<Task>? stopRunningWorkerAsync,
         IProgress<SpeechDownloadProgress>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<bool>? canSwapNow = null)
     {
         await DownloadAndInstallArchiveAsync(
             url,
@@ -54,6 +122,8 @@ internal static class SpeechDependencyInstaller
                 targetWorkerDirectory,
                 stopRunningWorkerAsync,
                 WorkerExtractionLimits,
+                expectedMd5,
+                canSwapNow,
                 cancellationToken),
             progress,
             cancellationToken).ConfigureAwait(false);
@@ -94,6 +164,8 @@ internal static class SpeechDependencyInstaller
         string targetWorkerDirectory,
         Func<Task>? stopRunningWorkerAsync,
         ZipExtractionLimits limits,
+        string? packageMd5 = null,
+        Func<bool>? canSwapNow = null,
         CancellationToken cancellationToken = default)
     {
         InstallArchiveWithRollback(
@@ -110,6 +182,14 @@ internal static class SpeechDependencyInstaller
             DependencyPaths.IsSpeechRecognitionWorkerInstallationDirectory,
             "解压完成，但 VoskWorker 文件不满足语音识别服务检测要求。",
             stopRunningWorkerAsync,
+            canSwapNow,
+            targetDir =>
+            {
+                if (!string.IsNullOrWhiteSpace(packageMd5))
+                {
+                    WriteInstalledWorkerPackageMd5(targetDir, packageMd5);
+                }
+            },
             cancellationToken);
     }
 
@@ -145,6 +225,8 @@ internal static class SpeechDependencyInstaller
             IsValidSpeechModelDirectory,
             "解压完成，但模型文件不满足语音识别检测要求。",
             stopRunningWorkerAsync,
+            canSwapNow: null,
+            afterInstallValidated: null,
             cancellationToken);
     }
 
@@ -261,6 +343,8 @@ internal static class SpeechDependencyInstaller
         Func<string, bool> validateInstalled,
         string validationFailureMessage,
         Func<Task>? stopRunningWorkerAsync,
+        Func<bool>? canSwapNow,
+        Action<string>? afterInstallValidated,
         CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(archivePath) || !File.Exists(archivePath))
@@ -281,6 +365,11 @@ internal static class SpeechDependencyInstaller
             var sourcePath = locateAndValidateSource(stagingPath);
 
             cancellationToken.ThrowIfCancellationRequested();
+            if (canSwapNow is not null && !canSwapNow())
+            {
+                throw new SpeechWorkerBusyException("语音识别服务正在使用中，已延后覆盖更新。");
+            }
+
             if (stopRunningWorkerAsync is not null)
             {
                 stopRunningWorkerAsync().GetAwaiter().GetResult();
@@ -299,6 +388,8 @@ internal static class SpeechDependencyInstaller
             {
                 throw new InvalidDataException(validationFailureMessage);
             }
+
+            afterInstallValidated?.Invoke(targetDirectory);
         }
         catch
         {

@@ -69,6 +69,7 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
     {
         base.OnAttachedToVisualTree(e);
         AttachEventListeners();
+        ViewModel.ActivateVoskWorkerUpdateSync();
 
         if (_hasBeenAttachedOnce)
         {
@@ -86,6 +87,7 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         DetachEventListeners();
+        ViewModel.DeactivateVoskWorkerUpdateSync();
         ViewModel.IsFeatureDrawerOpen = false;
         ViewModel.FeatureDrawerContent = null;
         ViewModel.DeactivateFloatingWindowSync();

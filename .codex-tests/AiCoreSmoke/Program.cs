@@ -30,6 +30,7 @@ internal static partial class Program
         await RunAsyncTest("Edit preserves committed history, attachments and draft until success", () => TestRegenerationAsync(true));
         await RunAsyncTest("Replacement preserves prefix on missing file, automatic save and window close", TestRegenerationBoundariesAsync);
         await RunAsyncTest("Persist tool outcomes before follow-up, across stream break, retry, cancellation and rollback", TestToolExecutionHistoryAsync);
+        await RunAsyncTest("Real action providers use consistent send, retry, edit and approval paths", TestActionDispatchAsync);
         RunTest("P0-1 Local route blocks reverse/negation, questions, generic short keywords, and keeps full tools", TestLocalActionRouteSafetyAndTools);
         await RunAsyncTest("P0-2 Dictation stop/send preserves delayed trailing final result and cancel discards stale events", TestDictationStopPreservesTrailingFinalAsync);
         await RunAsyncTest("P0-3 OpenAI compatible service handles empty args, finish_reason, missing index, reasoning, array content, and timeouts", TestOpenAiCompatibleProtocolAndTimeoutsAsync);
@@ -158,7 +159,8 @@ internal static partial class Program
         var actualPolicy = policy ?? new ManagementPolicy();
         var actualCredentials = credentials ?? new ManagementCredentialConfig();
         return new ClassIslandActionAiService(
-            null!,
+            _ => throw new InvalidOperationException("Unexpected action dispatch in read-only test."),
+            _ => Task.CompletedTask,
             () => isManagementEnabled,
             () => actualPolicy,
             () => actualCredentials,
@@ -200,13 +202,12 @@ internal static partial class Program
 
     private static void TestLocalActionRouteSafetyAndTools()
     {
+        var oldHost = ClassIsland.Shared.IAppHost.Host;
         var backup = IActionService.ActionInfos.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
         try
         {
             IActionService.ActionInfos.Clear();
-            RegisterAction("SystemTools.FullscreenClock", "沉浸式时钟");
-            RegisterAction("SystemTools.ShowDesktop", "显示桌面");
-            RegisterAction("SystemTools.ClearAllNotifications", "清除全部提醒");
+            using var providers = RegisterActionProviders();
             RegisterAction("SystemTools.ShowAiChatDialog", "显示AI对话框");
             RegisterAction("SystemTools.WakeUpVoiceConversationAi", "唤醒语音对话 AI");
             RegisterAction("SystemTools.CancelShutdown", "取消关机计划");
@@ -262,21 +263,17 @@ internal static partial class Program
                 Assert(route is null, $"Question/generic/multi input '{input}' must return null, got {route?.ActionId}");
             }
 
-            // 3. Valid direct commands still route directly.
-            (string Input, string ExpectedId)[] validDirect =
-            [
-                ("显示桌面", "SystemTools.ShowDesktop"),
-                ("请帮我显示桌面", "SystemTools.ShowDesktop"),
-                ("帮我打开沉浸式时钟", "SystemTools.FullscreenClock"),
-                ("请帮我打开沉浸式时钟吧", "SystemTools.FullscreenClock"),
-                ("打开显示桌面", "SystemTools.ShowDesktop"),
-                ("清除全部提醒", "SystemTools.ClearAllNotifications")
-            ];
-            foreach (var (input, expectedId) in validDirect)
+            foreach (var input in new[] { "帮我打开沉浸式时钟", "请帮我打开沉浸式时钟吧" })
             {
                 var route = service.ResolveLocalRoute(input);
-                Assert(route is not null && route.ActionId == expectedId && route.CanExecuteDirectly,
-                    $"Valid direct input '{input}' expected direct route to {expectedId}, got {route}");
+                Assert(route is { ActionId: "SystemTools.FullscreenClock", CanExecuteDirectly: true },
+                    $"Expected a direct clock route for '{input}'.");
+            }
+            foreach (var input in new[] { "显示桌面", "请帮我显示桌面", "打开显示桌面", "清除全部提醒" })
+            {
+                var route = service.ResolveLocalRoute(input);
+                Assert(route is { CanExecuteDirectly: false } && !string.IsNullOrEmpty(route.ContextMessage),
+                    $"Expected a settings-aware hint for '{input}'.");
             }
 
             // 4. Non-direct route hint keeps ALL 4 discovery + execution tools.
@@ -312,6 +309,7 @@ internal static partial class Program
         finally
         {
             IActionService.ActionInfos.Clear();
+            ClassIsland.Shared.IAppHost.Host = oldHost;
             foreach (var (k, v) in backup)
             {
                 IActionService.ActionInfos[k] = v;

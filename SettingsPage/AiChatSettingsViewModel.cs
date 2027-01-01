@@ -125,7 +125,7 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         : _configHandler.Data.AiModel;
 
     public string InputPlaceholder => string.IsNullOrWhiteSpace(_configHandler.Data.AiModel)
-        ? "请先在“更多功能选项”中获取并选择模型"
+        ? "请先在“更多功能选项”中填写或选择模型"
         : "随心输入……";
 
     public bool CanSend => !IsGenerating &&
@@ -503,16 +503,7 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
             var conversation = SelectedConversation;
             var userText = InputText.Trim();
             var attachments = PendingAttachments.ToList();
-            var localRoute = TryResolveLocalRoute(userText, attachments.Count);
-
-            var executeLocally = localRoute?.CanExecuteDirectly == true;
-            var systemPrompt = string.Empty;
-            if (!executeLocally && string.IsNullOrWhiteSpace(_configHandler.Data.AiModel))
-            {
-                StatusText = "请先在“更多功能选项”中获取并选择模型。";
-                return;
-            }
-            if (!executeLocally && !TryLoadSystemPrompt(out systemPrompt))
+            if (!TryPrepareRequest(userText, attachments.Count, out var localRoute, out var systemPrompt))
             {
                 return;
             }
@@ -553,8 +544,7 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
             _store.Touch(conversation);
             TrySaveStore();
 
-            await GenerateResponseForConversationAsync(
-                conversation, systemPrompt, localRoute, executeLocally: executeLocally);
+            await GenerateResponseForConversationAsync(conversation, systemPrompt, localRoute);
         }
     }
 
@@ -615,7 +605,7 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
 
     private async Task RegenerateAsync(AiConversation conversation, int index, string? edit)
     {
-        if (IsGenerating || index < 0 || !TryLoadSystemPrompt(out var systemPrompt))
+        if (IsGenerating || index < 0)
         {
             return;
         }
@@ -628,9 +618,31 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         }
 
         var pending = new PendingRegeneration(conversation, index, edit);
-        var route = TryResolveLocalRoute(pending.Request.Content, pending.Request.Attachments.Count);
+        if (!TryPrepareRequest(pending.Request.Content, pending.Request.Attachments.Count, out var route, out var systemPrompt))
+        {
+            return;
+        }
         StatusText = string.Empty;
         await GenerateResponseForConversationAsync(conversation, systemPrompt, route, pending);
+    }
+
+    private bool TryPrepareRequest(
+        string text, int attachmentCount, out LocalActionRoute? route, out string systemPrompt)
+    {
+        route = TryResolveLocalRoute(text, attachmentCount);
+        systemPrompt = string.Empty;
+        if (route?.CanExecuteDirectly == true)
+        {
+            return true;
+        }
+
+        if (string.IsNullOrWhiteSpace(_configHandler.Data.AiModel))
+        {
+            StatusText = "请先在“更多功能选项”中填写或选择模型。";
+            return false;
+        }
+
+        return TryLoadSystemPrompt(out systemPrompt);
     }
 
     private LocalActionRoute? TryResolveLocalRoute(string userText, int attachmentCount)
@@ -748,14 +760,13 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         AiConversation conversation,
         string systemPrompt,
         LocalActionRoute? localRoute,
-        PendingRegeneration? pending = null,
-        bool executeLocally = false)
+        PendingRegeneration? pending = null)
     {
         var cancellation = new CancellationTokenSource();
         _generationCancellation = cancellation;
         _generatingConversation = conversation;
         IsGenerating = true;
-        _generationTask = RunGenerationAsync(conversation, systemPrompt, localRoute, pending, executeLocally, cancellation);
+        _generationTask = RunGenerationAsync(conversation, systemPrompt, localRoute, pending, cancellation);
         return _generationTask;
     }
 
@@ -764,9 +775,9 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
         string systemPrompt,
         LocalActionRoute? localRoute,
         PendingRegeneration? pending,
-        bool executeLocally,
         CancellationTokenSource cancellation)
     {
+        var executeLocally = localRoute?.CanExecuteDirectly == true;
         var assistant = new AiConversationMessage
         {
             Role = "assistant",

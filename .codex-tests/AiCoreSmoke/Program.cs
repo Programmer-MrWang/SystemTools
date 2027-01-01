@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -12,6 +13,7 @@ using ClassIsland.Shared.Models.Profile;
 using Microsoft.Extensions.Logging.Abstractions;
 using SystemTools;
 using SystemTools.ConfigHandlers;
+using SystemTools.Models;
 using SystemTools.Services;
 using SystemTools.Shared;
 
@@ -32,6 +34,12 @@ internal static class Program
         RunTest("M3 ChildProcessJob and VoskSpeechService.ShutdownProcess terminate child processes synchronously", TestChildProcessJobAndShutdown);
         RunTest("M4 KeywordSpeechService rapid lifecycle and empty recognizer fallback stay safe", TestKeywordSpeechLifecycleSafety);
         await RunAsyncTest("M5 AiChatSettingsViewModel syncs config across windows and retains tool side-effect audit record", TestViewModelConfigSyncAndToolAuditRetentionAsync);
+        await RunAsyncTest("P1-1A Attachment externalization, legacy migration, and path traversal guard", TestAttachmentExternalizationAndMigrationAsync);
+        await RunAsyncTest("P1-1B AiConversationStore debounces writes, flushes on Dispose, and cleans orphans after save", TestConversationStoreDebounceAndOrphanCleanupAsync);
+        await RunAsyncTest("P1-1C BuildRequestMessagesAsync prunes historical multimodal payloads and handles missing files", TestHistoricalAttachmentPruningAsync);
+        await RunAsyncTest("P1-2 CaptureTurn.OnText delayed final does not extend silence countdown", TestCaptureTurnDelayedFinalDoesNotResetSilenceAsync);
+        RunTest("P1-3A SafeZipExtractor and SpeechDependencyInstaller block malicious archives, rollback, and honor cancellation", TestSafeZipAndSpeechInstaller);
+        await RunAsyncTest("P1-3B VoskSpeechService.StopAndUnloadWorkerAsync resets state safely without disposing service", TestVoskStopAndUnloadAsync);
 
         Console.WriteLine($"Summary: {_passed} passed, {_failed} failed.");
         return _failed == 0 ? 0 : 1;
@@ -315,7 +323,7 @@ internal static class Program
             using var configHandler = new MainConfigHandler(tempDir);
             configHandler.Data.EnableAiService = true;
             configHandler.Data.AiModel = "test-model";
-            var store = new AiConversationStore();
+            using var store = new AiConversationStore();
             using var aiService = new OpenAiCompatibleService(configHandler);
             var promptService = new AiPromptService(CreateExactTimeService());
             var gate = new AiChatOperationGate();
@@ -988,7 +996,7 @@ internal static class Program
             configHandler.Data.AiModel = "model-a";
             configHandler.Data.ShareAiRepliesWithClassIslandNotifications = false;
 
-            var store = new AiConversationStore();
+            using var store = new AiConversationStore();
             using var server = new MockOpenAiServer();
             configHandler.Data.AiApiUrl = server.BaseUrl;
             using var aiService = new OpenAiCompatibleService(configHandler);
@@ -1111,6 +1119,412 @@ internal static class Program
         {
             GlobalConstants.MainConfig = previousMainConfig;
             TryDeleteDir(tempDir);
+        }
+    }
+
+    private static async Task TestAttachmentExternalizationAndMigrationAsync()
+    {
+        var tempDir = CreateTempDir("AiCoreP1_1A");
+        try
+        {
+            // Minimal valid 1x1 PNG
+            byte[] pngBytes = Convert.FromBase64String(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+            var pdfBytes = Encoding.ASCII.GetBytes("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF");
+            const string longText = "这是一段需要外置保存的旧版内联文本附件内容。";
+            var imgId = Guid.NewGuid();
+            var pdfId = Guid.NewGuid();
+            var txtId = Guid.NewGuid();
+            var convId = Guid.NewGuid();
+
+            var legacyJson = JsonSerializer.Serialize(new
+            {
+                activeConversationId = convId,
+                conversations = new[]
+                {
+                    new
+                    {
+                        id = convId,
+                        title = "旧版迁移测试",
+                        createdAt = DateTimeOffset.Now,
+                        updatedAt = DateTimeOffset.Now,
+                        messages = new[]
+                        {
+                            new
+                            {
+                                id = Guid.NewGuid(),
+                                role = "user",
+                                content = "请查看附件",
+                                attachments = new object[]
+                                {
+                                    new { id = imgId, fileName = "a.png", kind = 0, mediaType = "image/png", size = pngBytes.Length, data = Convert.ToBase64String(pngBytes) },
+                                    new { id = pdfId, fileName = "b.pdf", kind = 1, mediaType = "application/pdf", size = pdfBytes.Length, data = Convert.ToBase64String(pdfBytes) },
+                                    new { id = txtId, fileName = "c.txt", kind = 2, mediaType = "text/plain; charset=utf-8", size = Encoding.UTF8.GetByteCount(longText), text = longText }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            var jsonPath = Path.Combine(tempDir, "AiConversations.json");
+            await File.WriteAllTextAsync(jsonPath, legacyJson, Encoding.UTF8);
+
+            using var store = new AiConversationStore(tempDir, TimeSpan.FromMilliseconds(120), TimeSpan.FromMilliseconds(500));
+            Assert(store.LastLoadError is null, $"Unexpected load error: {store.LastLoadError}");
+            var attachments = store.Conversations[0].Messages[0].Attachments;
+            Assert(attachments.Count == 3, $"Expected 3 attachments, got {attachments.Count}");
+            Assert(attachments.All(a => a.IsExternalized && a.Data is null && a.Text is null),
+                "All legacy attachments must be externalized with inline Data/Text cleared.");
+
+            var slimJson = await File.ReadAllTextAsync(jsonPath);
+            using (var slimDoc = JsonDocument.Parse(slimJson))
+            {
+                var migratedAttachments = slimDoc.RootElement
+                    .GetProperty("conversations")[0]
+                    .GetProperty("messages")[0]
+                    .GetProperty("attachments");
+                Assert(migratedAttachments.GetArrayLength() == 3, "Expected 3 serialized attachments.");
+                foreach (var item in migratedAttachments.EnumerateArray())
+                {
+                    Assert(!item.TryGetProperty("data", out _), "Migrated attachment must not serialize inline data.");
+                    Assert(!item.TryGetProperty("text", out _), "Migrated attachment must not serialize inline text.");
+                    Assert(item.TryGetProperty("storageFileName", out var sf) && !string.IsNullOrWhiteSpace(sf.GetString()),
+                        "Migrated attachment must persist storageFileName.");
+                }
+            }
+
+            var readPng = await store.ReadAttachmentBytesAsync(attachments[0]);
+            var readPdf = await store.ReadAttachmentBytesAsync(attachments[1]);
+            var readTxt = await store.ReadAttachmentTextAsync(attachments[2]);
+            Assert(readPng is not null && readPng.SequenceEqual(pngBytes), "Externalized PNG bytes mismatch.");
+            Assert(readPdf is not null && readPdf.SequenceEqual(pdfBytes), "Externalized PDF bytes mismatch.");
+            Assert(readTxt == longText, "Externalized text content mismatch.");
+
+            // Path traversal guards
+            Assert(AiConversationStore.TryResolveAttachmentPath(store.AttachmentsDirectory, "../secret.txt") is null,
+                "Path traversal '../' must be rejected.");
+            Assert(AiConversationStore.TryResolveAttachmentPath(store.AttachmentsDirectory, "..\\secret.txt") is null,
+                "Path traversal '..\\' must be rejected.");
+            Assert(AiConversationStore.TryResolveAttachmentPath(store.AttachmentsDirectory, "C:\\temp\\a.bin") is null,
+                "Absolute drive path must be rejected.");
+            Assert(AiConversationStore.TryResolveAttachmentPath(store.AttachmentsDirectory, "sub/file.bin") is null,
+                "Nested path must be rejected.");
+            Assert(AiConversationStore.TryResolveAttachmentPath(store.AttachmentsDirectory, "ok.bin") is not null,
+                "Valid single-segment filename must be accepted.");
+        }
+        finally
+        {
+            TryDeleteDir(tempDir);
+        }
+    }
+
+    private static async Task TestConversationStoreDebounceAndOrphanCleanupAsync()
+    {
+        var tempDir = CreateTempDir("AiCoreP1_1B");
+        try
+        {
+            var attachmentsDir = Path.Combine(tempDir, "AiAttachments");
+            Directory.CreateDirectory(attachmentsDir);
+            var staleOrphanPath = Path.Combine(attachmentsDir, $"{Guid.NewGuid():N}.bin");
+            await File.WriteAllBytesAsync(staleOrphanPath, [1, 2, 3, 4]);
+            var tempMarkerPath = Path.Combine(attachmentsDir, ".keep.tmp");
+            await File.WriteAllBytesAsync(tempMarkerPath, [9]);
+
+            using (var store = new AiConversationStore(tempDir, TimeSpan.FromMilliseconds(120), TimeSpan.FromMilliseconds(600)))
+            {
+                // Startup orphan cleanup runs asynchronously.
+                var deadline = DateTime.UtcNow.AddSeconds(3);
+                while (File.Exists(staleOrphanPath) && DateTime.UtcNow < deadline)
+                {
+                    await Task.Delay(25);
+                }
+                Assert(!File.Exists(staleOrphanPath), "Startup orphan cleanup must remove unreferenced files.");
+                Assert(File.Exists(tempMarkerPath), "Startup orphan cleanup must skip .tmp files.");
+
+                var conv = store.CreateConversation();
+                for (var i = 0; i < 10; i++)
+                {
+                    conv.Title = $"标题-{i}";
+                    store.ScheduleSave();
+                }
+
+                await Task.Delay(350);
+                Assert(store.DiskWriteCount <= 2,
+                    $"Expected debounced writes to coalesce (<=2), got {store.DiskWriteCount}.");
+
+                // Externalize an attachment, verify file exists, then delete conversation and flush.
+                var att = new AiAttachment
+                {
+                    FileName = "sample.bin",
+                    Kind = AiAttachmentKind.Pdf,
+                    MediaType = "application/pdf",
+                    Size = 5,
+                    Data = [1, 2, 3, 4, 5]
+                };
+                await store.PersistAttachmentsAsync([att]);
+                var persistedPath = store.TryResolveAttachmentPath(att)!;
+                Assert(File.Exists(persistedPath), "PersistAttachmentsAsync must write attachment file.");
+                Assert(att.Data is null, "PersistAttachmentsAsync must clear inline Data.");
+
+                var keptAtt = new AiAttachment
+                {
+                    FileName = "kept.txt",
+                    Kind = AiAttachmentKind.Text,
+                    MediaType = "text/plain; charset=utf-8",
+                    Size = 4,
+                    Text = "keep"
+                };
+                await store.PersistAttachmentsAsync([keptAtt]);
+                var keptPath = store.TryResolveAttachmentPath(keptAtt)!;
+
+                conv.Messages.Add(new AiConversationMessage
+                {
+                    Role = "user",
+                    Content = "msg",
+                    Attachments = [att]
+                });
+                var conv2 = store.CreateConversation();
+                conv2.Messages.Add(new AiConversationMessage
+                {
+                    Role = "user",
+                    Content = "msg2",
+                    Attachments = [keptAtt]
+                });
+                store.Save();
+
+                Assert(store.DeleteConversation(conv), "DeleteConversation should succeed.");
+                // File must NOT be deleted before JSON save commits.
+                Assert(File.Exists(persistedPath), "Deleted conversation's attachment must stay until JSON save succeeds.");
+                store.Save();
+                Assert(!File.Exists(persistedPath), "Orphan attachment must be deleted after JSON save succeeds.");
+                Assert(File.Exists(keptPath), "Still-referenced attachment must NOT be deleted.");
+
+                conv2.Title = "退出前修改";
+                store.ScheduleSave();
+            }
+
+            // Verify Dispose flushed latest pending state and left no .tmp files.
+            var finalJson = await File.ReadAllTextAsync(Path.Combine(tempDir, "AiConversations.json"));
+            using (var finalDoc = JsonDocument.Parse(finalJson))
+            {
+                var savedTitle = finalDoc.RootElement
+                    .GetProperty("conversations")[0]
+                    .GetProperty("title")
+                    .GetString();
+                Assert(savedTitle == "退出前修改",
+                    $"AiConversationStore.Dispose must flush pending changes; got '{savedTitle}'.");
+            }
+            Assert(!Directory.EnumerateFiles(tempDir, "*.tmp", SearchOption.AllDirectories)
+                    .Any(p => !string.Equals(Path.GetFileName(p), ".keep.tmp", StringComparison.OrdinalIgnoreCase)),
+                "No leftover .tmp files should remain after save.");
+        }
+        finally
+        {
+            TryDeleteDir(tempDir);
+        }
+    }
+
+    private static async Task TestHistoricalAttachmentPruningAsync()
+    {
+        var tempDir = CreateTempDir("AiCoreP1_1C");
+        try
+        {
+            using var store = new AiConversationStore(tempDir, TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(500));
+            var messages = new List<AiConversationMessage>();
+            var bigText1 = new string('甲', 600);
+            var bigText2 = new string('乙', 600);
+
+            // Turn 1 (oldest): binary + text + missing file
+            var bin1 = new AiAttachment { FileName = "old1.png", Kind = AiAttachmentKind.Image, MediaType = "image/png", Size = 100, Data = new byte[100] };
+            var txt1 = new AiAttachment { FileName = "old1.txt", Kind = AiAttachmentKind.Text, MediaType = "text/plain", Size = bigText1.Length, Text = bigText1 };
+            var missingHist = new AiAttachment { FileName = "gone.png", Kind = AiAttachmentKind.Image, MediaType = "image/png", Size = 50, StorageFileName = $"{Guid.NewGuid():N}.bin", StorageDirectory = store.AttachmentsDirectory };
+            await store.PersistAttachmentsAsync([bin1, txt1]);
+            messages.Add(new AiConversationMessage { Role = "user", Content = "第一轮", Attachments = [bin1, txt1, missingHist] });
+            messages.Add(new AiConversationMessage { Role = "assistant", Content = "回答1" });
+
+            // Turn 2: binary + text (within budget if current has binary)
+            var bin2 = new AiAttachment { FileName = "recent.png", Kind = AiAttachmentKind.Image, MediaType = "image/png", Size = 80, Data = new byte[80] };
+            var txt2 = new AiAttachment { FileName = "recent.txt", Kind = AiAttachmentKind.Text, MediaType = "text/plain", Size = bigText2.Length, Text = bigText2 };
+            await store.PersistAttachmentsAsync([bin2, txt2]);
+            messages.Add(new AiConversationMessage { Role = "user", Content = "第二轮", Attachments = [bin2, txt2] });
+            messages.Add(new AiConversationMessage { Role = "assistant", Content = "回答2" });
+
+            // Turn 3 (current): binary
+            var bin3 = new AiAttachment { FileName = "current.png", Kind = AiAttachmentKind.Image, MediaType = "image/png", Size = 60, Data = new byte[60] };
+            await store.PersistAttachmentsAsync([bin3]);
+            messages.Add(new AiConversationMessage { Role = "user", Content = "第三轮", Attachments = [bin3] });
+
+            var built = await AiChatSettingsViewModel.BuildRequestMessagesAsync(
+                [new AiChatMessage("system", "sys")],
+                messages,
+                store,
+                maxBinaryAttachmentUserTurns: 2,
+                maxHistoricalBinaryBytes: 1024,
+                maxHistoricalTextChars: 700,
+                historicalTextPreviewChars: 50);
+
+            Assert(built.Length == 6, $"Expected 6 messages (1 sys + 5 conv), got {built.Length}");
+            // Oldest turn (index 1): binary omitted, text truncated, missing degraded
+            var turn1Contents = built[1].Contents!;
+            Assert(turn1Contents[0] is AiTextContent t1b && t1b.Text.Contains("已省略原始二进制内容", StringComparison.Ordinal),
+                "Oldest turn binary beyond 2-turn cap must be degraded to placeholder.");
+            Assert(turn1Contents[1] is AiTextContent t1t && t1t.Text.Contains("已裁剪", StringComparison.Ordinal) && t1t.Text.Contains("前 50 字预览", StringComparison.Ordinal),
+                "Oldest turn text exceeding budget must be truncated to preview.");
+            Assert(turn1Contents[2] is AiTextContent, "Oldest missing attachment must not throw (turn omitted).");
+            // Recent historical turn (index 3): binary kept, full text kept
+            var turn2Contents = built[3].Contents!;
+            Assert(turn2Contents[0] is AiDataContent, "Second most recent binary turn must remain AiDataContent.");
+            Assert(turn2Contents[1] is AiTextContent t2t && t2t.Text.Contains(bigText2, StringComparison.Ordinal),
+                "Most recent historical text within 700 chars must stay intact.");
+            // Current turn (index 5): always full binary
+            Assert(built[5].Contents![0] is AiDataContent, "Current turn binary must always be included.");
+
+            // Historical missing binary within allowed turn budget degrades cleanly without throwing.
+            var histMissingAllowed = new List<AiConversationMessage>
+            {
+                new() { Role = "user", Content = "历史缺失", Attachments = [missingHist] },
+                new() { Role = "assistant", Content = "ok" },
+                new() { Role = "user", Content = "新问题" }
+            };
+            var builtMissingHist = await AiChatSettingsViewModel.BuildRequestMessagesAsync(
+                [], histMissingAllowed, store);
+            Assert(builtMissingHist[0].Contents![0] is AiTextContent mht && mht.Text.Contains("本地文件缺失", StringComparison.Ordinal),
+                "Missing historical file inside allowed turn budget must degrade to missing placeholder.");
+
+            // Current turn missing binary must throw clear InvalidDataException.
+            var currentMissing = new List<AiConversationMessage>
+            {
+                new() { Role = "user", Content = "当前缺失", Attachments = [missingHist] }
+            };
+            await AssertThrowsAsync<InvalidDataException>(
+                () => AiChatSettingsViewModel.BuildRequestMessagesAsync([], currentMissing, store),
+                "Missing current-turn attachment must throw InvalidDataException.");
+        }
+        finally
+        {
+            TryDeleteDir(tempDir);
+        }
+    }
+
+    private static async Task TestCaptureTurnDelayedFinalDoesNotResetSilenceAsync()
+    {
+        var turn = new AiVoiceConversationService.CaptureTurn(
+            silenceDuration: TimeSpan.FromMilliseconds(220),
+            noSpeechTimeout: TimeSpan.FromSeconds(5),
+            maxTurnDuration: TimeSpan.FromSeconds(5));
+        turn.OnSpeechActivity();
+        await Task.Delay(120);
+        // Simulate SenseVoice delayed final emitted after speech already paused.
+        turn.OnText("你好世界", isFinal: true);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var result = await turn.WaitForSilenceAsync(CancellationToken.None);
+        sw.Stop();
+        Assert(result == AiVoiceConversationService.TurnWaitResult.SilenceAfterSpeech,
+            $"Expected SilenceAfterSpeech, got {result}");
+        Assert(sw.ElapsedMilliseconds < 180,
+            $"Delayed final must not reset silence timer; waited {sw.ElapsedMilliseconds}ms.");
+        Assert(turn.GetText() == "你好世界", $"Unexpected text: '{turn.GetText()}'");
+    }
+
+    private static void TestSafeZipAndSpeechInstaller()
+    {
+        var tempDir = CreateTempDir("AiCoreP1_3A");
+        try
+        {
+            var limits = new ZipExtractionLimits(MaxEntryCount: 16, MaxSingleEntryBytes: 1024, MaxTotalUncompressedBytes: 2048);
+
+            // 1. ZipSlip rejected
+            var zipSlipPath = Path.Combine(tempDir, "slip.zip");
+            CreateZip(zipSlipPath, [("../evil.txt", Encoding.UTF8.GetBytes("bad"))]);
+            var thrownSlip = false;
+            try { SafeZipExtractor.ExtractToDirectorySafely(zipSlipPath, Path.Combine(tempDir, "out1"), limits); }
+            catch (InvalidDataException) { thrownSlip = true; }
+            Assert(thrownSlip, "ZipSlip archive must be rejected.");
+
+            // 2. Duplicate entry rejected
+            var dupPath = Path.Combine(tempDir, "dup.zip");
+            CreateZip(dupPath, [("a.txt", [1]), ("a.txt", [2])]);
+            var thrownDup = false;
+            try { SafeZipExtractor.ExtractToDirectorySafely(dupPath, Path.Combine(tempDir, "out2"), limits); }
+            catch (InvalidDataException) { thrownDup = true; }
+            Assert(thrownDup, "Duplicate entry archive must be rejected.");
+
+            // 3. ZipBomb byte cap rejected
+            var bombPath = Path.Combine(tempDir, "bomb.zip");
+            CreateZip(bombPath, [("big.bin", new byte[1500])]);
+            var thrownBomb = false;
+            try { SafeZipExtractor.ExtractToDirectorySafely(bombPath, Path.Combine(tempDir, "out3"), limits); }
+            catch (InvalidDataException) { thrownBomb = true; }
+            Assert(thrownBomb, "Oversized archive entry must be rejected.");
+
+            // 4. Cancellation honored
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+            var canceled = false;
+            try { SafeZipExtractor.ExtractToDirectorySafely(dupPath, Path.Combine(tempDir, "out4"), limits, cts.Token); }
+            catch (OperationCanceledException) { canceled = true; }
+            Assert(canceled, "Canceled extraction must throw OperationCanceledException.");
+
+            // 5. SpeechDependencyInstaller valid install + rollback on corrupted replacement
+            var depRoot = Path.Combine(tempDir, "deps");
+            var modelTarget = Path.Combine(depRoot, "SenseVoiceSmall ONNX (INT8 Quantized)");
+            var validZip = Path.Combine(tempDir, "valid-model.zip");
+            CreateZip(validZip,
+            [
+                ("SenseVoice/copyright.txt", Encoding.UTF8.GetBytes("Officially certified by SystemTools - SenseVoiceSmall")),
+                ("SenseVoice/model_quant.onnx", [1, 2, 3]),
+                ("SenseVoice/am.mvn", [4, 5]),
+                ("SenseVoice/tokens.json", Encoding.UTF8.GetBytes("[]")),
+                ("SenseVoice/config.yaml", Encoding.UTF8.GetBytes("a: 1"))
+            ]);
+            var stopCalls = 0;
+            SpeechDependencyInstaller.InstallModelArchiveCore(
+                validZip,
+                depRoot,
+                modelTarget,
+                () => { stopCalls++; return Task.CompletedTask; },
+                limits);
+            Assert(stopCalls == 1, "Installer must invoke stopRunningWorkerAsync before swapping target directory.");
+            Assert(SpeechDependencyInstaller.IsValidSpeechModelDirectory(modelTarget), "Valid model must be installed.");
+
+            var badZip = Path.Combine(tempDir, "bad-model.zip");
+            CreateZip(badZip, [("SenseVoice/copyright.txt", Encoding.UTF8.GetBytes("invalid"))]);
+            var badRejected = false;
+            try
+            {
+                SpeechDependencyInstaller.InstallModelArchiveCore(
+                    badZip, depRoot, modelTarget, null, limits);
+            }
+            catch (InvalidDataException) { badRejected = true; }
+            Assert(badRejected, "Corrupt replacement archive must fail validation.");
+            Assert(SpeechDependencyInstaller.IsValidSpeechModelDirectory(modelTarget),
+                "Existing installed model must remain intact after failed replacement.");
+        }
+        finally
+        {
+            TryDeleteDir(tempDir);
+        }
+    }
+
+    private static async Task TestVoskStopAndUnloadAsync()
+    {
+        using var speechService = new VoskSpeechService(NullLogger<VoskSpeechService>.Instance);
+        // Safe no-op when no worker loaded and does not dispose service.
+        await speechService.StopAndUnloadWorkerAsync();
+        await speechService.StopAndUnloadWorkerAsync();
+        Assert(!speechService.IsModelLoaded && !speechService.IsDictationActive,
+            "Service state must remain clean after StopAndUnloadWorkerAsync.");
+    }
+
+    private static void CreateZip(string path, IReadOnlyList<(string EntryName, byte[] Content)> entries)
+    {
+        using var fs = new FileStream(path, FileMode.Create, FileAccess.Write);
+        using var archive = new ZipArchive(fs, ZipArchiveMode.Create);
+        foreach (var (entryName, content) in entries)
+        {
+            var entry = archive.CreateEntry(entryName);
+            using var s = entry.Open();
+            s.Write(content, 0, content.Length);
         }
     }
 

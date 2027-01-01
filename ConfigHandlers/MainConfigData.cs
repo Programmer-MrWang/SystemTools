@@ -609,6 +609,40 @@ public class MainConfigData : INotifyPropertyChanged
         }
     }
 
+    double _aiWakeWordConfidenceThreshold = 0.2;
+
+    [JsonPropertyName("aiWakeWordConfidenceThreshold")]
+    public double AiWakeWordConfidenceThreshold
+    {
+        get => _aiWakeWordConfidenceThreshold;
+        set
+        {
+            if (!double.IsFinite(value))
+            {
+                value = 0.2;
+            }
+
+            value = Math.Round(Math.Clamp(value, 0.1, 0.9), 2);
+            if (Math.Abs(value - _aiWakeWordConfidenceThreshold) < 0.0001) return;
+            _aiWakeWordConfidenceThreshold = value;
+            OnPropertyChanged();
+        }
+    }
+
+    bool _enableAiWakeTone = true;
+
+    [JsonPropertyName("enableAiWakeTone")]
+    public bool EnableAiWakeTone
+    {
+        get => _enableAiWakeTone;
+        set
+        {
+            if (value == _enableAiWakeTone) return;
+            _enableAiWakeTone = value;
+            OnPropertyChanged();
+        }
+    }
+
     // ========== 公告相关 ==========
     /*string _lastAcceptedAnnouncement = string.Empty;
 

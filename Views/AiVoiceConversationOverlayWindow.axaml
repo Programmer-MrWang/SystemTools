@@ -106,7 +106,8 @@
                            LineHeight="21"
                            TextWrapping="Wrap" />
 
-                <ScrollViewer Grid.Row="2"
+                <ScrollViewer x:Name="ApprovalDetailsScrollViewer"
+                              Grid.Row="2"
                               MaxHeight="260"
                               HorizontalScrollBarVisibility="Disabled"
                               VerticalScrollBarVisibility="Auto">

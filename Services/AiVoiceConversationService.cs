@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -66,6 +67,7 @@ public sealed class AiVoiceConversationService(
     private static readonly TimeSpan EstimatedSpeechStartupOverhead = TimeSpan.FromSeconds(1.5);
     private static readonly TimeSpan DebugAutomaticRequestDelayAfterModelLoad = TimeSpan.FromSeconds(1);
     private const double DefaultMainWindowCornerRadius = 8.0;
+    private static readonly byte[] WakeChimeWavBytes = BuildWakeChimeWavBytes();
     private readonly object _syncRoot = new();
     private IDisposable? _wakeRegistration;
     private CancellationTokenSource? _conversationCancellation;
@@ -131,8 +133,12 @@ public sealed class AiVoiceConversationService(
         LastError = null;
         UnregisterWakeWord();
         var keyword = string.IsNullOrWhiteSpace(config.AiWakeWord) ? "你好ci" : config.AiWakeWord;
-        _wakeRegistration = keywordSpeechService.RegisterWakeWord(keyword, 0.2, OnWakeWordMatched);
-        logger.LogInformation("语音唤醒 AI 已启用，唤醒词：{WakeWord}", keyword);
+        var threshold = Math.Clamp(
+            double.IsFinite(config.AiWakeWordConfidenceThreshold) ? config.AiWakeWordConfidenceThreshold : 0.2,
+            0.1,
+            0.9);
+        _wakeRegistration = keywordSpeechService.RegisterWakeWord(keyword, threshold, OnWakeWordMatched);
+        logger.LogInformation("语音唤醒 AI 已启用，唤醒词：{WakeWord}（阈值 {Threshold:F2}）", keyword, threshold);
     }
 
     private void OnConfigPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -142,7 +148,8 @@ public sealed class AiVoiceConversationService(
             CancelWakeWordDebounce();
             Dispatcher.UIThread.Post(ApplyConfig);
         }
-        else if (e.PropertyName == nameof(MainConfigData.AiWakeWord))
+        else if (e.PropertyName is nameof(MainConfigData.AiWakeWord) or
+                 nameof(MainConfigData.AiWakeWordConfidenceThreshold))
         {
             ScheduleDebouncedApplyConfig();
         }
@@ -185,7 +192,83 @@ public sealed class AiVoiceConversationService(
     }
 
     private void OnWakeWordMatched(IDisposable keywordSuspension)
-        => TryStartConversation(keywordSuspension, allowWhenDisabled: false);
+    {
+        if (TryStartConversation(keywordSuspension, allowWhenDisabled: false) &&
+            configHandler.Data.EnableAiWakeTone)
+        {
+            PlayWakeChimeBestEffort();
+        }
+    }
+
+    private void PlayWakeChimeBestEffort()
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var stream = new MemoryStream(WakeChimeWavBytes, writable: false);
+                await audioService.PlayAudioAsync(stream, 0.85f).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                logger.LogDebug(ex, "播放语音唤醒提示音失败");
+            }
+        });
+    }
+
+    internal static byte[] BuildWakeChimeWavBytes()
+    {
+        const int sampleRate = 16000;
+        const int totalMs = 220;
+        const int sampleCount = sampleRate * totalMs / 1000;
+        const int dataLength = sampleCount * sizeof(short);
+        var wav = new byte[44 + dataLength];
+
+        using var ms = new MemoryStream(wav);
+        using var writer = new BinaryWriter(ms);
+        writer.Write("RIFF"u8);
+        writer.Write(36 + dataLength);
+        writer.Write("WAVE"u8);
+        writer.Write("fmt "u8);
+        writer.Write(16); // PCM chunk size
+        writer.Write((short)1); // PCM format
+        writer.Write((short)1); // mono
+        writer.Write(sampleRate);
+        writer.Write(sampleRate * sizeof(short));
+        writer.Write((short)sizeof(short));
+        writer.Write((short)16);
+        writer.Write("data"u8);
+        writer.Write(dataLength);
+
+        for (var i = 0; i < sampleCount; i++)
+        {
+            var tMs = i * 1000.0 / sampleRate;
+            double freq;
+            double localProgress;
+            if (tMs < 100)
+            {
+                freq = 587.33; // D5
+                localProgress = tMs / 100.0;
+            }
+            else if (tMs >= 120 && tMs < 220)
+            {
+                freq = 880.0; // A5
+                localProgress = (tMs - 120.0) / 100.0;
+            }
+            else
+            {
+                writer.Write((short)0);
+                continue;
+            }
+
+            // Raised-cosine envelope eliminates clicks at tone boundaries.
+            var envelope = 0.5 * (1.0 - Math.Cos(2.0 * Math.PI * localProgress));
+            var sample = Math.Sin(2.0 * Math.PI * freq * (i / (double)sampleRate)) * envelope * 7200.0;
+            writer.Write((short)Math.Clamp((int)Math.Round(sample), short.MinValue, short.MaxValue));
+        }
+
+        return wav;
+    }
 
     public bool TryStartDebugConversation()
     {

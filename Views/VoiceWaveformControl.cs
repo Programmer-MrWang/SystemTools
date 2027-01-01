@@ -3,6 +3,7 @@ using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Media.Immutable;
 using Avalonia.Threading;
 
 namespace SystemTools.Views;
@@ -20,15 +21,22 @@ public sealed class VoiceWaveformControl : Control
     private const double MorphSpringAngularFrequency = 11.5;
     private const double OrbDiameter = 68;
     private const double PausedPhaseSpeed = 2.8;
+    private const double LevelEpsilon = 0.002;
 
-    private static readonly Color[] RibbonColors =
+    private static readonly IImmutableSolidColorBrush[] RibbonBrushes =
     [
-        Color.FromArgb(118, 255, 116, 151),
-        Color.FromArgb(120, 240, 99, 177),
-        Color.FromArgb(115, 79, 167, 255),
-        Color.FromArgb(112, 218, 95, 255),
-        Color.FromArgb(125, 91, 222, 255)
+        new ImmutableSolidColorBrush(Color.FromArgb(118, 255, 116, 151)),
+        new ImmutableSolidColorBrush(Color.FromArgb(120, 240, 99, 177)),
+        new ImmutableSolidColorBrush(Color.FromArgb(115, 79, 167, 255)),
+        new ImmutableSolidColorBrush(Color.FromArgb(112, 218, 95, 255)),
+        new ImmutableSolidColorBrush(Color.FromArgb(125, 91, 222, 255))
     ];
+
+    private static readonly IPen DarkCenterLinePen =
+        new Pen(new ImmutableSolidColorBrush(Color.FromArgb(220, 244, 252, 255)), 1.2);
+
+    private static readonly IPen LightCenterLinePen =
+        new Pen(new ImmutableSolidColorBrush(Color.FromArgb(205, 27, 43, 61)), 1.2);
 
     private static readonly OrbLobeSpec[] OrbLobes =
     [
@@ -39,7 +47,18 @@ public sealed class VoiceWaveformControl : Control
         new(-2.98, 0.82, 0.48, 0.16, 0.07, 5.0, 0.78)
     ];
 
+    private readonly RadialGradientBrush _darkOrbShellBrush;
+    private readonly RadialGradientBrush _lightOrbShellBrush;
+    private readonly ConicGradientBrush _darkOuterEdgeBrush;
+    private readonly ConicGradientBrush _lightOuterEdgeBrush;
+    private readonly ConicGradientBrush _darkInnerEdgeBrush;
+    private readonly ConicGradientBrush _lightInnerEdgeBrush;
+    private readonly Pen _darkOuterEdgePen;
+    private readonly Pen _lightOuterEdgePen;
+    private readonly Pen _darkInnerEdgePen;
+    private readonly Pen _lightInnerEdgePen;
     private readonly DispatcherTimer _timer;
+
     private VisualState _state;
     private double _audioLevel;
     private double _smoothedLevel;
@@ -48,6 +67,7 @@ public sealed class VoiceWaveformControl : Control
     private double _morphVelocity;
     private bool _isDark = true;
     private bool _reduceMotion;
+    private bool _isAttached;
     private long _lastTickTimestamp;
     private double _motionPreferenceRefreshElapsed;
 
@@ -55,15 +75,64 @@ public sealed class VoiceWaveformControl : Control
     {
         ClipToBounds = true;
         _reduceMotion = SystemMotionPreferences.ShouldReduceMotion();
+
+        _darkOrbShellBrush = CreateOrbShellBrush(isDark: true);
+        _lightOrbShellBrush = CreateOrbShellBrush(isDark: false);
+
+        _darkOuterEdgeBrush = CreateEdgeConicBrush(isDark: true, isOuterBand: true);
+        _lightOuterEdgeBrush = CreateEdgeConicBrush(isDark: false, isOuterBand: true);
+        _darkInnerEdgeBrush = CreateEdgeConicBrush(isDark: true, isOuterBand: false);
+        _lightInnerEdgeBrush = CreateEdgeConicBrush(isDark: false, isOuterBand: false);
+
+        _darkOuterEdgePen = new Pen(_darkOuterEdgeBrush, 0.9);
+        _lightOuterEdgePen = new Pen(_lightOuterEdgeBrush, 0.9);
+        _darkInnerEdgePen = new Pen(_darkInnerEdgeBrush, 2.0);
+        _lightInnerEdgePen = new Pen(_lightInnerEdgeBrush, 2.0);
+
         _timer = new DispatcherTimer(TimeSpan.FromMilliseconds(16), DispatcherPriority.Render, OnTick);
         AttachedToVisualTree += (_, _) =>
         {
+            _isAttached = true;
             _reduceMotion = SystemMotionPreferences.ShouldReduceMotion();
             SnapMotionIfNeeded();
             _lastTickTimestamp = Stopwatch.GetTimestamp();
-            _timer.Start();
+            UpdateTimerRunningState();
+            InvalidateVisual();
         };
-        DetachedFromVisualTree += (_, _) => _timer.Stop();
+        DetachedFromVisualTree += (_, _) =>
+        {
+            _isAttached = false;
+            _timer.Stop();
+        };
+    }
+
+    internal bool IsTimerRunning => _timer.IsEnabled;
+
+    internal static bool ShouldKeepTimerRunning(
+        bool reduceMotion,
+        bool isListening,
+        double audioLevel,
+        double smoothedLevel,
+        double morphProgress,
+        double morphTarget,
+        double morphVelocity)
+    {
+        if (!reduceMotion)
+        {
+            return true;
+        }
+
+        if (Math.Abs(morphProgress - morphTarget) >= 0.0005 || Math.Abs(morphVelocity) >= 0.005)
+        {
+            return true;
+        }
+
+        if (Math.Abs(audioLevel - smoothedLevel) >= LevelEpsilon)
+        {
+            return true;
+        }
+
+        return isListening && (audioLevel >= LevelEpsilon || smoothedLevel >= LevelEpsilon);
     }
 
     public void SetListening(bool isListening) =>
@@ -79,6 +148,11 @@ public sealed class VoiceWaveformControl : Control
         }
 
         _audioLevel = Math.Clamp(level, 0, 1);
+        if (_reduceMotion && _isAttached)
+        {
+            UpdateTimerRunningState();
+            InvalidateVisual();
+        }
     }
 
     public void SetDarkTheme(bool isDark)
@@ -159,7 +233,7 @@ public sealed class VoiceWaveformControl : Control
                 Math.Sin(_phase * 0.22) * radius * 0.055,
                 Math.Cos(_phase * 0.18) * radius * 0.05));
 
-        for (var ribbon = 0; ribbon < RibbonColors.Length; ribbon++)
+        for (var ribbon = 0; ribbon < RibbonBrushes.Length; ribbon++)
         {
             var lobe = OrbLobes[ribbon];
             var angle = lobe.Angle +
@@ -210,7 +284,7 @@ public sealed class VoiceWaveformControl : Control
 
             using (context.PushOpacity(Lerp(1, lobe.Opacity, shapeProgress)))
             {
-                context.DrawGeometry(new SolidColorBrush(RibbonColors[ribbon]), null, geometry);
+                context.DrawGeometry(RibbonBrushes[ribbon], null, geometry);
             }
         }
 
@@ -235,12 +309,10 @@ public sealed class VoiceWaveformControl : Control
             }
         }
 
-        var centerColor = _isDark
-            ? Color.FromArgb(220, 244, 252, 255)
-            : Color.FromArgb(205, 27, 43, 61);
+        var centerPen = _isDark ? DarkCenterLinePen : LightCenterLinePen;
         using (context.PushOpacity(centerLineOpacity))
         {
-            context.DrawGeometry(null, new Pen(new SolidColorBrush(centerColor), 1.2), centerLine);
+            context.DrawGeometry(null, centerPen, centerLine);
         }
     }
 
@@ -298,14 +370,39 @@ public sealed class VoiceWaveformControl : Control
     {
         var driftX = 0.5 + Math.Sin(_phase * 0.09) * 0.055;
         var driftY = 0.5 + Math.Cos(_phase * 0.075) * 0.045;
-        var shell = new RadialGradientBrush
+        var shell = _isDark ? _darkOrbShellBrush : _lightOrbShellBrush;
+        shell.Center = new RelativePoint(driftX, driftY, RelativeUnit.Relative);
+        shell.GradientOrigin = new RelativePoint(driftX - 0.08, driftY - 0.07, RelativeUnit.Relative);
+
+        using (context.PushOpacity(opacity))
         {
-            Center = new RelativePoint(driftX, driftY, RelativeUnit.Relative),
-            GradientOrigin = new RelativePoint(
-                driftX - 0.08,
-                driftY - 0.07,
-                RelativeUnit.Relative),
-            GradientStops = _isDark
+            context.DrawEllipse(shell, null, orbRect);
+        }
+    }
+
+    private void DrawOrbEdge(DrawingContext context, Rect orbRect, double opacity)
+    {
+        var outerBrush = _isDark ? _darkOuterEdgeBrush : _lightOuterEdgeBrush;
+        var innerBrush = _isDark ? _darkInnerEdgeBrush : _lightInnerEdgeBrush;
+        var outerPen = _isDark ? _darkOuterEdgePen : _lightOuterEdgePen;
+        var innerPen = _isDark ? _darkInnerEdgePen : _lightInnerEdgePen;
+        var outerAngleDeg = (_phase * 11.5) % 360;
+        var innerAngleDeg = (-_phase * 8.2) % 360;
+        outerBrush.Angle = outerAngleDeg;
+        innerBrush.Angle = innerAngleDeg;
+
+        using (context.PushOpacity(opacity))
+        {
+            context.DrawEllipse(null, outerPen, orbRect.Inflate(-0.7));
+            context.DrawEllipse(null, innerPen, orbRect.Inflate(-2.5));
+        }
+    }
+
+    private static RadialGradientBrush CreateOrbShellBrush(bool isDark)
+    {
+        return new RadialGradientBrush
+        {
+            GradientStops = isDark
                 ? new GradientStops
                 {
                     new(Color.FromArgb(54, 82, 207, 244), 0),
@@ -321,91 +418,29 @@ public sealed class VoiceWaveformControl : Control
                     new(Color.FromArgb(12, 30, 51, 86), 1)
                 }
         };
-
-        using (context.PushOpacity(opacity))
-        {
-            context.DrawEllipse(shell, null, orbRect);
-        }
     }
 
-    private void DrawOrbEdge(DrawingContext context, Rect orbRect, double opacity)
+    private static ConicGradientBrush CreateEdgeConicBrush(bool isDark, bool isOuterBand)
     {
-        var center = orbRect.Center;
-        var radius = orbRect.Width / 2;
-        const int segmentCount = 24;
-        for (var band = 0; band < 2; band++)
+        var maxAlpha = isOuterBand ? (byte)32 : (byte)10;
+        var midAlpha = isOuterBand ? (byte)14 : (byte)4;
+        var minAlpha = isOuterBand ? (byte)2 : (byte)1;
+        var c1 = isDark ? Color.FromRgb(91, 192, 255) : Color.FromRgb(47, 128, 181);
+        var c2 = isDark ? Color.FromRgb(155, 129, 255) : Color.FromRgb(115, 78, 203);
+
+        return new ConicGradientBrush
         {
-            var bandRadius = radius - (band == 0 ? 0.7 : 2.5);
-            var bandWidth = band == 0 ? 0.85 : 2.0;
-            var minimumAlpha = band == 0 ? 1.5 : 0.5;
-            var maximumAlpha = band == 0 ? 30 : 8;
-            for (var segment = 0; segment < segmentCount; segment++)
+            Center = RelativePoint.Center,
+            GradientStops = new GradientStops
             {
-                var startAngle = segment * Math.PI * 2 / segmentCount - 0.018;
-                var endAngle = (segment + 1) * Math.PI * 2 / segmentCount + 0.018;
-                var middleAngle = (startAngle + endAngle) * 0.5;
-                var edgeSignal = 0.5 +
-                                 Math.Sin(middleAngle * 2.1 + _phase * 0.16) * 0.34 +
-                                 Math.Sin(middleAngle * 4.7 - _phase * 0.11) * 0.16;
-                var visibility = SmoothStep(0.16, 0.92, Math.Clamp(edgeSignal, 0, 1));
-                var alpha = (byte)Math.Clamp(
-                    Math.Round(opacity * Lerp(minimumAlpha, maximumAlpha, visibility)),
-                    0,
-                    255);
-                if (alpha == 0)
-                {
-                    continue;
-                }
-
-                var hueMix = (Math.Sin(middleAngle + _phase * 0.07) + 1) * 0.5;
-                var edgeColor = _isDark
-                    ? Color.FromArgb(
-                        alpha,
-                        (byte)Math.Round(Lerp(91, 155, hueMix)),
-                        (byte)Math.Round(Lerp(192, 129, hueMix)),
-                        255)
-                    : Color.FromArgb(
-                        alpha,
-                        (byte)Math.Round(Lerp(47, 115, hueMix)),
-                        (byte)Math.Round(Lerp(128, 78, hueMix)),
-                        (byte)Math.Round(Lerp(181, 203, hueMix)));
-                var geometry = CreateArcSegmentGeometry(
-                    center,
-                    bandRadius,
-                    startAngle,
-                    endAngle);
-                context.DrawGeometry(
-                    null,
-                    new Pen(new SolidColorBrush(edgeColor), bandWidth),
-                    geometry);
+                new(Color.FromArgb(maxAlpha, c1.R, c1.G, c1.B), 0.0),
+                new(Color.FromArgb(midAlpha, c2.R, c2.G, c2.B), 0.2),
+                new(Color.FromArgb(minAlpha, c1.R, c1.G, c1.B), 0.42),
+                new(Color.FromArgb(maxAlpha, c2.R, c2.G, c2.B), 0.62),
+                new(Color.FromArgb(midAlpha, c1.R, c1.G, c1.B), 0.82),
+                new(Color.FromArgb(maxAlpha, c1.R, c1.G, c1.B), 1.0)
             }
-        }
-    }
-
-    private static StreamGeometry CreateArcSegmentGeometry(
-        Point center,
-        double radius,
-        double startAngle,
-        double endAngle)
-    {
-        const int subdivisionCount = 5;
-        var geometry = new StreamGeometry();
-        using var builder = geometry.Open();
-        builder.BeginFigure(
-            new Point(
-                center.X + Math.Cos(startAngle) * radius,
-                center.Y + Math.Sin(startAngle) * radius),
-            false);
-        for (var subdivision = 1; subdivision <= subdivisionCount; subdivision++)
-        {
-            var progress = subdivision / (double)subdivisionCount;
-            var angle = Lerp(startAngle, endAngle, progress);
-            builder.LineTo(new Point(
-                center.X + Math.Cos(angle) * radius,
-                center.Y + Math.Sin(angle) * radius));
-        }
-
-        return geometry;
+        };
     }
 
     private void SetState(VisualState state)
@@ -423,6 +458,7 @@ public sealed class VoiceWaveformControl : Control
             _morphVelocity = 0;
         }
 
+        UpdateTimerRunningState();
         InvalidateVisual();
     }
 
@@ -463,7 +499,44 @@ public sealed class VoiceWaveformControl : Control
             ? 0.075
             : _audioLevel > _smoothedLevel ? AttackSmoothing : ReleaseSmoothing;
         _smoothedLevel += (_audioLevel - _smoothedLevel) * smoothing;
+        if (Math.Abs(_audioLevel - _smoothedLevel) < LevelEpsilon && _reduceMotion)
+        {
+            _smoothedLevel = _audioLevel;
+        }
+
         InvalidateVisual();
+        UpdateTimerRunningState();
+    }
+
+    private void UpdateTimerRunningState()
+    {
+        if (!_isAttached)
+        {
+            _timer.Stop();
+            return;
+        }
+
+        var morphTarget = _state == VisualState.UserPaused ? 1d : 0d;
+        var shouldRun = ShouldKeepTimerRunning(
+            _reduceMotion,
+            _state == VisualState.Listening,
+            _audioLevel,
+            _smoothedLevel,
+            _morphProgress,
+            morphTarget,
+            _morphVelocity);
+        if (shouldRun)
+        {
+            if (!_timer.IsEnabled)
+            {
+                _lastTickTimestamp = Stopwatch.GetTimestamp();
+                _timer.Start();
+            }
+        }
+        else
+        {
+            _timer.Stop();
+        }
     }
 
     private void SnapMotionIfNeeded()
@@ -487,6 +560,7 @@ public sealed class VoiceWaveformControl : Control
 
         _reduceMotion = reduceMotion;
         SnapMotionIfNeeded();
+        UpdateTimerRunningState();
     }
 
     private static void UpdateCriticalSpring(

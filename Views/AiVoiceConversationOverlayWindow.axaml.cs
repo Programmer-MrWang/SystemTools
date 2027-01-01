@@ -22,6 +22,14 @@ public partial class AiVoiceConversationOverlayWindow : Window
 {
     private const double HeightSpringAngularFrequency = 18;
     private const double MainWindowCornerRadiusOffset = 20;
+    private const double ScreenMarginDip = 12;
+
+    internal readonly record struct OverlayLayoutResult(
+        PixelPoint Position,
+        double Width,
+        double Height,
+        bool ExpandUpward,
+        double MaxHeightDip);
 
     private bool _allowClose;
     private bool _exitAnimationStarted;
@@ -50,11 +58,13 @@ public partial class AiVoiceConversationOverlayWindow : Window
     private int _appearanceStyle;
     */
     private double _defaultExpandedHeight;
+    private double _expandedWidth;
     private double _transcriptHeightDelta;
     private double _approvalHeightDelta;
     private double _targetHeight;
     private double _heightVelocity;
     private long _heightAnimationTimestamp;
+    private int _targetY;
 
     public AiVoiceConversationOverlayWindow()
         : this(
@@ -95,7 +105,9 @@ public partial class AiVoiceConversationOverlayWindow : Window
         _initialWidth = Width;
         _initialHeight = Height;
         _defaultExpandedHeight = Height;
+        _expandedWidth = Width;
         _targetHeight = Height;
+        _targetY = Position.Y;
         Topmost = true;
         _cornerRadius = Math.Max(0, cornerRadius) + MainWindowCornerRadiusOffset;
         /*
@@ -273,6 +285,90 @@ public partial class AiVoiceConversationOverlayWindow : Window
         return completion.Task;
     }
 
+    internal static OverlayLayoutResult CalculateOverlayLayout(
+        PixelPoint anchorPosition,
+        double anchorWidthDip,
+        double anchorHeightDip,
+        double desiredWidthDip,
+        double desiredHeightDip,
+        PixelRect workingArea,
+        double scaling,
+        double marginDip = ScreenMarginDip)
+    {
+        var safeScaling = Math.Max(0.1, double.IsFinite(scaling) ? scaling : 1.0);
+        var safeAnchorW = Math.Max(1, anchorWidthDip);
+        var safeAnchorH = Math.Max(1, anchorHeightDip);
+        var workWidthDip = Math.Max(safeAnchorW, workingArea.Width / safeScaling);
+        var workHeightDip = Math.Max(safeAnchorH, workingArea.Height / safeScaling);
+        var maxAllowedHeightDip = Math.Max(safeAnchorH, workHeightDip - marginDip * 2);
+        var maxAllowedWidthDip = Math.Max(safeAnchorW, workWidthDip - marginDip * 2);
+
+        var finalWidthDip = Math.Clamp(desiredWidthDip, 1, maxAllowedWidthDip);
+        var finalHeightDip = Math.Clamp(desiredHeightDip, 1, maxAllowedHeightDip);
+
+        var widthPx = (int)Math.Round(finalWidthDip * safeScaling);
+        var heightPx = (int)Math.Round(finalHeightDip * safeScaling);
+        var anchorWidthPx = (int)Math.Round(safeAnchorW * safeScaling);
+        var anchorHeightPx = (int)Math.Round(safeAnchorH * safeScaling);
+        var marginPx = (int)Math.Round(marginDip * safeScaling);
+
+        // Horizontal: center using physical pixels to prevent high-DPI offset drift.
+        var rawX = anchorPosition.X - (widthPx - anchorWidthPx) / 2;
+        var minX = workingArea.X + marginPx;
+        var maxX = Math.Max(minX, workingArea.Right - widthPx - marginPx);
+        var finalX = Math.Clamp(rawX, minX, maxX);
+
+        // Vertical: expand downward when room permits; otherwise anchor bottom edge and grow upward.
+        var minY = workingArea.Y + marginPx;
+        var maxBottom = workingArea.Bottom - marginPx;
+        var expandUpward = anchorPosition.Y + heightPx > maxBottom &&
+                           (anchorPosition.Y + anchorHeightPx - minY) > (maxBottom - anchorPosition.Y);
+        int finalY;
+        if (expandUpward)
+        {
+            var anchorBottom = anchorPosition.Y + anchorHeightPx;
+            finalY = Math.Max(minY, anchorBottom - heightPx);
+        }
+        else
+        {
+            finalY = anchorPosition.Y;
+            if (finalY + heightPx > maxBottom)
+            {
+                finalY = Math.Max(minY, maxBottom - heightPx);
+            }
+        }
+
+        return new OverlayLayoutResult(
+            new PixelPoint(finalX, finalY),
+            finalWidthDip,
+            finalHeightDip,
+            expandUpward,
+            maxAllowedHeightDip);
+    }
+
+    private OverlayLayoutResult ComputeLayoutForSize(double desiredWidthDip, double desiredHeightDip)
+    {
+        var scaling = Math.Max(0.1, RenderScaling);
+        var screen = Screens.ScreenFromPoint(_initialPosition)
+                     ?? Screens.ScreenFromWindow(this)
+                     ?? Screens.Primary;
+        var workingArea = screen?.WorkingArea
+                          ?? new PixelRect(
+                              _initialPosition.X - 400,
+                              _initialPosition.Y - 400,
+                              Math.Max(1920, (int)Math.Round(desiredWidthDip * scaling) + 200),
+                              Math.Max(1080, (int)Math.Round(desiredHeightDip * scaling) + 200));
+
+        return CalculateOverlayLayout(
+            _initialPosition,
+            _initialWidth,
+            _initialHeight,
+            desiredWidthDip,
+            desiredHeightDip,
+            workingArea,
+            scaling);
+    }
+
     /// <summary>
     /// Starts at the captured host size, then materializes the larger listening
     /// surface around its center so the overlay never jumps away from its source.
@@ -283,20 +379,19 @@ public partial class AiVoiceConversationOverlayWindow : Window
         var startHeight = Math.Max(1, Height);
         var widthDelta = Math.Clamp(startWidth * 0.055, 56, 96);
         var heightDelta = Math.Clamp(startHeight * 0.17, 108, 184);
-        var targetWidth = startWidth + widthDelta;
-        var targetHeight = startHeight + heightDelta;
         var startPosition = Position;
-        var targetPosition = new PixelPoint(
-            startPosition.X - (int)Math.Round(widthDelta / 2),
-            startPosition.Y);
-        _defaultExpandedHeight = targetHeight;
-        _targetHeight = targetHeight + CurrentContentHeightDelta;
+        var entranceLayout = ComputeLayoutForSize(startWidth + widthDelta, startHeight + heightDelta);
+        _expandedWidth = entranceLayout.Width;
+        _defaultExpandedHeight = entranceLayout.Height;
+        var finalLayout = ComputeLayoutForSize(_expandedWidth, _defaultExpandedHeight + CurrentContentHeightDelta);
+        _targetHeight = finalLayout.Height;
+        _targetY = finalLayout.Position.Y;
 
         if (SystemMotionPreferences.ShouldReduceMotion())
         {
-            Width = targetWidth;
-            Height = _targetHeight;
-            Position = targetPosition;
+            Width = finalLayout.Width;
+            Height = finalLayout.Height;
+            Position = finalLayout.Position;
             return;
         }
 
@@ -313,11 +408,11 @@ public partial class AiVoiceConversationOverlayWindow : Window
 
                 var progress = frame / 22d;
                 var eased = 1 - Math.Pow(1 - progress, 3);
-                Width = startWidth + (targetWidth - startWidth) * eased;
-                Height = startHeight + (targetHeight - startHeight) * eased;
+                Width = startWidth + (entranceLayout.Width - startWidth) * eased;
+                Height = startHeight + (entranceLayout.Height - startHeight) * eased;
                 Position = new PixelPoint(
-                    startPosition.X + (int)Math.Round((targetPosition.X - startPosition.X) * eased),
-                    startPosition.Y + (int)Math.Round((targetPosition.Y - startPosition.Y) * eased));
+                    startPosition.X + (int)Math.Round((entranceLayout.Position.X - startPosition.X) * eased),
+                    startPosition.Y + (int)Math.Round((entranceLayout.Position.Y - startPosition.Y) * eased));
                 await Task.Delay(8);
             }
 
@@ -326,9 +421,9 @@ public partial class AiVoiceConversationOverlayWindow : Window
                 return;
             }
 
-            Width = targetWidth;
-            Height = targetHeight;
-            Position = targetPosition;
+            Width = entranceLayout.Width;
+            Height = entranceLayout.Height;
+            Position = entranceLayout.Position;
         }
         catch (InvalidOperationException)
         {
@@ -413,7 +508,7 @@ public partial class AiVoiceConversationOverlayWindow : Window
                 Height = startHeight + (_initialHeight - startHeight) * eased;
                 Position = new PixelPoint(
                     startPosition.X + (int)Math.Round((_initialPosition.X - startPosition.X) * eased),
-                    _initialPosition.Y);
+                    startPosition.Y + (int)Math.Round((_initialPosition.Y - startPosition.Y) * eased));
                 await Task.Delay(8);
             }
         }
@@ -509,10 +604,16 @@ public partial class AiVoiceConversationOverlayWindow : Window
                 layoutWidth = Width;
             }
 
+            var maxWindowHeight = ComputeLayoutForSize(_expandedWidth, _defaultExpandedHeight).MaxHeightDip;
+            ApprovalDetailsScrollViewer.MaxHeight = Math.Clamp(
+                maxWindowHeight - 240,
+                80,
+                260);
             var contentWidth = Math.Max(1, layoutWidth - RootBorder.Padding.Left - RootBorder.Padding.Right);
             ApprovalContent.Measure(new Size(contentWidth, double.PositiveInfinity));
-            var requiredHeight = ApprovalContent.DesiredSize.Height +
-                                 RootBorder.Padding.Top + RootBorder.Padding.Bottom;
+            var requiredHeight = Math.Min(
+                maxWindowHeight,
+                ApprovalContent.DesiredSize.Height + RootBorder.Padding.Top + RootBorder.Padding.Bottom);
             _approvalHeightDelta = Math.Max(
                 0,
                 Math.Ceiling(requiredHeight - _defaultExpandedHeight));
@@ -567,17 +668,25 @@ public partial class AiVoiceConversationOverlayWindow : Window
             return;
         }
 
-        _targetHeight = Math.Max(1, targetHeight);
+        var layout = ComputeLayoutForSize(_expandedWidth, Math.Max(1, targetHeight));
+        _targetHeight = layout.Height;
+        _targetY = layout.Position.Y;
         if (SystemMotionPreferences.ShouldReduceMotion())
         {
+            Width = layout.Width;
             Height = _targetHeight;
+            Position = layout.Position;
             StopHeightAnimation();
             return;
         }
 
-        if (Math.Abs(Height - _targetHeight) < 0.25 && Math.Abs(_heightVelocity) < 1)
+        if (Math.Abs(Height - _targetHeight) < 0.25 &&
+            Math.Abs(Position.Y - _targetY) <= 1 &&
+            Math.Abs(_heightVelocity) < 1)
         {
+            Width = layout.Width;
             Height = _targetHeight;
+            Position = layout.Position;
             StopHeightAnimation();
             return;
         }
@@ -610,11 +719,16 @@ public partial class AiVoiceConversationOverlayWindow : Window
         var decay = Math.Exp(-HeightSpringAngularFrequency * deltaTime);
         var nextDisplacement = (displacement + springTerm * deltaTime) * decay;
         _heightVelocity = (_heightVelocity - HeightSpringAngularFrequency * springTerm * deltaTime) * decay;
-        Height = Math.Max(1, _targetHeight + nextDisplacement);
+        var nextHeight = Math.Max(1, _targetHeight + nextDisplacement);
+        Height = nextHeight;
+
+        var layout = ComputeLayoutForSize(_expandedWidth, nextHeight);
+        Position = new PixelPoint(Position.X, layout.Position.Y);
 
         if (Math.Abs(Height - _targetHeight) < 0.25 && Math.Abs(_heightVelocity) < 1)
         {
             Height = _targetHeight;
+            Position = new PixelPoint(Position.X, _targetY);
             StopHeightAnimation();
         }
     }

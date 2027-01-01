@@ -369,6 +369,43 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
         }
     }
 
+    private async void TestAiConnectionButton_OnClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(Config.AiModel))
+        {
+            await ShowAiMessageAsync("无法测试连接", "请先选择或手动输入模型 ID。");
+            return;
+        }
+
+        var originalContent = button.Content;
+        button.IsEnabled = false;
+        button.Content = "测试中...";
+
+        try
+        {
+            GlobalConstants.MainConfig?.Save();
+            var service = IAppHost.GetService<IOpenAiCompatibleService>();
+            var result = await service.TestConnectionAsync(Config.AiModel);
+            await ShowAiMessageAsync(
+                "连接成功",
+                $"模型：{result.Model}\n耗时：{result.ElapsedMilliseconds} ms\n回复预览：{result.ReplyPreview}");
+        }
+        catch (Exception ex)
+        {
+            await ShowAiMessageAsync("连接失败", ex.Message);
+        }
+        finally
+        {
+            button.Content = originalContent;
+            button.IsEnabled = Config.EnableAiService;
+        }
+    }
+
     private static async Task ShowAiMessageAsync(string title, string message)
     {
         var dialog = new FAContentDialog

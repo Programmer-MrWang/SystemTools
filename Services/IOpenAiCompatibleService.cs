@@ -43,9 +43,18 @@ public sealed record AiChatStreamUpdate(
     AiChatCompletionResult? Completion = null,
     bool IsReasoning = false);
 
+public sealed record AiConnectionTestResult(
+    string Model,
+    long ElapsedMilliseconds,
+    string ReplyPreview);
+
 public interface IOpenAiCompatibleService
 {
     Task<IReadOnlyList<string>> GetModelsAsync(CancellationToken cancellationToken = default);
+
+    Task<AiConnectionTestResult> TestConnectionAsync(
+        string? model = null,
+        CancellationToken cancellationToken = default);
 
     Task<AiChatCompletionResult> CompleteChatAsync(
         IReadOnlyList<AiChatMessage> messages,

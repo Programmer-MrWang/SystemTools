@@ -1,0 +1,447 @@
+<UserControl x:Class="SystemTools.Controls.AiChatWorkspaceControl"
+             xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ci="http://classisland.tech/schemas/xaml/core"
+             xmlns:controls="clr-namespace:SystemTools.Controls"
+             xmlns:helpers="clr-namespace:ClassIsland.Core.Helpers;assembly=ClassIsland.Core"
+             xmlns:mdxaml="https://github.com/whistyun/Markdown.Avalonia"
+             x:CompileBindings="False">
+    <UserControl.Styles>
+        <Style Selector="Border.ai-assistant-bubble">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+        </Style>
+        <Style Selector="Border.ai-assistant-bubble TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+        </Style>
+        <Style Selector="Border.ai-assistant-bubble SelectableTextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+        </Style>
+        <Style Selector="Border.ai-assistant-bubble Button">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+        </Style>
+        <Style Selector="Border.ai-composer-card">
+            <Setter Property="Background" Value="{DynamicResource ControlFillColorDefaultBrush}" />
+        </Style>
+        <Style Selector="Border.ai-composer-card TextBox">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+        </Style>
+        <Style Selector="Border.ai-composer-card ci|FluentIcon">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+        </Style>
+        <Style Selector="Border.ai-composer-card Button.ai-composer-btn">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+        </Style>
+        <Style Selector="Border.ai-composer-card TextBlock.ai-composer-fg">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+        </Style>
+        <Style Selector="Border.ai-composer-card TextBlock.ai-composer-model">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
+        </Style>
+        <Style Selector=":is(controls|AiChatWorkspaceControl).floating Border.ai-assistant-bubble">
+            <Setter Property="Background" Value="{DynamicResource AiChatSurfaceBrush}" />
+        </Style>
+        <Style Selector=":is(controls|AiChatWorkspaceControl).floating Border.ai-assistant-bubble TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource AiChatSurfaceForegroundBrush}" />
+        </Style>
+        <Style Selector=":is(controls|AiChatWorkspaceControl).floating Border.ai-assistant-bubble SelectableTextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource AiChatSurfaceForegroundBrush}" />
+        </Style>
+        <Style Selector=":is(controls|AiChatWorkspaceControl).floating Border.ai-assistant-bubble Button">
+            <Setter Property="Foreground" Value="{DynamicResource AiChatSurfaceForegroundBrush}" />
+        </Style>
+        <Style Selector=":is(controls|AiChatWorkspaceControl).floating Border.ai-composer-card">
+            <Setter Property="Background" Value="{DynamicResource AiChatSurfaceBrush}" />
+        </Style>
+        <Style Selector=":is(controls|AiChatWorkspaceControl).floating Border.ai-composer-card TextBox">
+            <Setter Property="Foreground" Value="{DynamicResource AiChatSurfaceForegroundBrush}" />
+        </Style>
+        <Style Selector=":is(controls|AiChatWorkspaceControl).floating Border.ai-composer-card ci|FluentIcon">
+            <Setter Property="Foreground" Value="{DynamicResource AiChatSurfaceForegroundBrush}" />
+        </Style>
+        <Style Selector=":is(controls|AiChatWorkspaceControl).floating Border.ai-composer-card Button.ai-composer-btn">
+            <Setter Property="Foreground" Value="{DynamicResource AiChatSurfaceForegroundBrush}" />
+        </Style>
+        <Style Selector=":is(controls|AiChatWorkspaceControl).floating Border.ai-composer-card TextBlock.ai-composer-fg">
+            <Setter Property="Foreground" Value="{DynamicResource AiChatSurfaceForegroundBrush}" />
+        </Style>
+        <Style Selector=":is(controls|AiChatWorkspaceControl).floating Border.ai-composer-card TextBlock.ai-composer-model">
+            <Setter Property="Foreground" Value="{DynamicResource AiChatSurfaceForegroundBrush}" />
+        </Style>
+        <Style Selector="Button.ai-voice-btn">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+        </Style>
+        <Style Selector=":is(controls|AiChatWorkspaceControl).floating Button.ai-voice-btn">
+            <Setter Property="Foreground" Value="{DynamicResource AiChatSurfaceForegroundBrush}" />
+        </Style>
+        <Style Selector="Button.ai-voice-btn[Tag=True]">
+            <Setter Property="Foreground" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+        </Style>
+    </UserControl.Styles>
+    <Grid RowDefinitions="*,Auto,Auto,Auto"
+          DragDrop.AllowDrop="True"
+          DragDrop.DragEnter="Workspace_OnDragEnter"
+          DragDrop.DragOver="Workspace_OnDragEnter"
+          DragDrop.DragLeave="Workspace_OnDragLeave"
+          DragDrop.Drop="Workspace_OnDrop">
+        <Grid Grid.Row="0">
+            <ScrollViewer x:Name="MessageScrollViewer"
+                          HorizontalScrollBarVisibility="Disabled"
+                          VerticalScrollBarVisibility="Auto"
+                          Loaded="MessageScrollViewer_OnLoaded"
+                          ScrollChanged="MessageScrollViewer_OnScrollChanged">
+                <ItemsControl ItemsSource="{Binding SelectedConversation.Messages}" Margin="8,8,8,16">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Grid Margin="0,5">
+                                <StackPanel IsVisible="{Binding IsUser}"
+                                            HorizontalAlignment="Right"
+                                            MaxWidth="720"
+                                            Spacing="2">
+                                    <Border Padding="12,9"
+                                            CornerRadius="6"
+                                            Background="{DynamicResource AccentFillColorSecondaryBrush}">
+                                        <StackPanel Spacing="5">
+                                            <ItemsControl ItemsSource="{Binding Attachments}"
+                                                          IsVisible="{Binding HasAttachments}">
+                                                <ItemsControl.ItemsPanel>
+                                                    <ItemsPanelTemplate>
+                                                        <WrapPanel Orientation="Horizontal" />
+                                                    </ItemsPanelTemplate>
+                                                </ItemsControl.ItemsPanel>
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Border Margin="0,0,6,6"
+                                                                Padding="6"
+                                                                CornerRadius="4"
+                                                                BorderThickness="1"
+                                                                BorderBrush="{DynamicResource TextOnAccentFillColorSecondaryBrush}">
+                                                            <Grid Width="180" ColumnDefinitions="Auto,*">
+                                                                <Border Width="52"
+                                                                        Height="52"
+                                                                        CornerRadius="3"
+                                                                        ClipToBounds="True"
+                                                                        IsVisible="{Binding IsImage}">
+                                                                    <Image Source="{Binding Thumbnail}"
+                                                                           Stretch="UniformToFill" />
+                                                                </Border>
+                                                                <ci:FluentIcon Width="52"
+                                                                               Height="52"
+                                                                               Glyph="&#xE8A5;"
+                                                                               FontSize="24"
+                                                                               HorizontalAlignment="Center"
+                                                                               VerticalAlignment="Center"
+                                                                               Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}"
+                                                                               IsVisible="{Binding IsFile}" />
+                                                                <StackPanel Grid.Column="1"
+                                                                            Margin="8,0,0,0"
+                                                                            VerticalAlignment="Center">
+                                                                    <TextBlock Text="{Binding FileName}"
+                                                                               MaxLines="2"
+                                                                               TextWrapping="Wrap"
+                                                                               TextTrimming="CharacterEllipsis"
+                                                                               Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}" />
+                                                                    <TextBlock Text="{Binding DetailText}"
+                                                                               FontSize="11"
+                                                                               Foreground="{DynamicResource TextOnAccentFillColorSecondaryBrush}" />
+                                                                </StackPanel>
+                                                            </Grid>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                            <TextBlock Text="{Binding Content}"
+                                                       IsVisible="{Binding IsNotEditing}"
+                                                       TextWrapping="Wrap"
+                                                       Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}" />
+                                            <TextBox MinWidth="260"
+                                                     MaxWidth="680"
+                                                     MinHeight="52"
+                                                     MaxHeight="180"
+                                                     AcceptsReturn="True"
+                                                     TextWrapping="Wrap"
+                                                     Background="Transparent"
+                                                     BorderThickness="0"
+                                                     Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}"
+                                                     IsVisible="{Binding IsEditing}"
+                                                     Text="{Binding DraftContent, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                     KeyDown="EditedMessageInput_OnKeyDown" />
+                                        </StackPanel>
+                                    </Border>
+                                    <StackPanel Orientation="Horizontal"
+                                                HorizontalAlignment="Right"
+                                                Spacing="2">
+                                        <Button Width="30"
+                                                Height="30"
+                                                Padding="0"
+                                                IsVisible="{Binding IsNotEditing}"
+                                                Content="{ci:FluentIcon &#xE58B;}"
+                                                CommandParameter="{Binding}"
+                                                ToolTip.Tip="复制"
+                                                Theme="{StaticResource TransparentButton}"
+                                                Click="CopyMessageButton_OnClick" />
+                                        <Button Width="30"
+                                                Height="30"
+                                                Padding="0"
+                                                IsVisible="{Binding IsNotEditing}"
+                                                Content="{ci:FluentIcon &#xECA7;}"
+                                                CommandParameter="{Binding}"
+                                                ToolTip.Tip="修改"
+                                                Theme="{StaticResource TransparentButton}"
+                                                Click="EditMessageButton_OnClick" />
+                                        <Button Width="30"
+                                                Height="30"
+                                                Padding="0"
+                                                IsVisible="{Binding IsEditing}"
+                                                Content="{ci:FluentIcon &#xECA7;}"
+                                                CommandParameter="{Binding}"
+                                                ToolTip.Tip="保存并重新回答"
+                                                Theme="{StaticResource TransparentButton}"
+                                                Click="ConfirmEditMessageButton_OnClick" />
+                                        <Button Width="30"
+                                                Height="30"
+                                                Padding="0"
+                                                IsVisible="{Binding IsEditing}"
+                                                Content="{ci:FluentIcon &#xEC9F;}"
+                                                CommandParameter="{Binding}"
+                                                ToolTip.Tip="取消修改"
+                                                Theme="{StaticResource TransparentButton}"
+                                                Click="CancelEditMessageButton_OnClick" />
+                                    </StackPanel>
+                                </StackPanel>
+
+                                <Border Classes="ai-assistant-bubble"
+                                        IsVisible="{Binding IsAssistant}"
+                                        HorizontalAlignment="Stretch"
+                                        Padding="14,10"
+                                        CornerRadius="6">
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="AI"
+                                                   FontSize="12"
+                                                   FontWeight="SemiBold"
+                                                   Opacity="0.78" />
+                                        <TextBlock Text="{Binding ActivityText}"
+                                                   FontSize="12"
+                                                   TextWrapping="Wrap"
+                                                   Opacity="0.78"
+                                                   IsVisible="{Binding HasActivityText}" />
+                                        <mdxaml:MarkdownScrollViewer Markdown="{Binding Content}"
+                                                                       Engine="{x:Static helpers:MarkdownConvertHelper.Engine}"
+                                                                       Margin="0" />
+                                        <ProgressBar Height="2"
+                                                     IsIndeterminate="True"
+                                                     IsVisible="{Binding IsStreaming}" />
+                                        <StackPanel Orientation="Horizontal"
+                                                    HorizontalAlignment="Left"
+                                                    Spacing="2"
+                                                    IsVisible="{Binding CanShowAssistantActions}">
+                                            <Button Width="30"
+                                                    Height="30"
+                                                    Padding="0"
+                                                    Content="{ci:FluentIcon &#xE58B;}"
+                                                    CommandParameter="{Binding}"
+                                                    ToolTip.Tip="复制"
+                                                    Theme="{StaticResource TransparentButton}"
+                                                    Click="CopyMessageButton_OnClick" />
+                                            <Button Width="30"
+                                                    Height="30"
+                                                    Padding="0"
+                                                    Content="{ci:FluentIcon &#xE0B5;}"
+                                                    CommandParameter="{Binding}"
+                                                    ToolTip.Tip="再试一次"
+                                                    Theme="{StaticResource TransparentButton}"
+                                                    Click="RetryMessageButton_OnClick" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+
+            <StackPanel IsVisible="{Binding !HasMessages}"
+                        IsHitTestVisible="False"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        Spacing="6">
+                <ci:FluentIcon Glyph="&#xEFFF;"
+                               FontSize="32"
+                               HorizontalAlignment="Center"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                <TextBlock Text="开始一段新对话"
+                           FontSize="16"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+            </StackPanel>
+        </Grid>
+
+        <TextBlock Grid.Row="1"
+                   Margin="12,0,12,6"
+                   Text="{Binding StatusText}"
+                   IsVisible="{Binding HasStatus}"
+                   TextWrapping="Wrap"
+                   Foreground="{DynamicResource SystemFillColorCriticalBrush}" />
+
+        <Border Classes="ai-composer-card"
+                Grid.Row="2"
+                Margin="8,0,8,8"
+                Padding="10,8"
+                CornerRadius="6"
+                BorderThickness="1"
+                BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
+            <Grid RowDefinitions="Auto,*,Auto">
+                <ScrollViewer MaxHeight="116"
+                              Margin="0,0,0,6"
+                              HorizontalScrollBarVisibility="Disabled"
+                              VerticalScrollBarVisibility="Auto"
+                              IsEnabled="{Binding CanModifyAttachments}"
+                              IsVisible="{Binding HasPendingAttachments}">
+                    <ItemsControl ItemsSource="{Binding PendingAttachments}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <WrapPanel Orientation="Horizontal" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Margin="0,0,6,6"
+                                        Padding="6"
+                                        CornerRadius="4"
+                                        BorderThickness="1"
+                                        BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
+                                    <Grid Width="190" ColumnDefinitions="Auto,*,Auto">
+                                        <Border Width="44"
+                                                Height="44"
+                                                CornerRadius="3"
+                                                ClipToBounds="True"
+                                                IsVisible="{Binding IsImage}">
+                                            <Image Source="{Binding Thumbnail}"
+                                                   Stretch="UniformToFill" />
+                                        </Border>
+                                        <ci:FluentIcon Width="44"
+                                                       Height="44"
+                                                       Glyph="&#xE8A5;"
+                                                       FontSize="22"
+                                                       HorizontalAlignment="Center"
+                                                       VerticalAlignment="Center"
+                                                       IsVisible="{Binding IsFile}" />
+                                        <StackPanel Grid.Column="1"
+                                                    Margin="7,0,4,0"
+                                                    VerticalAlignment="Center">
+                                            <TextBlock Classes="ai-composer-fg"
+                                                       Text="{Binding FileName}"
+                                                       MaxLines="1"
+                                                       TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding DetailText}"
+                                                       FontSize="11"
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                        </StackPanel>
+                                        <Button Classes="ai-composer-btn"
+                                                Grid.Column="2"
+                                                Width="28"
+                                                Height="28"
+                                                Padding="0"
+                                                Content="{ci:FluentIcon &#xE670;}"
+                                                CommandParameter="{Binding}"
+                                                IsEnabled="{Binding DataContext.CanModifyAttachments, RelativeSource={RelativeSource AncestorType=controls:AiChatWorkspaceControl}}"
+                                                ToolTip.Tip="移除附件"
+                                                Theme="{StaticResource TransparentButton}"
+                                                Click="RemovePendingAttachmentButton_OnClick" />
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+
+                <TextBox x:Name="MessageInput"
+                         Grid.Row="1"
+                         MinHeight="58"
+                         MaxHeight="140"
+                         AcceptsReturn="True"
+                         TextWrapping="Wrap"
+                         Background="Transparent"
+                         BorderThickness="0"
+                         PlaceholderText="{Binding InputPlaceholder}"
+                         Text="{Binding InputText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                         KeyDown="MessageInput_OnKeyDown" />
+
+                <Grid Grid.Row="2" ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" Margin="4,6,2,0">
+                    <Button Classes="ai-composer-btn"
+                            Width="36"
+                            Height="36"
+                            Padding="0"
+                            Content="{ci:FluentIcon &#xE00C;}"
+                            ToolTip.Tip="添加文件或图片"
+                            Theme="{StaticResource TransparentButton}"
+                            IsEnabled="{Binding CanModifyAttachments}"
+                            Click="AddAttachmentButton_OnClick" />
+                    <TextBlock Classes="ai-composer-model"
+                               Grid.Column="1"
+                               Margin="4,0,0,0"
+                               Text="{Binding CurrentModelName}"
+                               VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" />
+                    <Button x:Name="ReturnToBottomButton"
+                            Classes="ai-composer-btn"
+                            Grid.Column="2"
+                            Width="36"
+                            Height="36"
+                            Padding="0"
+                            IsVisible="False"
+                            ToolTip.Tip="返回底部"
+                            Theme="{StaticResource TransparentButton}"
+                            Click="ReturnToBottomButton_OnClick">
+                        <ci:FluentIcon Glyph="&#xE09F;" FontSize="20" />
+                    </Button>
+                    <Button Classes="ai-voice-btn"
+                            Grid.Column="3"
+                            Width="36"
+                            Height="36"
+                            Margin="4,0,0,0"
+                            Padding="0"
+                            ToolTip.Tip="{Binding VoiceInputToolTip}"
+                            IsEnabled="{Binding CanToggleVoiceInput}"
+                            Click="VoiceInputButton_OnClick">
+                        <ci:FluentIcon Glyph="&#xEB80;" FontSize="20" />
+                        <Button.Tag>
+                            <Binding Path="IsVoiceInputActive" />
+                        </Button.Tag>
+                    </Button>
+                    <Button Classes="ai-composer-btn"
+                            Grid.Column="4"
+                            Width="36"
+                            Height="36"
+                            Margin="4,0,0,0"
+                            Padding="0"
+                            ToolTip.Tip="发送"
+                            IsVisible="{Binding IsNoGenerationActive}"
+                            IsEnabled="{Binding CanSend}"
+                            Click="SendButton_OnClick">
+                        <ci:FluentIcon Glyph="&#xEF11;" FontSize="20" />
+                    </Button>
+                    <Button Classes="ai-composer-btn"
+                            Grid.Column="5"
+                            Width="36"
+                            Height="36"
+                            Margin="4,0,0,0"
+                            Padding="0"
+                            Content="{ci:FluentIcon &#xEE67;}"
+                            ToolTip.Tip="停止生成"
+                            IsVisible="{Binding IsAnyGenerationActive}"
+                            IsEnabled="{Binding IsGenerating}"
+                            Click="StopButton_OnClick" />
+                </Grid>
+            </Grid>
+        </Border>
+
+        <TextBlock Grid.Row="3"
+                   Margin="8,0,8,6"
+                   HorizontalAlignment="Center"
+                   FontSize="11"
+                   Text="内容由 AI 生成，请仔细甄别"
+                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+
+        <controls:AiAttachmentDropOverlay x:Name="AttachmentDropOverlay"
+                                          Grid.RowSpan="4" />
+    </Grid>
+</UserControl>

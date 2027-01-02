@@ -20,6 +20,13 @@ internal static partial class Program
         }
         if (args is ["--block"]) { await Task.Delay(TimeSpan.FromSeconds(30)); return 0; }
 
+        await Run("SuperAutoIsland file reader rejects oversize input", async root =>
+        {
+            var file = Write(Path.Combine(root, "sample.txt"), "课表数据");
+            Check(await SystemTools.Services.Automations.ReadFileDataBlock.ReadTextAsync(file) == "课表数据", "Text mismatch.");
+            using (var writer = File.OpenWrite(file)) writer.SetLength(8 * 1024 * 1024 + 1);
+            await Throws<InvalidDataException>(() => SystemTools.Services.Automations.ReadFileDataBlock.ReadTextAsync(file));
+        });
         await Run("Per-item undo works with repeated targets and cloned action-set IDs", SnapshotTest);
         await Run("Workflow lookup survives sorting, deletion, duplicate names and older settings", LookupTest);
         await Run("Shortcut cancellation releases modifiers and clipboard failures stop typing", InputTest);

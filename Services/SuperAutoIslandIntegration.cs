@@ -62,12 +62,12 @@ public static class SuperAutoIslandIntegration
                 ("notifyOnExecute", BasicFields.Boolean("执行时提醒"))));
 
             register.AddLabel("常用按键");
-            AddAction(register, "SystemTools.EnterKey", "按下 Enter 键");
-            AddAction(register, "SystemTools.EscKey", "按下 Esc 键");
-            AddAction(register, "SystemTools.AltF4", "按下 Alt+F4");
-            AddAction(register, "SystemTools.AltTab", "按下 Alt+Tab");
-            AddAction(register, "SystemTools.CtrlZ", "按下 Ctrl+Z");
-            AddAction(register, "SystemTools.F11Key", "按下 F11 键");
+            AddAction(register, "SystemTools.EnterKey", "按下 Enter 键", NotifyFields());
+            AddAction(register, "SystemTools.EscKey", "按下 Esc 键", NotifyFields());
+            AddAction(register, "SystemTools.AltF4", "按下 Alt+F4", NotifyFields());
+            AddAction(register, "SystemTools.AltTab", "按下 Alt+Tab", NotifyFields());
+            AddAction(register, "SystemTools.CtrlZ", "按下 Ctrl+Z", NotifyFields());
+            AddAction(register, "SystemTools.F11Key", "按下 F11 键", NotifyFields());
 
             register.AddLabel("显示设置");
             AddAction(register, "SystemTools.CloneDisplay", "复制屏幕", NotifyFields());
@@ -83,7 +83,6 @@ public static class SuperAutoIslandIntegration
             register.AddLabel("电源选项");
             AddAction(register, "SystemTools.Shutdown", "计时关机", Fields(
                 ("seconds", BasicFields.Number("秒数", 60)),
-                ("showPrompt", BasicFields.Boolean("显示提示", true)),
                 ("notifyOnExecute", BasicFields.Boolean("执行时提醒"))));
             AddAction(register, "SystemTools.AdvancedShutdown", "高级计时关机", Fields(
                 ("minutes", BasicFields.Number("分钟", 2))));
@@ -97,10 +96,16 @@ public static class SuperAutoIslandIntegration
             register.AddBlock<ReadFileDataBlock>();
             AddAction(register, "SystemTools.Copy", "复制", Fields(
                 ("operationType", BasicFields.Dropdown("类型", [("文件", "文件"), ("文件夹", "文件夹")])),
+                ("conflictPolicy", BasicFields.Dropdown("同名文件处理", [
+                    ("写入后替换", "0"), ("跳过", "1"), ("保留两份", "2"), ("停止", "3")
+                ], true)),
                 ("sourcePath", BasicFields.Text("源路径")),
                 ("destinationPath", BasicFields.Text("目标路径"))));
             AddAction(register, "SystemTools.Move", "移动", Fields(
                 ("operationType", BasicFields.Dropdown("类型", [("文件", "文件"), ("文件夹", "文件夹")])),
+                ("conflictPolicy", BasicFields.Dropdown("同名文件处理", [
+                    ("写入后替换", "0"), ("跳过", "1"), ("保留两份", "2"), ("停止", "3")
+                ], true)),
                 ("sourcePath", BasicFields.Text("源路径")),
                 ("destinationPath", BasicFields.Text("目标路径"))));
             AddAction(register, "SystemTools.Delete", "删除", Fields(
@@ -211,9 +216,11 @@ public static class SuperAutoIslandIntegration
                 // 规则通常用于等待稍后启动的进程，不能限制为加载编辑器时的进程快照。
                 ("processName", BasicFields.Text("进程名"))));
             AddRule(register, "SystemTools.UsingClassPlanRule", "正在使用某课程表", Fields(
-                ("classPlanId", BasicFields.DynamicDropdown("课程表", "sai.profile.dd.classPlans"))));
+                ("classPlanId", BasicFields.DynamicDropdown("课程表", "sai.profile.dd.classPlans")),
+                ("includeTemporaryCopies", BasicFields.Boolean("同时匹配临时副本"))));
             AddRule(register, "SystemTools.UsingTimeLayoutRule", "正在使用某时间表", Fields(
-                ("timeLayoutId", BasicFields.DynamicDropdown("时间表", "sai.profile.dd.timeLayouts"))));
+                ("timeLayoutId", BasicFields.DynamicDropdown("时间表", "sai.profile.dd.timeLayouts")),
+                ("includeTemporaryCopies", BasicFields.Boolean("同时匹配临时副本"))));
             AddRule(register, "SystemTools.InTimePeriodRule", "是否在某时间段", Fields(
                 ("startTime", BasicFields.Text("开始时间", "08:00:00")),
                 ("endTime", BasicFields.Text("结束时间", "18:00:00"))));
@@ -316,7 +323,22 @@ public static class SuperAutoIslandIntegration
         return Task.FromResult(options);
     }
 
-    private static Task<List<(string, string)>> GetDeviceOptions()
+    private static readonly object DeviceLock = new();
+    private static Task<List<(string, string)>>? _deviceQuery;
+
+    private static async Task<List<(string, string)>> GetDeviceOptions()
+    {
+        Task<List<(string, string)>> query;
+        lock (DeviceLock)
+        {
+            if (_deviceQuery == null || _deviceQuery.IsCompleted) _deviceQuery = Task.Run(QueryDeviceOptions);
+            query = _deviceQuery;
+        }
+        try { return await query.WaitAsync(TimeSpan.FromSeconds(8)).ConfigureAwait(false); }
+        catch (TimeoutException) { return [("手动输入设备 ID", string.Empty)]; }
+    }
+
+    private static List<(string, string)> QueryDeviceOptions()
     {
         var options = new List<(string, string)>();
         if (OperatingSystem.IsWindows())
@@ -326,8 +348,9 @@ public static class SuperAutoIslandIntegration
                 using var searcher = new ManagementObjectSearcher(
                     "SELECT Name, PNPDeviceID FROM Win32_PnPEntity WHERE PNPDeviceID IS NOT NULL");
                 using var devices = searcher.Get();
-                foreach (var device in devices)
+                foreach (ManagementBaseObject item in devices)
                 {
+                    using var device = item;
                     var id = device["PNPDeviceID"]?.ToString();
                     if (string.IsNullOrWhiteSpace(id))
                     {
@@ -348,7 +371,7 @@ public static class SuperAutoIslandIntegration
             .DistinctBy(x => x.Item2, StringComparer.OrdinalIgnoreCase)
             .OrderBy(x => x.Item1, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
-        return Task.FromResult(EnsureDropdownNotEmpty(options, ("手动输入设备 ID", string.Empty)));
+        return EnsureDropdownNotEmpty(options, ("手动输入设备 ID", string.Empty));
     }
 
     private static List<(string, string)> EnsureDropdownNotEmpty(

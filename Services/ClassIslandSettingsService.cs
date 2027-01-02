@@ -72,6 +72,14 @@ public sealed class ClassIslandSettingsService
     /// </summary>
     public int? GetColorSource() => GetProperty<int>(ColorSourcePropertyName);
 
+    // Some 2.2 hosts expose independent accent selection, older previews do not.
+    internal bool HasIndependentWindowAccent() =>
+        GetProperty<bool>("IsMainWindowColorSourceOverrideEnabled") == true &&
+        GetProperty<int>("MainWindowColorSource") != null;
+
+    internal bool UsesNativeWallpaper() => GetColorSource() == 1 &&
+        GetSettings()?.GetType().Assembly.GetType("ClassIsland.Services.AccentPickerSession") != null;
+
     /// <summary>
     /// 把强调色写入应用设置。返回 <c>true</c> 表示设置当前已是该颜色
     /// （无论是否需要实际写入），<c>false</c> 表示属性不可用。

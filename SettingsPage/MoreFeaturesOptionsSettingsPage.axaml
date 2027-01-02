@@ -34,7 +34,7 @@
             
             <controls:FASettingsExpander IconSource="{ci:FluentIconSource &#xE9BC;}"
                                        Header="将桌面壁纸设置为主题色来源"
-                                       Description="提取当前桌面壁纸的主色调，并将其设为 ClassIsland 的主题色。更换壁纸后会自动重新提取；若在外观页手动修改主题色，本功能会自动关闭。">
+                                       Description="从壁纸提取应用主题色。已启用的主界面独立取色保持不变，宿主原生壁纸取色优先。手动更换应用主题色后将停止同步。">
                 <controls:FASettingsExpander.Footer>
                     <ToggleSwitch IsChecked="{Binding Config.WallpaperAsAccentColorSource, Mode=TwoWay}"
                                   IsCheckedChanged="WallpaperAsAccentColorToggle_OnChanged" />

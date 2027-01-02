@@ -92,6 +92,16 @@ public sealed class WallpaperAccentColorService(
         }
 
         Subscribe();
+        if (_settingsService.UsesNativeWallpaper())
+        {
+            _timer.Stop();
+            ClearStoredSnapshot();
+            _hasAppliedOnce = false;
+            _lastAppliedColor = null;
+            return;
+        }
+        if (_settingsService.HasIndependentWindowAccent())
+            _logger.LogInformation("保留主界面的独立取色设置，仅将壁纸颜色应用到应用主题。");
         _timer.Start();
         _ = RefreshAsync(ignoreTimestamp: true);
     }
@@ -130,12 +140,22 @@ public sealed class WallpaperAccentColorService(
         }
 
         // 切换壁纸后 Windows 需要一点时间写完转码图片，延后一拍再读取。
-        _ = RefreshAsync(ignoreTimestamp: true, delay: TimeSpan.FromMilliseconds(700));
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_isSubscribed && _timer.IsEnabled)
+                _ = RefreshAsync(ignoreTimestamp: true, delay: TimeSpan.FromMilliseconds(700));
+        });
     }
 
     private void OnSettingsPropertyChanged(object? sender, string propertyName)
     {
         // 关注用户（而非本服务）对主题色或其来源的改动。
+        if (propertyName is "MainWindowColorSource" or "IsMainWindowColorSourceOverrideEnabled")
+        {
+            // Independent main-window themes are owned by the host, even while
+            // the plugin is responsible for the application accent.
+            return;
+        }
         if (propertyName is not ("PrimaryColor" or "ColorSource"))
         {
             return;
@@ -161,6 +181,18 @@ public sealed class WallpaperAccentColorService(
             return;
         }
 
+        if (_settingsService.UsesNativeWallpaper())
+        {
+            ApplyConfig();
+            return;
+        }
+        if (!_timer.IsEnabled)
+        {
+            // The user switched away from the native picker. Keep that choice.
+            Config.WallpaperAsAccentColorSource = false;
+            Stop();
+            return;
+        }
         // 尚未成功接管过主题色时不做判断：此时无从区分宿主界面的瞬时写入与用户操作，
         // 且不存在“覆盖用户选色”的问题，保持开关开启即可。
         if (!_hasAppliedOnce || _lastAppliedColor is not { } applied)
@@ -298,10 +330,8 @@ public sealed class WallpaperAccentColorService(
     {
         Dispatcher.UIThread.Post(() =>
         {
-            if (!Config.WallpaperAsAccentColorSource)
-            {
+            if (!_isSubscribed || !Config.WallpaperAsAccentColorSource || _settingsService.UsesNativeWallpaper())
                 return;
-            }
 
             if (!EnsureSnapshotCaptured())
             {
@@ -315,7 +345,7 @@ public sealed class WallpaperAccentColorService(
             var sourceOk = _settingsService.SetColorSource(ClassIslandSettingsService.CustomColorSource);
 
             // 设置不可写时不记录状态，以免之后把宿主的其他改动误判为正常。
-            if (!colorOk && !sourceOk)
+            if (!colorOk || !sourceOk)
             {
                 _logger.LogDebug("强调色设置不可用，跳过本次应用。");
                 return;

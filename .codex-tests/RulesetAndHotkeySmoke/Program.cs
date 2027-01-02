@@ -29,6 +29,7 @@ internal static partial class Program
         Console.OutputEncoding = Encoding.UTF8;
         Console.WriteLine("=== SystemTools Ruleset & Hotkey Smoke Tests ===");
 
+        await RunAsyncTest("A hung media query times out, retries automatically and ignores late results", TestMediaTimeout);
         RunTest("Hotkey allocation wraps and skips in-use IDs", TestIdWrap);
         RunTest("Old trigger settings fan out to every matching subscriber and read auto.json once", TestCustomTriggers);
         RunTest("Temporary profile copies only match on opt-in", TestTemporaryRules);
@@ -135,6 +136,34 @@ internal static partial class Program
         var addMethod = ev.GetAddMethod(nonPublic: true)!;
         EventHandler handler = (_, _) => onTriggered();
         addMethod.Invoke(trigger, [handler]);
+    }
+
+    private static async Task TestMediaTimeout()
+    {
+        var a = new object();
+        var b = new object();
+        Assert(!WindowsSmtcMediaPlaybackBackend.SameSessions<object>([a], [b]) &&
+            WindowsSmtcMediaPlaybackBackend.SameSessions<object>([a,b], [b,a]), "Session identity comparison failed.");
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var backend = new FakeMediaBackend { NextPlaying = true, QueryGate = pending };
+        var changes = 0;
+        using var monitor = new MediaPlaybackMonitorService(backend, () => Interlocked.Increment(ref changes),
+            refreshThrottle: TimeSpan.FromHours(1), retryCooldown: TimeSpan.FromMilliseconds(150),
+            requestTimeout: TimeSpan.FromMilliseconds(120));
+        try
+        {
+            monitor.Start();
+            await WaitUntilAsync(() => backend.EnteredQueryCount == 1);
+            await WaitUntilAsync(() => backend.ResetCount > 0);
+            backend.QueryGate = null;
+            await WaitUntilAsync(() => Volatile.Read(ref changes) == 1);
+            Assert(backend.InitCount == 2 && monitor.IsMediaPlaying(), "No single-flight automatic recovery.");
+            backend.NextPlaying = false;
+            pending.TrySetResult();
+            await Task.Delay(50);
+            Assert(monitor.IsMediaPlaying() && Volatile.Read(ref changes) == 1, "Stale query overwrote the new result.");
+        }
+        finally { pending.TrySetResult(); }
     }
 
     private static async Task TestMediaNonBlockingInitAndNotify()

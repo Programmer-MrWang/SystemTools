@@ -64,7 +64,7 @@ public partial class Plugin : PluginBase
         // ========== 初始化配置 ==========
         Console.WriteLine("[SystemTools]-------------------------------------------------------------------\r\n"
                           + GlobalConstants.Assets.AsciiLogo
-                          + "\r\n Copyright (C) 2026 Programmer_MrWang \r\n Licensed under GNU AGPLv3. \r\n"
+                          + "\r\n Copyright (C) 2026 Programmer_MrWang \r\n Licensed under GNU GPLv3. \r\n"
                           + "正在初始化SystemTools配置...-----------------------------------------------------------");
 
         GlobalConstants.PluginConfigFolder = PluginConfigFolder;

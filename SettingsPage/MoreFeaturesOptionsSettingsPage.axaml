@@ -84,7 +84,7 @@
 
             <controls:FASettingsExpander IconSource="{ci:FluentIconSource &#xE743;}"
                                        Header="导出课程档案为 Excel 表格"
-                                       Description="将当前档案中的课表、时间表以及科目、简称、教师、户内外信息导出为 Excel 表格。">
+                                       Description="导出课表、时间表和科目。日程模式还可按日期导出日程规则、调课记录和实际周表。">
                 <controls:FASettingsExpander.Footer>
                     <Button x:Name="ExportProfileExcelButtonElement"
                             Content="导出"

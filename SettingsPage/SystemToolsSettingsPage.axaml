@@ -184,7 +184,7 @@
                                            Description="启用后可以使用实验性功能，不保证其稳定性。">
                     <controls:SettingsExpander.Footer>
                         <StackPanel Orientation="Horizontal">
-                            <controls1:ExperimentalBadge IsVisible="{Binding Settings.IsExperimentalModeActivated}" />
+                            <controls1:ExperimentalBadge IsVisible="{Binding Config.EnableExperimentalFeatures}" />
                             <ToggleSwitch
                                 IsChecked="{Binding ViewModel.Settings.EnableExperimentalFeatures, Mode=TwoWay}" />
                         </StackPanel>
@@ -203,8 +203,7 @@
                                            Header="启用悬浮窗功能"
                                            Description="关闭后将禁用悬浮窗相关全部功能">
                     <controls:SettingsExpander.Footer>
-                        <ToggleSwitch IsChecked="{Binding ViewModel.Settings.EnableFloatingWindowFeature, Mode=TwoWay}"
-                                      Click="OnFloatingFeatureToggleClick" />
+                        <ToggleSwitch IsChecked="{Binding ViewModel.Settings.EnableFloatingWindowFeature, Mode=TwoWay}" />
                     </controls:SettingsExpander.Footer>
                 </controls:SettingsExpander>
 
@@ -262,7 +261,15 @@
                         <controls:SettingsExpanderItem.Footer>
                             <TextBox Width="300"
                                      Watermark="https://api.openai.com/v1"
-                                     Text="{Binding Config.AiApiUrl, Mode=TwoWay}" />
+                                     Text="{Binding Config.AiApiUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                        </controls:SettingsExpanderItem.Footer>
+                    </controls:SettingsExpanderItem>
+
+                    <controls:SettingsExpanderItem IsVisible="{Binding Config.AiHttpConfirmationRequired}"
+                                                     Content="此 HTTP 地址未加密"
+                                                     Description="密钥、聊天、附件和档案可能被他人读取。确认前不会发送请求。">
+                        <controls:SettingsExpanderItem.Footer>
+                            <Button Content="查看并确认风险" Click="HttpConsent_OnClick" />
                         </controls:SettingsExpanderItem.Footer>
                     </controls:SettingsExpanderItem>
 
@@ -273,14 +280,14 @@
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <AutoCompleteBox Width="200"
                                                  ItemsSource="{Binding AvailableAiModels}"
-                                                 Text="{Binding Config.AiModel, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                                                 Text="{Binding Config.AiModel, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                                  FilterMode="ContainsOrdinal"
                                                  MinimumPrefixLength="0"
                                                  Watermark="可手填或点击获取模型" />
-                                <Button Width="84"
+                                <Button x:Name="GetModelsButton" Width="84"
                                         Content="获取模型"
                                         Click="GetAiModelsButton_OnClick" />
-                                <Button Width="84"
+                                <Button x:Name="TestModelButton" Width="84"
                                         Content="测试连接"
                                         Click="TestAiConnectionButton_OnClick" />
                             </StackPanel>
@@ -378,7 +385,7 @@
                     <controls:SettingsExpanderItem Content="启用需要添加 FFmpeg 依赖的功能"
                                                      IconSource="{ci:FluentIconSource &#xEBCC;}">
                         <controls:SettingsExpanderItem.Footer>
-                            <ToggleSwitch IsChecked="{Binding ViewModel.Settings.EnableFfmpegFeatures, Mode=TwoWay}"
+                            <ToggleSwitch IsChecked="{Binding ViewModel.Settings.EnableFfmpegFeatures, Mode=OneWay}"
                                           Click="OnFfmpegToggleClick" />
                         </controls:SettingsExpanderItem.Footer>
                     </controls:SettingsExpanderItem>

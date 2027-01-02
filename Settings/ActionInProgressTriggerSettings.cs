@@ -19,13 +19,13 @@ public class ActionInProgressTriggerSettings : TriggerSettingsControlBase<Action
 
         inputPanel.Children.Add(new TextBlock
         {
-            Text = "输入行动”触发指定触发器“中指定的字符：",
+            Text = "触发器 ID",
             VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
         });
 
         _textBox = new Avalonia.Controls.TextBox
         {
-            PlaceholderText = "输入行动”触发指定触发器“中指定的字符",
+            PlaceholderText = "与“触发指定触发器”行动保持一致",
             Width = 200,
             VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
         };

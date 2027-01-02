@@ -13,7 +13,7 @@ namespace SystemTools.Services;
 public class UsbAutoPlayService(ILogger<UsbAutoPlayService> logger)
 {
     private readonly ILogger<UsbAutoPlayService> _logger = logger;
-    private ManagementEventWatcher? _volumeInsertWatcher;
+    private volatile ManagementEventWatcher? _volumeInsertWatcher;
 
     public void Start()
     {
@@ -60,7 +60,8 @@ public class UsbAutoPlayService(ILogger<UsbAutoPlayService> logger)
 
     private void OnVolumeInserted(object sender, EventArrivedEventArgs e)
     {
-        var driveName = e.NewEvent.Properties["DriveName"]?.Value?.ToString();
+        using var notification = e.NewEvent;
+        var driveName = notification.Properties["DriveName"]?.Value?.ToString();
         if (string.IsNullOrWhiteSpace(driveName))
         {
             return;
@@ -72,10 +73,10 @@ public class UsbAutoPlayService(ILogger<UsbAutoPlayService> logger)
             return;
         }
 
-        _ = OpenVolumeWhenReadyAsync(driveRoot);
+        _ = Task.Run(() => OpenVolumeWhenReadyAsync(driveRoot, sender));
     }
 
-    private async Task OpenVolumeWhenReadyAsync(string driveRoot)
+    private async Task OpenVolumeWhenReadyAsync(string driveRoot, object watcher)
     {
         try
         {
@@ -92,7 +93,9 @@ public class UsbAutoPlayService(ILogger<UsbAutoPlayService> logger)
                 return;
             }
 
-            Process.Start(new ProcessStartInfo
+            if (!ReferenceEquals(watcher, _volumeInsertWatcher) || GlobalConstants.MainConfig?.Data.AutoOpenUsbDriveOnInsert != true)
+                return;
+            using var explorer = Process.Start(new ProcessStartInfo
             {
                 FileName = driveRoot,
                 UseShellExecute = true

@@ -121,9 +121,16 @@ public class HotkeyRecorderControl : Border
         BorderBrush = new SolidColorBrush(Color.Parse("#FF9800"));
 
         // 先挂起热键再聚焦，避免切换录制框时出现短暂的全局热键空窗或误触发。
-        RecordingStarted?.Invoke(this, EventArgs.Empty);
-
-        Focus();
+        try
+        {
+            RecordingStarted?.Invoke(this, EventArgs.Empty);
+            if (!Focus()) CancelRecording();
+        }
+        catch
+        {
+            CancelRecording();
+            throw;
+        }
     }
 
     public void CancelRecording()
@@ -185,13 +192,15 @@ public class HotkeyRecorderControl : Border
 
         Background = new SolidColorBrush(Color.Parse("#E8F5E9"));
         BorderBrush = new SolidColorBrush(Color.Parse("#4CAF50"));
-        RecordingEnded?.Invoke(this, EventArgs.Empty);
-
-        HotkeyRecorded?.Invoke(this, new HotkeyRecordedEventArgs
+        try
         {
-            ModifierKeys = _capturedModifierKeys,
-            VirtualKey = _capturedVirtualKey
-        });
+            HotkeyRecorded?.Invoke(this, new HotkeyRecordedEventArgs
+            {
+                ModifierKeys = _capturedModifierKeys,
+                VirtualKey = _capturedVirtualKey
+            });
+        }
+        finally { RecordingEnded?.Invoke(this, EventArgs.Empty); }
     }
 
     private static bool IsModifierKey(Key key)

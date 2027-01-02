@@ -21,7 +21,7 @@ public class TriggerCustomTriggerSettingsControl : ActionSettingsControlBase<Tri
         };
         labelPanel.Children.Add(new Avalonia.Controls.TextBlock
         {
-            Text = "请指定与”行动进行时“触发器相同的字符：",
+            Text = "输入与“行动进行时”触发器一致的 ID",
             VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
         });
         panel.Children.Add(labelPanel);
@@ -35,9 +35,9 @@ public class TriggerCustomTriggerSettingsControl : ActionSettingsControlBase<Tri
 
         panel.Children.Add(new TextBlock
         {
-            Text = "警告：该行动在ClassIsland全局中只能使用一次",
+            Text = "所有匹配此 ID 的“行动进行时”触发器都会收到通知。请避免工作流循环触发。",
             TextWrapping = Avalonia.Media.TextWrapping.Wrap,
-            Foreground = Avalonia.Media.Brushes.Orange,
+            Opacity = 0.75,
             Margin = new(0, 10, 0, 0)
         });
 

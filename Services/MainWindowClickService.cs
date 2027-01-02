@@ -5,6 +5,8 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Threading;
+using Avalonia.Controls;
+using ClassIsland.Core;
 using Microsoft.Extensions.Logging;
 
 namespace SystemTools.Services;
@@ -84,22 +86,29 @@ public sealed class MainWindowClickService(
 
     private IntPtr OnLowLevelMouse(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        if (nCode >= 0 && lParam != IntPtr.Zero && unchecked((uint)wParam.ToInt64()) == WmLButtonDown)
+        try
         {
-            var info = Marshal.PtrToStructure<MsllHookStruct>(lParam);
-            if ((info.Flags & LlmhfInjected) == 0)
+            if (nCode >= 0 && lParam != IntPtr.Zero && unchecked((uint)wParam.ToInt64()) == WmLButtonDown)
             {
-                var point = new PixelPoint(info.Point.X, info.Point.Y);
-                Dispatcher.UIThread.Post(() => ProcessLeftButtonDown(point));
+                var info = Marshal.PtrToStructure<MsllHookStruct>(lParam);
+                if ((info.Flags & LlmhfInjected) == 0)
+                {
+                    var point = new PixelPoint(info.Point.X, info.Point.Y);
+                    var hit = GetAncestor(WindowFromPoint(info.Point), 2); // GA_ROOT, before focus changes
+                    Dispatcher.UIThread.Post(() => ProcessLeftButtonDown(point, hit));
+                }
             }
         }
+        catch (Exception ex) { logger.LogDebug(ex, "忽略无效的主窗口点击事件"); }
 
         return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
     }
 
-    private void ProcessLeftButtonDown(PixelPoint point)
+    private void ProcessLeftButtonDown(PixelPoint point, IntPtr hit)
     {
-        if (!IsInMainWindowArea(point))
+        if (!IsInMainWindowArea(point) || hit == IntPtr.Zero ||
+            AppBase.Current.MainWindow?.TryGetPlatformHandle()?.Handle is not { } main ||
+            !IsMainWindowAboveHit(main, hit, h => GetWindow(h, 3)))
         {
             return;
         }
@@ -125,10 +134,28 @@ public sealed class MainWindowClickService(
 
     private bool IsInMainWindowArea(PixelPoint point)
     {
-        return mainWindowAreaService.GetVisibleAreas()
-            .Any(area => point.X >= area.Left && point.X <= area.Right &&
-                         point.Y >= area.Top && point.Y <= area.Bottom);
+        return mainWindowAreaService.GetVisibleAreas().Any(area => area.Contains(point.X, point.Y));
     }
+
+    // Outside edit mode the host is intentionally click-through. WindowFromPoint
+    // can return a window beneath it. A covering window above it must be ignored.
+    internal static bool IsMainWindowAboveHit(nint main, nint hit, Func<nint, nint> previous)
+    {
+        if (main == 0 || hit == 0) return false;
+        var seen = new HashSet<nint>();
+        for (var current = hit; current != 0 && seen.Add(current); current = previous(current))
+            if (current == main) return true;
+        return false;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern nint WindowFromPoint(NativePoint point);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetAncestor(nint window, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetWindow(nint window, uint command);
 
     private delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
 

@@ -35,7 +35,7 @@ public class UsbDeviceTrigger : TriggerBase<UsbDeviceTriggerConfig>
 
     public override void Loaded()
     {
-        Interlocked.Exchange(ref _isLoaded, 1);
+        if (Interlocked.Exchange(ref _isLoaded, 1) != 0) return;
         Settings.PropertyChanged += OnSettingsPropertyChanged;
         UpdateDetectionMode();
     }
@@ -79,6 +79,7 @@ public class UsbDeviceTrigger : TriggerBase<UsbDeviceTriggerConfig>
             }
             catch
             {
+                StopVolumeWatcher();
                 // WMI 在少数系统环境中可能不可用，回退到设备广播监听。
                 _notificationWindow.Register();
             }
@@ -134,7 +135,8 @@ public class UsbDeviceTrigger : TriggerBase<UsbDeviceTriggerConfig>
                 return;
             }
 
-            var driveName = e.NewEvent.Properties["DriveName"]?.Value?.ToString();
+            using var notification = e.NewEvent;
+            var driveName = notification.Properties["DriveName"]?.Value?.ToString();
             if (string.IsNullOrWhiteSpace(driveName))
             {
                 return;
@@ -167,25 +169,17 @@ public class UsbDeviceTrigger : TriggerBase<UsbDeviceTriggerConfig>
     /// <summary>
     /// 判定卷是否为 U 盘（USB 存储），并返回用于去重的键；不满足条件时返回 <c>null</c>。
     /// </summary>
-    private static async Task<string?> ResolveUsbVolumeKeyAsync(string driveRoot)
+    private static Task<string?> ResolveUsbVolumeKeyAsync(string driveRoot) =>
+        ResolveUsbVolumeKeyAsync(driveRoot, root => UsbStorageUtils.WaitUntilReadyAsync(root),
+            UsbStorageUtils.Classify, UsbStorageUtils.IsRemovableVolume);
+
+    internal static async Task<string?> ResolveUsbVolumeKeyAsync(string driveRoot,
+        Func<string, Task<bool>> wait, Func<string, UsbStorageUtils.UsbVolumeInfo> classify, Func<string, bool> removable)
     {
-        // Windows 常把 U 盘识别为固定磁盘，需按物理磁盘总线类型判定，不能只看 DriveType。
-        var info = UsbStorageUtils.Classify(driveRoot);
-
-        // 卷刚插入时可能尚未挂载完成，等待就绪后再交由自动化处理。
-        if (!await UsbStorageUtils.WaitUntilReadyAsync(driveRoot).ConfigureAwait(false))
-        {
-            return null;
-        }
-
-        // USB 总线上的卷，或传统可移动介质卷，都视为“U 盘”类设备。
-        if (!info.IsUsbStorage && !UsbStorageUtils.IsRemovableVolume(driveRoot))
-        {
-            return null;
-        }
-
-        // 同一物理磁盘的多个分区（如多分区启动盘）只应触发一次。
-        return info.DiskNumber is uint diskNumber ? $"usb-disk:{diskNumber}" : $"volume:{driveRoot}";
+        if (!await wait(driveRoot).ConfigureAwait(false)) return null;
+        var volume = classify(driveRoot);
+        if (!volume.IsUsbStorage && !removable(driveRoot)) return null;
+        return volume.DiskNumber is uint disk ? $"usb-disk:{disk}" : $"volume:{driveRoot}";
     }
 
     private void OnDeviceArrived(object? sender, EventArgs e)
@@ -214,11 +208,6 @@ public class UsbDeviceTrigger : TriggerBase<UsbDeviceTriggerConfig>
 
         lock (_triggerSyncRoot)
         {
-            if (now - Settings.LastTriggered < TimeSpan.FromSeconds(1))
-            {
-                return false;
-            }
-
             if (_recentTriggerTime.TryGetValue(key, out var last) &&
                 now - last < TimeSpan.FromSeconds(3))
             {
@@ -284,14 +273,23 @@ public class UsbDeviceTrigger : TriggerBase<UsbDeviceTriggerConfig>
                 dbcc_classguid = GuidDevinterfaceUSBDevice
             };
 
-            var ptr = Marshal.AllocHGlobal(dbi.dbcc_size);
-            Marshal.StructureToPtr(dbi, ptr, false);
-
-            _notificationHandle = RegisterDeviceNotification(Handle, ptr, 0);
-            Marshal.FreeHGlobal(ptr);
-
-            if (_notificationHandle == IntPtr.Zero)
-                throw new Exception($"注册设备通知失败，错误码: {Marshal.GetLastWin32Error()}");
+            try
+            {
+                var ptr = Marshal.AllocHGlobal(dbi.dbcc_size);
+                try
+                {
+                    Marshal.StructureToPtr(dbi, ptr, false);
+                    _notificationHandle = RegisterDeviceNotification(Handle, ptr, 0);
+                    if (_notificationHandle == IntPtr.Zero)
+                        throw new Win32Exception(Marshal.GetLastWin32Error(), "注册 USB 设备通知失败。");
+                }
+                finally { Marshal.FreeHGlobal(ptr); }
+            }
+            catch
+            {
+                Unregister();
+                throw;
+            }
         }
 
         public void Unregister()
@@ -310,10 +308,10 @@ public class UsbDeviceTrigger : TriggerBase<UsbDeviceTriggerConfig>
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == WM_DEVICECHANGE && (int)m.WParam == DBT_DEVICEARRIVAL)
+            if (m.Msg == WM_DEVICECHANGE && m.WParam == DBT_DEVICEARRIVAL && m.LParam != IntPtr.Zero)
             {
                 var hdr = Marshal.PtrToStructure<DEV_BROADCAST_HDR>(m.LParam);
-                if (hdr.dbch_devicetype == DBT_DEVTYP_DEVICEINTERFACE)
+                if (hdr.dbch_size >= Marshal.SizeOf<DEV_BROADCAST_HDR>() && hdr.dbch_devicetype == DBT_DEVTYP_DEVICEINTERFACE)
                 {
                     DeviceArrived?.Invoke(this, EventArgs.Empty);
                 }

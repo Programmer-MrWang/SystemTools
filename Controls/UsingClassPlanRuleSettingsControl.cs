@@ -14,6 +14,7 @@ namespace SystemTools.Controls;
 public class UsingClassPlanRuleSettingsControl : RuleSettingsControlBase<UsingClassPlanRuleSettings>
 {
     private readonly IProfileService _profileService;
+    private readonly CheckBox _includeCopies = new() { Content = "同时匹配此表的临时副本" };
     private readonly ComboBox _comboBox;
     private readonly DispatcherTimer _refreshTimer;
     private readonly List<Option> _options = [];
@@ -32,6 +33,7 @@ public class UsingClassPlanRuleSettingsControl : RuleSettingsControlBase<UsingCl
             }
         };
         panel.Children.Add(_comboBox);
+        panel.Children.Add(_includeCopies);
         Content = panel;
 
         _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
@@ -41,7 +43,14 @@ public class UsingClassPlanRuleSettingsControl : RuleSettingsControlBase<UsingCl
     protected override void OnInitialized()
     {
         base.OnInitialized();
+        _includeCopies.IsChecked = Settings.IncludeTemporaryCopies;
+        _includeCopies.IsCheckedChanged += (_, _) => Settings.IncludeTemporaryCopies = _includeCopies.IsChecked == true;
         RefreshItems();
+    }
+
+    protected override void OnAttachedToVisualTree(Avalonia.VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
         _refreshTimer.Start();
     }
 
@@ -75,11 +84,8 @@ public class UsingClassPlanRuleSettingsControl : RuleSettingsControlBase<UsingCl
         if (Guid.TryParse(Settings.ClassPlanId, out var selectedId))
         {
             var selected = _options.FirstOrDefault(x => x.Id == selectedId);
-            if (selected != null)
-            {
-                _comboBox.SelectedItem = selected;
-                return;
-            }
+            _comboBox.SelectedItem = selected;
+            return; // Preserve the saved ID even while its profile is not loaded.
         }
 
         var first = _options.FirstOrDefault();

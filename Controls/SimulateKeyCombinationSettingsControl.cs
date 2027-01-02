@@ -277,7 +277,11 @@ public class SimulateKeyCombinationSettingsControl : ActionSettingsControlBase<K
                 Content = _recordingIndex == index ? "录入中…" : "录入",
                 IsEnabled = !_isRecording || _recordingIndex == index
             };
-            recordButton.Click += (_, _) => StartRecording(index);
+            recordButton.Click += (_, _) =>
+            {
+                if (_isRecording && _recordingIndex == index) StopRecording();
+                else StartRecording(index);
+            };
             row.Children.Add(recordButton);
 
             if (index >= MinKeyRows)

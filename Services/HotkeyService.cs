@@ -55,7 +55,7 @@ internal sealed class Win32HotkeyPlatformBackend : IHotkeyPlatformBackend
             if (!PInvoke.RegisterHotKey(
                     new HWND(_hotkeyWindow.Handle),
                     hotkeyId,
-                    (HOT_KEY_MODIFIERS)(uint)modifierKeys,
+                    (HOT_KEY_MODIFIERS)((uint)modifierKeys | 0x4000u), // MOD_NOREPEAT
                     virtualKey))
             {
                 win32Error = Marshal.GetLastWin32Error();
@@ -278,7 +278,8 @@ public class HotkeyService : IHotkeyService, IDisposable
                         DeferredWhileSuspended: _suspendCount > 0);
                 }
 
-                var id = _nextHotkeyId++;
+                var id = AllocateId();
+                if (id < 0) return new HotkeyRegistrationResult(false, -1, 1450, "可用的热键编号已用完。");
                 if (_suspendCount > 0)
                 {
                     _hotkeys[id] = new HotkeyInfo
@@ -323,6 +324,18 @@ public class HotkeyService : IHotkeyService, IDisposable
         }
 
         return result;
+    }
+
+    private int AllocateId()
+    {
+        const int first = 0x9000, last = 0xBFFF;
+        for (var n = 0; n <= last - first; n++)
+        {
+            if (_nextHotkeyId is < first or > last) _nextHotkeyId = first;
+            var id = _nextHotkeyId++;
+            if (!_hotkeys.ContainsKey(id)) return id;
+        }
+        return -1;
     }
 
     public void UnregisterHotkey(int hotkeyId)
@@ -585,6 +598,18 @@ public class HotkeyService : IHotkeyService, IDisposable
 
     private void RaiseRegistrationStateChanged(HotkeyRegistrationStateChangedEventArgs args)
     {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        if (_marshalToUiThread && Avalonia.Application.Current != null && !Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => RaiseRegistrationStateChanged(args));
+            return;
+        }
+        lock (_lock)
+        {
+            if (!_hotkeys.TryGetValue(args.HotkeyId, out var info) ||
+                info.VirtualKey != args.VirtualKey || info.ModifierKeys != args.ModifierKeys ||
+                info.IsRegisteredInOs != args.Succeeded) return;
+        }
         var handlers = HotkeyRegistrationStateChanged;
         if (handlers is null)
         {

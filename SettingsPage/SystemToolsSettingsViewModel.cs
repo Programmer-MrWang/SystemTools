@@ -1563,11 +1563,18 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
             DownloadProgress = 0;
             CanCancelDownload = false;
             await UpdateStatusAsync("正在停止语音识别服务…");
-            await StopSpeechServicesAsync();
-
-            var modelPath = DependencyPaths.GetSpeechRecognitionModelDirectory(model.ModelName);
-            await UpdateStatusAsync($"正在删除 {model.DisplayName}…");
-            await Task.Run(() => DeleteDirectoryWithRetry(modelPath));
+            await SpeechDependencyInstaller.ActivationGate.WaitAsync();
+            try
+            {
+                await StopSpeechServicesAsync();
+                var modelPath = DependencyPaths.GetSpeechRecognitionModelDirectory(model.ModelName);
+                await UpdateStatusAsync($"正在删除 {model.DisplayName}…");
+                await Task.Run(() => DeleteDirectoryWithRetry(modelPath));
+            }
+            finally
+            {
+                SpeechDependencyInstaller.ActivationGate.Release();
+            }
 
             if (Settings.EnableVoiceWakeAi &&
                 !DependencyPaths.CheckSpeechRecognitionDependencies().IsAvailable)

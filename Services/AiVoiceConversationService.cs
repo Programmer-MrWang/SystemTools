@@ -69,7 +69,8 @@ public sealed class AiVoiceConversationService(
     private const double DefaultMainWindowCornerRadius = 8.0;
     private static readonly byte[] WakeChimeWavBytes = BuildWakeChimeWavBytes();
     private readonly object _syncRoot = new();
-    private IDisposable? _wakeRegistration;
+    private readonly object _wakeLock = new();
+    private volatile IDisposable? _wakeRegistration;
     private CancellationTokenSource? _conversationCancellation;
     private Task? _conversationTask;
     private CancellationTokenSource? _wakeWordDebounceCts;
@@ -77,12 +78,17 @@ public sealed class AiVoiceConversationService(
     private AiVoiceConversationOverlayWindow? _overlay;
     private int _conversationRunning;
     private bool _started;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public bool IsWakeWordEnabled => _wakeRegistration is not null && configHandler.Data.EnableVoiceWakeAi;
     public string? LastError { get; private set; }
 
     public void Start()
+    {
+        lock (_wakeLock) StartCore();
+    }
+
+    private void StartCore()
     {
         if (_started || _disposed)
         {
@@ -95,6 +101,11 @@ public sealed class AiVoiceConversationService(
     }
 
     public void ApplyConfig()
+    {
+        lock (_wakeLock) ApplyConfigCore();
+    }
+
+    private void ApplyConfigCore()
     {
         if (_disposed || !_started)
         {
@@ -1021,7 +1032,7 @@ public sealed class AiVoiceConversationService(
 
             if (!start.Accepted)
             {
-                await start.GenerationTask;
+                await start.GenerationTask.WaitAsync(cancellationToken);
                 var status = await Dispatcher.UIThread.InvokeAsync(() => viewModel.StatusText);
                 if (!status.Contains("另一个聊天窗口", StringComparison.Ordinal))
                 {
@@ -1046,7 +1057,7 @@ public sealed class AiVoiceConversationService(
                 viewModel.StopGeneration();
                 try
                 {
-                    await start.GenerationTask;
+                    await start.GenerationTask.WaitAsync(TimeSpan.FromSeconds(3));
                 }
                 catch
                 {
@@ -1497,7 +1508,6 @@ public sealed class AiVoiceConversationService(
             }
 
             _wakeWordDebounceCts?.Cancel();
-            _wakeWordDebounceCts?.Dispose();
             cts = new CancellationTokenSource();
             _wakeWordDebounceCts = cts;
         }
@@ -1535,31 +1545,28 @@ public sealed class AiVoiceConversationService(
 
     private void CancelWakeWordDebounce()
     {
-        CancellationTokenSource? cts;
         lock (_syncRoot)
         {
-            cts = _wakeWordDebounceCts;
+            // Only RunDebouncedApplyConfigAsync owns disposal.
+            _wakeWordDebounceCts?.Cancel();
             _wakeWordDebounceCts = null;
-        }
-
-        if (cts is not null)
-        {
-            cts.Cancel();
-            cts.Dispose();
         }
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        configHandler.Data.PropertyChanged -= OnConfigPropertyChanged;
+        lock (_wakeLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            configHandler.Data.PropertyChanged -= OnConfigPropertyChanged;
+            UnregisterWakeWord();
+        }
         CancelWakeWordDebounce();
         StopConversation();
-        UnregisterWakeWord();
     }
 
-   private readonly record struct WindowInfo(
+       private readonly record struct WindowInfo(
        PixelPoint Position,
        double Width,
        double Height,
@@ -1873,7 +1880,8 @@ public sealed class AiVoiceConversationService(
 
         private static string AppendText(string existing, string next)
         {
-            if (existing.Length == 0) return next.Trim();
+            next = next.Trim();
+            if (existing.Length == 0) return next;
             if (next.Length == 0) return existing;
             var needsSpace = IsAsciiWordCharacter(existing[^1]) &&
                              IsAsciiWordCharacter(next[0]);

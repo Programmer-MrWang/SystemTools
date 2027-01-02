@@ -1,3 +1,4 @@
+using System.IO;
 using System;
 using System.Threading;
 using System.Threading.Tasks;
@@ -28,7 +29,8 @@ public sealed class VoskWorkerAutoUpdateService : IDisposable
     private readonly CancellationTokenSource _disposeCts = new();
     private int _started;
     private int _isUpdating;
-    private bool _disposed;
+    private volatile bool _disposed;
+    private readonly object _lifetimeLock = new();
 
     public VoskWorkerAutoUpdateService(
         VoskSpeechService speechService,
@@ -79,7 +81,12 @@ public sealed class VoskWorkerAutoUpdateService : IDisposable
             return;
         }
 
-        _ = Task.Run(() => RunOnceAsync(_disposeCts.Token));
+        lock (_lifetimeLock)
+        {
+            if (_disposed) return;
+            var token = _disposeCts.Token;
+            _ = Task.Run(() => RunOnceAsync(token));
+        }
     }
 
     internal async Task<bool> RunOnceAsync(CancellationToken cancellationToken = default)
@@ -136,7 +143,7 @@ public sealed class VoskWorkerAutoUpdateService : IDisposable
             _logger.LogInformation("[SystemTools] 已静默更新语音识别服务（VoskWorker）至最新版本。");
             return true;
         }
-        catch (SpeechWorkerBusyException)
+        catch (Exception ex) when (ex is SpeechWorkerBusyException or IOException or UnauthorizedAccessException)
         {
             _logger.LogInformation("[SystemTools] 语音识别服务正在使用中，已延后静默更新；可在主设置手动点击更新。");
             return false;
@@ -183,7 +190,7 @@ public sealed class VoskWorkerAutoUpdateService : IDisposable
     }
 
     private bool CanSwapWorkerSafely() =>
-        !_disposed && !_speechService.IsDictationActive && !_speechService.IsModelLoaded;
+        !_disposed && _speechService.CanSwapWorker;
 
     private void RecordAutoUpdateAttempt()
     {
@@ -245,7 +252,11 @@ public sealed class VoskWorkerAutoUpdateService : IDisposable
             return;
         }
 
-        _disposed = true;
+        lock (_lifetimeLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+        }
         try
         {
             _disposeCts.Cancel();

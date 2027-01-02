@@ -15,7 +15,7 @@ public class KeywordSpeechService : IDisposable
     private const int MaximumRecognitionAlternates = 8;
 
     private readonly ILogger<KeywordSpeechService> _logger;
-    private SpeechRecognitionEngine? _engine;
+    private volatile SpeechRecognitionEngine? _engine;
     private Thread? _thread;
     private CancellationTokenSource? _engineCts;
     private long _engineGeneration;
@@ -25,7 +25,8 @@ public class KeywordSpeechService : IDisposable
     private RegisteredDictation? _dictation;
     private int _listeningSuspensionCount;
 
-    public string? LastError { get; private set; }
+    private volatile string? _lastError;
+    public string? LastError { get => _lastError; private set => _lastError = value; }
 
     private class RegisteredKeyword
     {
@@ -472,6 +473,7 @@ public class KeywordSpeechService : IDisposable
                 wakeMatches.Add((reg, candidate));
                 break;
             }
+            if (wakeMatches.Count != 0) break;
         }
 
         foreach (var (reg, candidate) in wakeMatches)

@@ -25,13 +25,26 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
     private CaptureSession? _capture;
     private object? _exclusiveOwner;
     private long _nextCaptureId;
-    private int _modelLeaseCount;
-    private int _workerWaiterCount;
-    private bool _disposed;
+    private Task _retiringWorkers = Task.CompletedTask;
+    private volatile bool _disposed;
+
+    internal bool CanSwapWorker
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return !_disposed && _worker is null && _capture is null &&
+                       _exclusiveOwner is null && _retiringWorkers.IsCompleted;
+            }
+        }
+    }
 
     internal sealed class WorkerSession
     {
         public required Process Process { get; init; }
+        public int ModelLeases { get; set; }
+        public int Waiters { get; set; }
         public ChildProcessJob? Job { get; set; }
         public TaskCompletionSource<bool> Ready { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -115,37 +128,8 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
             return null;
         }
 
-        bool isReserved;
-        lock (_lock)
-        {
-            isReserved = _exclusiveOwner is not null;
-        }
-
-        if (isReserved)
-        {
-            onError("语音对话正在使用语音识别服务。");
-            return null;
-        }
-
-        var worker = await EnsureWorkerAsync(onError, cancellationToken);
-        if (worker is null)
-        {
-            return null;
-        }
-
-        lock (_lock)
-        {
-            if (_disposed ||
-                _exclusiveOwner is not null ||
-                !ReferenceEquals(_worker, worker))
-            {
-                return null;
-            }
-
-            _modelLeaseCount++;
-        }
-
-        return new ModelLease(this, worker);
+        var worker = await AcquireWorkerAsync(null, onError, cancellationToken).ConfigureAwait(false);
+        return worker is null ? null : new ModelLease(this, worker);
     }
 
     /// <summary>
@@ -171,15 +155,10 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
             isBusy = _disposed ||
                      _exclusiveOwner is not null ||
                      _capture is not null ||
-                     _modelLeaseCount > 0;
+                     _worker is { ModelLeases: > 0 } or { Waiters: > 0 };
             if (!isBusy)
             {
                 _exclusiveOwner = owner;
-                // Hold a provisional model lease for the entire asynchronous
-                // startup. A normal model lease released while the worker is
-                // loading must not tear down the worker reserved by this
-                // conversation.
-                _modelLeaseCount++;
             }
         }
 
@@ -193,7 +172,7 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
         var acquired = false;
         try
         {
-            var worker = await EnsureWorkerAsync(onError, cancellationToken);
+            var worker = await AcquireWorkerAsync(owner, onError, cancellationToken).ConfigureAwait(false);
             if (worker is null)
             {
                 return null;
@@ -402,17 +381,10 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
                     DisposeModelOnce();
                 }
             },
-            () =>
+            async () =>
             {
-                _ = capture.CancelAsync().ContinueWith(
-                    task =>
-                    {
-                        _ = task.Exception;
-                        DisposeModelOnce();
-                    },
-                    CancellationToken.None,
-                    TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default);
+                try { await capture.CancelAsync().ConfigureAwait(false); }
+                finally { DisposeModelOnce(); }
             });
     }
 
@@ -437,39 +409,10 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
     /// </summary>
     public async Task StopAndUnloadWorkerAsync(CancellationToken cancellationToken = default)
     {
-        WorkerSession? worker;
-        CaptureSession? capture;
-        lock (_lock)
-        {
-            worker = _worker;
-            if (worker is null)
-            {
-                return;
-            }
-
-            _worker = null;
-            capture = _capture;
-            _capture = null;
-            _modelLeaseCount = 0;
-            _exclusiveOwner = null;
-        }
-
-        worker.Ready.TrySetResult(false);
-        capture?.Started.TrySetResult(false);
-        capture?.Stopped.TrySetResult(true);
-        capture?.CancellationRegistration.Dispose();
-        SafeInvokeError(capture, "语音识别服务正在停止或更新，请稍后重试。");
-        RaiseDictationStateChanged();
-
-        var shutdownTask = Task.Run(() => ShutdownProcess(worker.Process, worker.Job));
-        if (cancellationToken.CanBeCanceled)
-        {
-            await shutdownTask.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        else
-        {
-            await shutdownTask.ConfigureAwait(false);
-        }
+        StopWorker(null, notifyCapture: true);
+        Task retiring;
+        lock (_lock) retiring = _retiringWorkers;
+        await retiring.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private async Task StopCaptureAsync(
@@ -544,64 +487,90 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
         }
     }
 
-    private async Task<WorkerSession?> EnsureWorkerAsync(
-        Action<string> onError,
-        CancellationToken cancellationToken)
+    private async Task<WorkerSession?> AcquireWorkerAsync(
+        object? owner, Action<string> onError, CancellationToken cancellationToken)
     {
-        Interlocked.Increment(ref _workerWaiterCount);
+        WorkerSession? session = null;
+        var acquired = false;
         try
         {
-            return await EnsureWorkerCoreAsync(onError, cancellationToken);
+            // The gate spans the final install check and spawn, never the model load
+            // or download. Joining a startup does not give anyone else's token control.
+            await SpeechDependencyInstaller.ActivationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                lock (_lock)
+                {
+                    if (_disposed) return null;
+                    if (!ReferenceEquals(_exclusiveOwner, owner))
+                        throw new InvalidOperationException("语音对话正在使用语音识别服务。");
+                    session = _worker;
+                    if (session != null) session.Waiters++;
+                }
+
+                if (session == null)
+                {
+                    var startInfo = await Task.Run(CreateStartInfo, cancellationToken).ConfigureAwait(false);
+                    lock (_lock)
+                    {
+                        if (_disposed || !ReferenceEquals(_exclusiveOwner, owner)) return null;
+                        cancellationToken.ThrowIfCancellationRequested();
+                        session = StartWorkerLocked(startInfo);
+                        session.Waiters++;
+                    }
+                }
+            }
+            finally
+            {
+                SpeechDependencyInstaller.ActivationGate.Release();
+            }
+
+            if (!await session.Ready.Task.WaitAsync(ModelStartupTimeout, cancellationToken).ConfigureAwait(false))
+            {
+                onError("语音识别模型加载失败。");
+                return null;
+            }
+
+            lock (_lock)
+            {
+                if (_disposed || cancellationToken.IsCancellationRequested ||
+                    !ReferenceEquals(_worker, session) || !ReferenceEquals(_exclusiveOwner, owner)) return null;
+                session.ModelLeases++;
+                acquired = true;
+                return session;
+            }
+        }
+        catch (TimeoutException)
+        {
+            onError("语音识别模型加载超时，请检查模型文件是否完整。");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The last waiter tears down an unused process in finally.
+        }
+        catch (Exception ex)
+        {
+            onError($"无法加载语音识别模型：{ex.Message}");
         }
         finally
         {
-            Interlocked.Decrement(ref _workerWaiterCount);
+            if (session != null)
+            {
+                lock (_lock) session.Waiters--;
+                if (!acquired) StopWorker(session, onlyIfUnused: true);
+            }
         }
+        return null;
     }
 
-    private async Task<WorkerSession?> EnsureWorkerCoreAsync(
-        Action<string> onError,
-        CancellationToken cancellationToken)
+    private static ProcessStartInfo CreateStartInfo()
     {
-        WorkerSession? existing;
-        lock (_lock)
-        {
-            existing = _worker;
-        }
-
-        if (existing is not null)
-        {
-            try
-            {
-                var ready = await WaitForWorkerReadyAsync(existing, onError, cancellationToken);
-                if (ready is null)
-                {
-                    StopFailedWorkerIfUnused(existing);
-                }
-
-                return ready;
-            }
-            catch
-            {
-                StopFailedWorkerIfUnused(existing);
-                throw;
-            }
-        }
-
-        var dependencyCheck = DependencyPaths.CheckSpeechRecognitionDependencies();
-        if (!dependencyCheck.IsAvailable)
-        {
-            onError(dependencyCheck.Message);
-            return null;
-        }
-
+        var check = DependencyPaths.CheckSpeechRecognitionDependencies();
+        if (!check.IsAvailable) throw new InvalidOperationException(check.Message);
         var modelPath = DependencyPaths.FindSpeechRecognitionModelDirectory();
         var workerPath = DependencyPaths.FindSpeechRecognitionWorkerPath();
         if (modelPath is null || workerPath is null)
-        {
-            onError("语音识别模型或工作进程不存在。");
-            return null;
-        }
+            throw new FileNotFoundException("语音识别模型或工作进程不存在。");
 
         var startInfo = new ProcessStartInfo
         {
@@ -614,152 +583,42 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
             RedirectStandardError = true
         };
         startInfo.ArgumentList.Add(modelPath);
+        return startInfo;
+    }
 
+    private WorkerSession StartWorkerLocked(ProcessStartInfo startInfo)
+    {
         var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
         var session = new WorkerSession { Process = process };
-        WorkerSession? concurrentWorker = null;
-        lock (_lock)
-        {
-            if (_disposed)
-            {
-                process.Dispose();
-                return null;
-            }
-
-            if (_worker is not null)
-            {
-                concurrentWorker = _worker;
-            }
-            else
-            {
-                _worker = session;
-            }
-        }
-
-        if (concurrentWorker is not null)
-        {
-            process.Dispose();
-            try
-            {
-                var ready = await WaitForWorkerReadyAsync(
-                    concurrentWorker,
-                    onError,
-                    cancellationToken);
-                if (ready is null)
-                {
-                    StopFailedWorkerIfUnused(concurrentWorker);
-                }
-
-                return ready;
-            }
-            catch
-            {
-                StopFailedWorkerIfUnused(concurrentWorker);
-                throw;
-            }
-        }
-
         process.OutputDataReceived += OnWorkerOutput;
         process.ErrorDataReceived += OnWorkerErrorOutput;
         process.Exited += OnWorkerExited;
-
         try
         {
-            if (!process.Start())
+            if (!process.Start()) throw new InvalidOperationException("语音识别工作进程未能启动。");
+            session.Job = ChildProcessJob.TryCreate();
+            if (session.Job != null && !session.Job.TryAssignProcess(process))
             {
-                throw new InvalidOperationException("语音识别工作进程未能启动。");
+                session.Job.Dispose();
+                session.Job = null;
             }
-
-            var job = ChildProcessJob.TryCreate();
-            if (job is not null)
-            {
-                if (job.TryAssignProcess(process))
-                {
-                    session.Job = job;
-                }
-                else
-                {
-                    job.Dispose();
-                }
-            }
-
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
-            if (!await session.Ready.Task.WaitAsync(ModelStartupTimeout, cancellationToken))
-            {
-                throw new InvalidOperationException("语音识别模型加载失败。");
-            }
-
-            _logger.LogInformation("[VoskSpeech] Model loaded (PID: {ProcessId})", process.Id);
+            // Stop/exit callbacks observe a fully initialized process and job together.
+            _worker = session;
             return session;
         }
-        catch (TimeoutException)
+        catch
         {
-            onError("语音识别模型加载超时，请检查模型文件是否完整。");
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            // Caller cancelled startup.
-        }
-        catch (Exception ex)
-        {
-            onError($"无法加载语音识别模型：{ex.Message}");
-        }
-
-        // Wake any concurrent callers waiting on this startup attempt before
-        // deciding whether the failed process can be torn down here.
-        session.Ready.TrySetResult(false);
-        bool shouldStop;
-        lock (_lock)
-        {
-            shouldStop = ReferenceEquals(_worker, session) &&
-                         Volatile.Read(ref _workerWaiterCount) <= 1 &&
-                         _modelLeaseCount == 0 &&
-                         _exclusiveOwner is null &&
-                         _capture is null;
-        }
-
-        if (shouldStop)
-        {
-            StopWorker(session);
-        }
-        return null;
-    }
-
-    private void StopFailedWorkerIfUnused(WorkerSession expected)
-    {
-        bool shouldStop;
-        lock (_lock)
-        {
-            shouldStop = ReferenceEquals(_worker, expected) &&
-                         Volatile.Read(ref _workerWaiterCount) <= 1 &&
-                         _modelLeaseCount == 0 &&
-                         _capture is null &&
-                         _exclusiveOwner is null;
-        }
-
-        if (shouldStop)
-        {
-            StopWorker(expected);
+            RetireWorkerLocked(session);
+            throw;
         }
     }
 
-    private static async Task<WorkerSession?> WaitForWorkerReadyAsync(
-        WorkerSession worker,
-        Action<string> onError,
-        CancellationToken cancellationToken)
+    private void RetireWorkerLocked(WorkerSession worker)
     {
-        try
-        {
-            return await worker.Ready.Task.WaitAsync(ModelStartupTimeout, cancellationToken)
-                ? worker
-                : null;
-        }
-        catch (TimeoutException)
-        {
-            onError("语音识别模型加载超时，请检查模型文件是否完整。");
-            return null;
-        }
+        var shutdown = Task.Run(() => ShutdownProcess(worker.Process, worker.Job));
+        _retiringWorkers = _retiringWorkers.IsCompleted ? shutdown : Task.WhenAll(_retiringWorkers, shutdown);
     }
 
     private void OnWorkerOutput(object sender, DataReceivedEventArgs e)
@@ -939,6 +798,7 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
             worker = _worker;
             if (worker is null || !ReferenceEquals(worker.Process, process)) return;
             _worker = null;
+            _exclusiveOwner = null;
             capture = _capture;
             _capture = null;
         }
@@ -967,7 +827,7 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
             {
                 _capture = null;
                 cleared = true;
-                if (_modelLeaseCount == 0 && _exclusiveOwner is null)
+                if (_worker is { ModelLeases: 0 } && _exclusiveOwner is null)
                 {
                     workerToStop = _worker;
                 }
@@ -981,105 +841,36 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
 
         if (workerToStop is not null)
         {
-            StopWorker(workerToStop);
+            StopWorker(workerToStop, onlyIfUnused: true);
         }
     }
 
     private void ReleaseModel(WorkerSession expected)
     {
-        bool shouldStop;
         lock (_lock)
         {
-            if (!ReferenceEquals(_worker, expected))
-            {
-                return;
-            }
-
-            if (_modelLeaseCount > 0)
-            {
-                _modelLeaseCount--;
-            }
-
-            shouldStop = _modelLeaseCount == 0 &&
-                         _capture is null &&
-                         _exclusiveOwner is null;
+            if (expected.ModelLeases > 0) expected.ModelLeases--;
         }
-
-        if (shouldStop)
-        {
-            StopWorker(expected);
-        }
+        StopWorker(expected, onlyIfUnused: true);
     }
 
     private void ReleaseConversationReservation(object owner)
     {
-        WorkerSession? workerToStop = null;
-        var changed = false;
+        WorkerSession? worker;
         lock (_lock)
         {
-            if (ReferenceEquals(_exclusiveOwner, owner))
-            {
-                _exclusiveOwner = null;
-                changed = true;
-                if (_modelLeaseCount > 0)
-                {
-                    // Release the provisional lease acquired when the
-                    // reservation was created, including failed startups.
-                    _modelLeaseCount--;
-                }
-                if (_modelLeaseCount == 0 && _capture is null)
-                {
-                    workerToStop = _worker;
-                }
-            }
+            if (!ReferenceEquals(_exclusiveOwner, owner)) return;
+            _exclusiveOwner = null;
+            worker = _worker;
         }
-
-        if (workerToStop is not null)
-        {
-            StopWorker(workerToStop);
-        }
-
-        if (changed)
-        {
-            RaiseDictationStateChanged();
-        }
+        if (worker != null) StopWorker(worker, onlyIfUnused: true);
+        RaiseDictationStateChanged();
     }
 
     private void ReleaseConversation(WorkerSession expected, object owner)
     {
-        WorkerSession? workerToStop = null;
-        var changed = false;
-        lock (_lock)
-        {
-            if (ReferenceEquals(_exclusiveOwner, owner))
-            {
-                _exclusiveOwner = null;
-                changed = true;
-            }
-
-            if (ReferenceEquals(_worker, expected))
-            {
-                if (_modelLeaseCount > 0)
-                {
-                    _modelLeaseCount--;
-                }
-
-                if (_modelLeaseCount == 0 && _capture is null)
-                {
-                    workerToStop = expected;
-                }
-            }
-        }
-
-        if (workerToStop is not null)
-        {
-            StopWorker(workerToStop);
-        }
-
-        if (changed)
-        {
-            RaiseDictationStateChanged();
-        }
+        ReleaseModel(expected);
+        ReleaseConversationReservation(owner);
     }
 
     private StartCommandResult TrySendStartCommand(
@@ -1155,31 +946,27 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
         }
     }
 
-    private void StopWorker(WorkerSession? expected, bool waitForExit = false)
+    private void StopWorker(WorkerSession? expected, bool onlyIfUnused = false, bool notifyCapture = false)
     {
-        WorkerSession? worker;
         CaptureSession? capture;
         lock (_lock)
         {
-            worker = _worker;
+            var worker = _worker;
             if (worker is null || (expected is not null && !ReferenceEquals(worker, expected))) return;
+            if (onlyIfUnused && (worker.ModelLeases != 0 || worker.Waiters != 0 ||
+                                _exclusiveOwner != null || _capture != null)) return;
             _worker = null;
+            _exclusiveOwner = null;
             capture = _capture;
             _capture = null;
+            worker.Ready.TrySetResult(false);
+            RetireWorkerLocked(worker);
         }
 
-        worker.Ready.TrySetResult(false);
         capture?.Started.TrySetResult(false);
         capture?.Stopped.TrySetResult(true);
         capture?.CancellationRegistration.Dispose();
-        if (waitForExit)
-        {
-            ShutdownProcess(worker.Process, worker.Job);
-        }
-        else
-        {
-            _ = Task.Run(() => ShutdownProcess(worker.Process, worker.Job));
-        }
+        if (notifyCapture) SafeInvokeError(capture, "语音识别服务正在停止或更新，请稍后重试。");
         RaiseDictationStateChanged();
     }
 
@@ -1242,7 +1029,10 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
             _disposed = true;
         }
 
-        StopWorker(null, waitForExit: true);
+        StopWorker(null);
+        Task retiring;
+        lock (_lock) retiring = _retiringWorkers;
+        retiring.GetAwaiter().GetResult();
     }
 
     private sealed class ModelLease(VoskSpeechService service, WorkerSession worker) : IDisposable
@@ -1279,11 +1069,14 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
     {
         private readonly object _gate = new();
         private readonly Func<Task> _finishAsync;
-        private readonly Action _cancel;
+        private readonly Func<Task> _cancel;
         private Task? _finishTask;
         private bool _canceled;
 
         internal DictationSession(Func<Task> finishAsync, Action cancel)
+            : this(finishAsync, () => { cancel(); return Task.CompletedTask; }) { }
+
+        internal DictationSession(Func<Task> finishAsync, Func<Task> cancel)
         {
             _finishAsync = finishAsync;
             _cancel = cancel;
@@ -1293,11 +1086,6 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
         {
             lock (_gate)
             {
-                if (_canceled)
-                {
-                    return Task.CompletedTask;
-                }
-
                 return _finishTask ??= _finishAsync();
             }
         }
@@ -1312,9 +1100,9 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
                 }
 
                 _canceled = true;
+                var cancelTask = _cancel();
+                _finishTask = _finishTask is null ? cancelTask : Task.WhenAll(_finishTask, cancelTask);
             }
-
-            _cancel();
         }
 
         public async ValueTask DisposeAsync()

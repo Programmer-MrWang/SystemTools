@@ -19,29 +19,6 @@
         <system:Int32 x:Key="FlashAnimationStyle">1</system:Int32>
     </ci:ComponentBase.Resources>
 
-    <ci:ComponentBase.Styles>
-        <Style Selector="local|BetterCarouselContainerComponent ListBoxItem">
-            <Setter Property="Opacity" Value="0" />
-            <Setter Property="IsVisible" Value="False" />
-        </Style>
-
-        <Style Selector="local|BetterCarouselContainerComponent ListBoxItem[IsSelected=True]">
-            <Setter Property="Opacity" Value="1" />
-            <Setter Property="IsVisible" Value="True" />
-        </Style>
-
-        <Style Selector="local|BetterCarouselContainerComponent ListBoxItem[IsSelected=False]">
-            <Setter Property="IsVisible" Value="False" />
-        </Style>
-
-        <Style Selector="local|BetterCarouselContainerComponent ListBoxItem[(local|BetterCarouselContainerComponent.IsAnimationEnabled)=True]">
-            <Setter Property="RenderTransform">
-                <TranslateTransform Y="0" />
-            </Setter>
-        </Style>
-
-    </ci:ComponentBase.Styles>
-
     <Grid DataContext="{Binding RelativeSource={RelativeSource FindAncestor, AncestorType=local:BetterCarouselContainerComponent}}"
           x:Name="GridRoot">
 
@@ -82,6 +59,8 @@
                 </ListBox.ItemsPanel>
                 <ListBox.ItemContainerTheme>
                     <ControlTheme TargetType="ListBoxItem">
+                        <Setter Property="IsVisible" Value="{Binding $self.IsSelected}" />
+                        <Setter Property="Opacity" Value="1" />
                         <Setter Property="Focusable" Value="False" />
                         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                         <Setter Property="HorizontalAlignment" Value="Stretch" />

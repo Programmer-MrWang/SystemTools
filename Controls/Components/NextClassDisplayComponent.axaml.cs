@@ -184,22 +184,13 @@ public partial class NextClassDisplayComponent : ComponentBase<NextClassDisplayS
         }
 
         var now = exactTimeService.GetCurrentLocalDateTime().TimeOfDay;
-        var validLessonSlots = classPlan.TimeLayout.Layouts
-            .Where(x => x.TimeType == 0)
-            .ToList();
-
-        foreach (var candidateTime in validLessonSlots)
+        var slot = 0;
+        foreach (var candidateTime in classPlan.TimeLayout.Layouts)
         {
-            if (candidateTime.StartTime <= now)
-            {
-                continue;
-            }
-
-            var candidateClassInfo = classPlan.Classes.FirstOrDefault(x => ReferenceEquals(x.CurrentTimeLayoutItem, candidateTime));
-            if (candidateClassInfo == null)
-            {
-                continue;
-            }
+            if (candidateTime.TimeType != 0) continue;
+            if (slot >= classPlan.Classes.Count) break;
+            var candidateClassInfo = classPlan.Classes[slot++];
+            if (candidateTime.StartTime <= now) continue;
 
             if (!candidateClassInfo.IsEnabled)
             {

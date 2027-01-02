@@ -17,12 +17,19 @@ public class SettingsPageLazy : ContentControl
     private ContentPresenter? _contentPresenter;
     private ExpressiveLoadingIndicator? _loadingIndicator;
     private bool _isContentChangesPending = true;
+    private int _revision;
 
     public SettingsPageLazy()
     {
         this.GetObservable(ContentProperty).Subscribe(_ => UpdateContent());
         this.GetObservable(ContentTemplateProperty).Subscribe(_ => UpdateContent());
         Loaded += OnLoaded;
+        Unloaded += (_, _) =>
+        {
+            _revision++;
+            _isContentChangesPending = true;
+            SetLoading(false);
+        };
     }
 
     private void OnLoaded(object? sender, RoutedEventArgs e)
@@ -42,31 +49,48 @@ public class SettingsPageLazy : ContentControl
         }
 
         _isContentChangesPending = false;
+        var revision = ++_revision;
         if (IThemeService.IsWaitForTransientDisabled)
         {
-            _contentPresenter?.Content = Content;
-            _contentPresenter?.ContentTemplate = ContentTemplate;
-            SetCompositionOpacity(_contentPresenter, 1f);
-            SetCompositionOpacity(_loadingIndicator, 0f);
+            SetLoading(false);
+            Present();
             return;
         }
 
         SetCompositionOpacity(_contentPresenter, 0f);
-        SetCompositionOpacity(_loadingIndicator, 1f, 100);
-        _loadingIndicator?.IsActive = true;
-        _loadingIndicator?.IsVisible = true;
-        Dispatcher.Post(() =>
+        SetLoading(true);
+        Dispatcher.UIThread.Post(() =>
         {
-            _contentPresenter?.Content = Content;
-            _contentPresenter?.ContentTemplate = ContentTemplate;
-            Dispatcher.Post(() =>
+            if (!IsLoaded || revision != _revision) return;
+            Present();
+            Dispatcher.UIThread.Post(() =>
             {
+                if (!IsLoaded || revision != _revision) return;
                 SetCompositionOpacity(_contentPresenter, 1f);
-                SetCompositionOpacity(_loadingIndicator, 0f);
-                _loadingIndicator?.IsVisible = false;
-                _loadingIndicator?.IsActive = false;
+                SetLoading(false);
             }, DispatcherPriority.Loaded);
         });
+    }
+
+    private void Present()
+    {
+        if (_contentPresenter == null) return;
+        _contentPresenter.ContentTemplate = ContentTemplate;
+        _contentPresenter.Content = Content;
+    }
+
+    private void SetLoading(bool loading)
+    {
+        if (_loadingIndicator == null) return;
+        _loadingIndicator.IsVisible = _loadingIndicator.IsActive = loading;
+        if (loading) SetCompositionOpacity(_loadingIndicator, 1f, 100);
+        else if (_contentPresenter != null && IThemeService.IsWaitForTransientDisabled)
+        {
+            var visual = ElementComposition.GetElementVisual(_contentPresenter);
+            if (visual == null) return;
+            visual.StopAnimation("Opacity");
+            visual.Opacity = 1f;
+        }
     }
 
     protected override void OnApplyTemplate(TemplateAppliedEventArgs e)

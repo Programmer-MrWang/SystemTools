@@ -39,6 +39,7 @@ public partial class BetterCarouselContainerComponent : ComponentBase<BetterCaro
     private DateTime _lastProgressUpdatedAt = DateTime.MinValue;
     private bool _isLoaded;
     private bool _isAnimating;
+    private System.Threading.CancellationTokenSource? _transition;
 
     public static readonly AttachedProperty<bool> IsAnimationEnabledProperty =
         AvaloniaProperty.RegisterAttached<BetterCarouselContainerComponent, Control, bool>("IsAnimationEnabled", inherits: true);
@@ -66,7 +67,7 @@ public partial class BetterCarouselContainerComponent : ComponentBase<BetterCaro
             _selectedIndex = value;
             OnPropertyChanged(nameof(SelectedIndex));
             
-            if (Settings.IsAnimationEnabled && oldIndex >= 0 && oldIndex < Settings.Children.Count)
+            if (_isLoaded && Settings.IsAnimationEnabled && oldIndex >= 0 && oldIndex < Settings.Children.Count && value >= 0)
             {
                 _ = AnimateTransitionAsync(oldIndex, value);
             }
@@ -102,7 +103,7 @@ public partial class BetterCarouselContainerComponent : ComponentBase<BetterCaro
         _slideInAnimation = new Animation
         {
             Duration = TimeSpan.FromMilliseconds(250),
-            FillMode = FillMode.Forward,
+            FillMode = FillMode.None,
             Easing = new QuadraticEaseOut(),
             Children =
             {
@@ -130,7 +131,7 @@ public partial class BetterCarouselContainerComponent : ComponentBase<BetterCaro
         _slideOutAnimation = new Animation
         {
             Duration = TimeSpan.FromMilliseconds(200),
-            FillMode = FillMode.Forward,
+            FillMode = FillMode.None,
             Easing = new QuadraticEaseIn(),
             Children =
             {
@@ -158,7 +159,7 @@ public partial class BetterCarouselContainerComponent : ComponentBase<BetterCaro
         _flashInAnimation = new Animation
         {
             Duration = TimeSpan.FromMilliseconds(300),
-            FillMode = FillMode.Forward,
+            FillMode = FillMode.None,
             Children =
             {
                 new KeyFrame
@@ -199,7 +200,7 @@ public partial class BetterCarouselContainerComponent : ComponentBase<BetterCaro
         _flashOutAnimation = new Animation
         {
             Duration = TimeSpan.FromMilliseconds(200),
-            FillMode = FillMode.Forward,
+            FillMode = FillMode.None,
             Children =
             {
                 new KeyFrame
@@ -224,7 +225,7 @@ public partial class BetterCarouselContainerComponent : ComponentBase<BetterCaro
         _fadeInAnimation = new Animation
         {
             Duration = TimeSpan.FromMilliseconds(250),
-            FillMode = FillMode.Forward,
+            FillMode = FillMode.None,
             Easing = new QuadraticEaseOut(),
             Children =
             {
@@ -244,7 +245,7 @@ public partial class BetterCarouselContainerComponent : ComponentBase<BetterCaro
         _fadeOutAnimation = new Animation
         {
             Duration = TimeSpan.FromMilliseconds(200),
-            FillMode = FillMode.Forward,
+            FillMode = FillMode.None,
             Easing = new QuadraticEaseIn(),
             Children =
             {
@@ -263,74 +264,49 @@ public partial class BetterCarouselContainerComponent : ComponentBase<BetterCaro
     }
 
     private async Task AnimateTransitionAsync(int fromIndex, int toIndex)
-{
-    if (_isAnimating || CarouselListBox == null) return;
-    
-    _isAnimating = true;
-    
-    try
     {
-        var container = CarouselListBox.ContainerFromIndex(fromIndex);
-        if (container is ListBoxItem fromItem)
+        if (_isAnimating || CarouselListBox == null) return;
+        using var source = new System.Threading.CancellationTokenSource();
+        _transition = source;
+        _isAnimating = true;
+        var from = CarouselListBox.ContainerFromIndex(fromIndex) as ListBoxItem;
+        var to = CarouselListBox.ContainerFromIndex(toIndex) as ListBoxItem;
+        try
         {
-            if (fromItem.RenderTransform == null)
+            if (from == null || to == null || ReferenceEquals(from, to)) return;
+            var (outgoing, incoming) = Settings.AnimationStyle switch
             {
-                fromItem.RenderTransform = new TranslateTransform();
-            }
-
-            var outAnimation = Settings.AnimationStyle switch
-            {
-                BetterCarouselAnimationStyle.Flash => _flashOutAnimation,
-                BetterCarouselAnimationStyle.Fade => _fadeOutAnimation,
-                _ => _slideOutAnimation
+                BetterCarouselAnimationStyle.Flash => (_flashOutAnimation, _flashInAnimation),
+                BetterCarouselAnimationStyle.Fade => (_fadeOutAnimation, _fadeInAnimation),
+                _ => (_slideOutAnimation, _slideInAnimation)
             };
-            
-            if (outAnimation != null)
-            {
-                await outAnimation.RunAsync(fromItem);
-            }
-            
-            fromItem.Opacity = 0;
-            fromItem.IsVisible = false;
-            fromItem.RenderTransform = null;
+
+            // Only override the two carousel containers during the transition.
+            // Clearing these values restores each container's selection binding.
+            from.RenderTransform = new TranslateTransform();
+            to.RenderTransform = new TranslateTransform();
+            from.IsVisible = true;
+            to.IsVisible = false;
+            if (outgoing != null) await outgoing.RunAsync(from, source.Token);
+            source.Token.ThrowIfCancellationRequested();
+            from.IsVisible = false;
+            to.IsVisible = true;
+            if (incoming != null) await incoming.RunAsync(to, source.Token);
         }
-
-        var toContainer = CarouselListBox.ContainerFromIndex(toIndex);
-        if (toContainer is ListBoxItem toItem)
+        catch (OperationCanceledException) when (source.IsCancellationRequested) { }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"轮播动画失败：{ex.Message}"); }
+        finally
         {
-            if (toItem.RenderTransform == null)
+            foreach (var item in new[] { from, to })
             {
-                toItem.RenderTransform = new TranslateTransform();
+                item?.ClearValue(OpacityProperty);
+                item?.ClearValue(RenderTransformProperty);
+                item?.ClearValue(IsVisibleProperty);
             }
-
-            toItem.Opacity = 0;
-            toItem.IsVisible = true;
-
-            var inAnimation = Settings.AnimationStyle switch
-            {
-                BetterCarouselAnimationStyle.Flash => _flashInAnimation,
-                BetterCarouselAnimationStyle.Fade => _fadeInAnimation,
-                _ => _slideInAnimation
-            };
-            
-            if (inAnimation != null)
-            {
-                await inAnimation.RunAsync(toItem);
-            }
-            
-            toItem.Opacity = 1;
-            toItem.RenderTransform = null;
+            _isAnimating = false;
+            _transition = null;
         }
     }
-    catch (Exception ex)
-    {
-        System.Diagnostics.Debug.WriteLine($"Animation error: {ex.Message}");
-    }
-    finally
-    {
-        _isAnimating = false;
-    }
-}
 
     private void BetterCarouselContainerComponent_OnAttachedToVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
     {
@@ -364,6 +340,7 @@ public partial class BetterCarouselContainerComponent : ComponentBase<BetterCaro
         }
 
         _isLoaded = false;
+        _transition?.Cancel();
         Settings.PropertyChanged -= OnSettingsPropertyChanged;
         Settings.Children.CollectionChanged -= OnChildrenCollectionChanged;
         Settings.ComponentDisplayDurations.CollectionChanged -= OnDurationCollectionChanged;
@@ -424,6 +401,7 @@ public partial class BetterCarouselContainerComponent : ComponentBase<BetterCaro
 
     private void OnChildrenCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
+        _transition?.Cancel();
         if (e.OldItems != null)
         {
             foreach (var item in e.OldItems.OfType<ComponentSettings>())

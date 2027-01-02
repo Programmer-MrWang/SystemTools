@@ -31,13 +31,17 @@ public partial class ScrollingTextComponent : ComponentBase<ScrollingTextSetting
 
     private void ScrollingTextComponent_OnLoaded(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
+        Settings.PropertyChanged -= OnSettingsPropertyChanged;
         Settings.PropertyChanged += OnSettingsPropertyChanged;
+        FirstTextBlock.SizeChanged -= OnTextSizeChanged;
+        FirstTextBlock.SizeChanged += OnTextSizeChanged;
         UpdateMarquee();
     }
 
     private void ScrollingTextComponent_OnUnloaded(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         Settings.PropertyChanged -= OnSettingsPropertyChanged;
+        FirstTextBlock.SizeChanged -= OnTextSizeChanged;
         StopAnimation();
     }
 
@@ -51,41 +55,35 @@ public partial class ScrollingTextComponent : ComponentBase<ScrollingTextSetting
         }
     }
 
+    private void OnTextSizeChanged(object? sender, SizeChangedEventArgs e) => UpdateMarquee();
+
     private void StopAnimation()
     {
-        try { _cts?.Cancel(); _cts?.Dispose(); } catch { }
+        var previous = _cts;
         _cts = null;
+        previous?.Cancel();
     }
 
-        private void UpdateMarquee()
+    private void UpdateMarquee()
     {
         StopAnimation();
-        _cts = new CancellationTokenSource();
-        var token = _cts.Token;
-
+        if (!IsLoaded) return;
+        var owner = _cts = new CancellationTokenSource();
+        var token = owner.Token;
         Dispatcher.UIThread.Post(async () =>
         {
             try
             {
-                if (token.IsCancellationRequested) return;
-                if (LayoutRoot == null || ScrollingContent == null || FirstTextBlock == null || GapCanvas == null) return;
-
-                for (int i = 0; i < 10; i++)
-                {
-                    if (token.IsCancellationRequested) return;
-                    if (FirstTextBlock.Bounds.Width > 0 && FirstTextBlock.Bounds.Height > 0) break;
-                    await Task.Delay(100, token);
-                }
-
-                double textWidth = FirstTextBlock.Bounds.Width;
-                double textHeight = FirstTextBlock.Bounds.Height;
-                double maxWidth = Settings.ComponentWidth;
-                
+                if (token.IsCancellationRequested || !IsLoaded) return;
+                FirstTextBlock.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                var textWidth = FirstTextBlock.DesiredSize.Width;
+                var textHeight = FirstTextBlock.DesiredSize.Height;
+                var maxWidth = double.IsFinite(Settings.ComponentWidth) ? Math.Max(24, Settings.ComponentWidth) : 400;
                 if (textWidth <= 0 || textHeight <= 0)
                 {
+                    LayoutRoot.Width = 0;
                     return;
                 }
-                
                 double finalWidth = Math.Min(textWidth + 24, maxWidth);
                 LayoutRoot.Width = finalWidth;
 
@@ -94,14 +92,14 @@ public partial class ScrollingTextComponent : ComponentBase<ScrollingTextSetting
 
                 Canvas.SetLeft(ScrollingContent, 0);
                 
-                await Task.Yield(); 
+                token.ThrowIfCancellationRequested();
                 double topOffset = (finalHeight - 12 - textHeight) / 2;
                 Canvas.SetTop(ScrollingContent, Math.Max(0, topOffset));
 
                 if (textWidth > (finalWidth - 12))
                 {
                     double totalDistance = textWidth + GapCanvas.Width;
-                    double durationSec = totalDistance / Math.Max(10, Settings.ScrollSpeed);
+                    double durationSec = totalDistance / (double.IsFinite(Settings.ScrollSpeed) ? Math.Clamp(Settings.ScrollSpeed, 10, 5000) : 50);
 
                     var animation = new Animation
                     {
@@ -125,7 +123,12 @@ public partial class ScrollingTextComponent : ComponentBase<ScrollingTextSetting
             {
                 System.Diagnostics.Debug.WriteLine($"[ScrollingText] UpdateMarquee error: {ex.Message}");
             }
-        }, DispatcherPriority.Loaded);
+            finally
+            {
+                if (ReferenceEquals(owner, _cts)) _cts = null;
+                owner.Dispose();
+            }
+        }, DispatcherPriority.Background);
     }
 
 }

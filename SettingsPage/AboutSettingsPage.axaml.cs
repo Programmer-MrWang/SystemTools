@@ -38,13 +38,12 @@ public partial class AboutSettingsPage : SettingsPageBase
         _titleImageCacheService = IAppHost.TryGetService<AboutTitleImageCacheService>();
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
-        LoadPluginIcon();
-
         CheckAutoSwitchTab();
     }
 
     private void OnLoaded(object? sender, RoutedEventArgs e)
     {
+        LoadPluginIcon();
         if (_titleImageCacheService == null)
         {
             LoadTitleImage(Path.Combine(GlobalConstants.Information.PluginFolder, "title.png"));
@@ -58,6 +57,8 @@ public partial class AboutSettingsPage : SettingsPageBase
 
     private void OnUnloaded(object? sender, RoutedEventArgs e)
     {
+        ReplaceImage(TitleImage, null);
+        ReplaceImage(PluginIcon, null);
         if (_titleImageCacheService != null)
         {
             _titleImageCacheService.ImagePathChanged -= OnTitleImagePathChanged;
@@ -66,7 +67,18 @@ public partial class AboutSettingsPage : SettingsPageBase
 
     private void OnTitleImagePathChanged(object? sender, string imagePath)
     {
-        Avalonia.Threading.Dispatcher.UIThread.Post(() => LoadTitleImage(imagePath));
+        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            if (IsLoaded && imagePath == _titleImageCacheService?.CurrentImagePath) LoadTitleImage(imagePath);
+        });
+    }
+
+    private static void ReplaceImage(Image target, Bitmap? image)
+    {
+        var old = target.Source as Bitmap;
+        target.Source = image;
+        if (old != null && !ReferenceEquals(old, image))
+            Avalonia.Threading.Dispatcher.UIThread.Post(old.Dispose, Avalonia.Threading.DispatcherPriority.Background);
     }
 
     private void LoadTitleImage(string imagePath)
@@ -78,10 +90,7 @@ public partial class AboutSettingsPage : SettingsPageBase
                 return;
             }
 
-            var bitmap = new Bitmap(imagePath);
-            var previousBitmap = TitleImage.Source as Bitmap;
-            TitleImage.Source = bitmap;
-            previousBitmap?.Dispose();
+            ReplaceImage(TitleImage, new Bitmap(imagePath));
         }
         catch (Exception ex)
         {
@@ -142,8 +151,7 @@ public partial class AboutSettingsPage : SettingsPageBase
 
             if (File.Exists(iconPath))
             {
-                var bitmap = new Bitmap(iconPath);
-                PluginIcon.Source = bitmap;
+                ReplaceImage(PluginIcon, new Bitmap(iconPath));
             }
         }
         catch (Exception ex)
@@ -300,6 +308,7 @@ public class AboutSettingsViewModel : INotifyPropertyChanged
         get => _selectedTabIndex;
         set
         {
+            if (value < 0 || value >= _markdownFiles.Length) return;
             if (_selectedTabIndex != value)
             {
                 _selectedTabIndex = value;

@@ -11,7 +11,7 @@
                                       VerticalAlignment="Stretch"
                                       HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
                                       VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
-                    <classIslandControls:ExpressiveLoadingIndicator x:Name="PART_LoadingIndicator"
+                    <classIslandControls:ExpressiveLoadingIndicator x:Name="PART_LoadingIndicator" IsVisible="False" IsActive="False" IsHitTestVisible="False"
                                                                     Margin="8"
                                                                     HorizontalAlignment="Center"
                                                                     VerticalAlignment="Center" />

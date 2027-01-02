@@ -14,6 +14,7 @@ using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using SystemTools.Models.ComponentSettings;
 using RoutedEventArgs = Avalonia.Interactivity.RoutedEventArgs;
@@ -39,9 +40,10 @@ public partial class LocalQuoteComponent : ComponentBase<LocalQuoteSettings>, IN
     private int _currentIndex = -1;
     private string _loadedPath = string.Empty;
     private bool _isAnimating;
+    private CancellationTokenSource? _lifetime;
+    private long _displayTimestamp;
     private bool _isLoaded;
     private string _currentQuote = "（请先在组件设置中选择 txt 文件）";
-    private DateTime _displayStartedAt = DateTime.UtcNow;
     private double _currentCycleDurationSeconds = 6;
 
     public string CurrentQuote
@@ -150,9 +152,7 @@ public partial class LocalQuoteComponent : ComponentBase<LocalQuoteSettings>, IN
         Settings.PropertyChanged += OnSettingsPropertyChanged;
         _lessonsService.PreMainTimerTicked += LessonsServiceOnPreMainTimerTicked;
         
-        LoadQuotesFromFile(Settings.QuotesFilePath, showFirstQuote: false);
-        
-        RestoreStateAndStartTimer();
+        _ = ReloadAsync(Settings.QuotesFilePath, restore: true);
     }
 
     private void LocalQuoteComponent_OnUnloaded(object? sender, RoutedEventArgs e)
@@ -163,6 +163,7 @@ public partial class LocalQuoteComponent : ComponentBase<LocalQuoteSettings>, IN
         }
 
         _isLoaded = false;
+        CancelCycle();
         Settings.PropertyChanged -= OnSettingsPropertyChanged;
         if (_lessonsService is { } lessonsService)
         {
@@ -190,8 +191,8 @@ public partial class LocalQuoteComponent : ComponentBase<LocalQuoteSettings>, IN
 
         if (e.PropertyName == nameof(Settings.QuotesFilePath))
         {
-            LoadQuotesFromFile(Settings.QuotesFilePath, showFirstQuote: true);
-            EnsureTimersForQuoteState();
+            _ = ReloadAsync(Settings.QuotesFilePath, restore: false);
+            return;
         }
 
         if (e.PropertyName == nameof(Settings.PlaybackOrder))
@@ -208,7 +209,8 @@ public partial class LocalQuoteComponent : ComponentBase<LocalQuoteSettings>, IN
             return;
         }
 
-        double initialDelay = Settings.CarouselIntervalSeconds;
+        var interval = Math.Clamp(Settings.CarouselIntervalSeconds, 1, 8000);
+        double initialDelay = interval;
 
         if (Settings.IsPersistenceEnabled)
         {
@@ -225,9 +227,9 @@ public partial class LocalQuoteComponent : ComponentBase<LocalQuoteSettings>, IN
 
             var elapsed = (DateTime.Now - Settings.LastSwitchTime).TotalSeconds;
             
-            if (elapsed >= 0 && elapsed < Settings.CarouselIntervalSeconds)
+            if (elapsed >= 0 && elapsed < interval)
             {
-                initialDelay = Settings.CarouselIntervalSeconds - elapsed;
+                initialDelay = Math.Max(0.5, interval - elapsed);
             }
             else
             {
@@ -251,14 +253,14 @@ public partial class LocalQuoteComponent : ComponentBase<LocalQuoteSettings>, IN
             return;
         }
 
-        if (Math.Abs(_carouselTimer.Interval.TotalSeconds - Settings.CarouselIntervalSeconds) > 0.1)
+        if (Math.Abs(_carouselTimer.Interval.TotalSeconds - Math.Clamp(Settings.CarouselIntervalSeconds, 1, 8000)) > 0.1)
         {
             RefreshTimerInterval();
         }
 
         if (!string.Equals(_loadedPath, Settings.QuotesFilePath, StringComparison.Ordinal))
         {
-            LoadQuotesFromFile(Settings.QuotesFilePath, showFirstQuote: true);
+            _ = ReloadAsync(Settings.QuotesFilePath, restore: false);
             return;
         }
 
@@ -272,70 +274,78 @@ public partial class LocalQuoteComponent : ComponentBase<LocalQuoteSettings>, IN
         RestartProgressCycle(interval);
     }
 
-    private void LoadQuotesFromFile(string path, bool showFirstQuote)
+    private void CancelCycle()
     {
-        _quotes.Clear();
-        _currentIndex = -1;
-        _loadedPath = path;
-        ResetVisualState();
+        _carouselTimer.Stop();
+        var old = _lifetime;
+        _lifetime = null;
+        old?.Cancel();
+        old?.Dispose();
+        _isAnimating = false;
+    }
 
+    private async Task ReloadAsync(string path, bool restore)
+    {
+        CancelCycle();
+        if (!_isLoaded) return;
+        _lifetime = new CancellationTokenSource();
+        var token = _lifetime.Token;
+        _quotes.Clear();
+        _loadedPath = path;
+        _currentIndex = -1;
+        ResetVisualState();
         if (string.IsNullOrWhiteSpace(path))
         {
-            _carouselTimer.Stop();
             CurrentQuote = "（请先在组件设置中选择 txt 文件）";
-            return;
-        }
-
-        if (!File.Exists(path))
-        {
-            _carouselTimer.Stop();
-            CurrentQuote = "（txt 文件不存在）";
             return;
         }
 
         try
         {
-            using (var reader = new StreamReader(path, Encoding.UTF8, true))
+            var loaded = await Task.Run(async () =>
             {
-                string? line;
-                while ((line = reader.ReadLine()) != null)
+                var lines = new List<string>();
+                using var reader = new StreamReader(path, Encoding.UTF8, true);
+                while (await reader.ReadLineAsync(token).ConfigureAwait(false) is { } line)
                 {
-                    var trimmed = line.Trim();
-                    if (!string.IsNullOrWhiteSpace(trimmed))
-                    {
-                        _quotes.Add(trimmed);
-                    }
+                    token.ThrowIfCancellationRequested();
+                    if (!string.IsNullOrWhiteSpace(line)) lines.Add(line.Trim());
                 }
-            }
-
+                return lines;
+            }, token);
+            if (token.IsCancellationRequested || !_isLoaded) return;
+            _quotes.AddRange(loaded);
             if (_quotes.Count == 0)
             {
-                _carouselTimer.Stop();
                 CurrentQuote = "（文件中没有可显示内容）";
                 return;
             }
-
-            if (showFirstQuote)
+            if (restore) RestoreStateAndStartTimer();
+            else
             {
+                RefreshTimerInterval();
                 ShowNextQuote();
+                EnsureTimersForQuoteState();
             }
         }
-        catch
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex)
         {
-            _carouselTimer.Stop();
-            CurrentQuote = "（读取 txt 文件失败）";
+            if (!token.IsCancellationRequested && _isLoaded)
+                CurrentQuote = ex is FileNotFoundException or DirectoryNotFoundException
+                    ? "（txt 文件不存在）" : "（读取 txt 文件失败）";
         }
     }
 
-    private async void ShowNextQuote()
+    private void ShowNextQuote()
     {
-        if (_quotes.Count == 0 || _isAnimating)
-        {
-            return;
-        }
-        
-        RestartProgressCycle(_carouselTimer.Interval.TotalSeconds);
+        if (!_isLoaded || _lifetime == null || _quotes.Count == 0 || _isAnimating) return;
+        _ = ShowNextQuoteAsync(_lifetime.Token);
+    }
 
+    private async Task ShowNextQuoteAsync(CancellationToken token)
+    {
+        RestartProgressCycle(_carouselTimer.Interval.TotalSeconds);
         _currentIndex = Settings.PlaybackOrder == LocalQuotePlaybackOrder.Random
             ? _random.Next(_quotes.Count)
             : (_currentIndex + 1) % _quotes.Count;
@@ -357,10 +367,12 @@ public partial class LocalQuoteComponent : ComponentBase<LocalQuoteSettings>, IN
         _isAnimating = true;
         try
         {
-            await _swapOutAnimation.RunAsync(QuoteTextBlock);
+            await _swapOutAnimation.RunAsync(QuoteTextBlock, token);
+            token.ThrowIfCancellationRequested();
             CurrentQuote = next;
-            await _swapInAnimation.RunAsync(QuoteTextBlock);
+            await _swapInAnimation.RunAsync(QuoteTextBlock, token);
         }
+        catch (Exception) when (token.IsCancellationRequested) { }
         catch
         {
             CurrentQuote = next;
@@ -368,7 +380,7 @@ public partial class LocalQuoteComponent : ComponentBase<LocalQuoteSettings>, IN
         }
         finally
         {
-            _isAnimating = false;
+            if (!token.IsCancellationRequested) _isAnimating = false;
         }
     }
 
@@ -388,8 +400,8 @@ public partial class LocalQuoteComponent : ComponentBase<LocalQuoteSettings>, IN
 
     private void RestartProgressCycle(double durationSeconds)
     {
-        _currentCycleDurationSeconds = Math.Max(1, durationSeconds);
-        _displayStartedAt = DateTime.UtcNow;
+        _currentCycleDurationSeconds = Math.Clamp(durationSeconds, 0.5, 8000);
+        _displayTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
         UpdateProgressState();
     }
 
@@ -401,7 +413,7 @@ public partial class LocalQuoteComponent : ComponentBase<LocalQuoteSettings>, IN
             return;
         }
 
-        var elapsed = (DateTime.UtcNow - _displayStartedAt).TotalSeconds;
+        var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(_displayTimestamp).TotalSeconds;
         var ratio = Math.Clamp(elapsed / _currentCycleDurationSeconds, 0, 1);
         SetProgress(ratio * 100);
     }

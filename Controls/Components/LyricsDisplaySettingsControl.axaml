@@ -83,7 +83,7 @@
                     IconSource="{ci:FluentIconSource &#xF4AB;}">
                     <controls:FASettingsExpander.Footer>
                         <StackPanel Orientation="Horizontal">
-                            <controls1:ExperimentalBadge IsVisible="{Binding Settings.IsExperimentalModeActivated}" />
+                            <controls1:ExperimentalBadge IsVisible="{Binding IsExperimentalMode}" />
                         <ToggleSwitch IsChecked="{Binding Settings.KeepLyricsWindowBottom, Mode=TwoWay}" />
                         </StackPanel>
                     </controls:FASettingsExpander.Footer>

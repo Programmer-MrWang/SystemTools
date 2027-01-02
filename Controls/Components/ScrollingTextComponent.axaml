@@ -52,12 +52,12 @@
                        IsHitTestVisible="False" />
 
             <!-- LED点阵蒙版 -->
-            <Border IsHitTestVisible="True" Opacity="0.2">
+            <Border IsHitTestVisible="False" Opacity="0.2">
                 <Border.Background>
                     <VisualBrush DestinationRect="0,0,1,1" TileMode="Tile">
                         <VisualBrush.Visual>
                             <Canvas Width="4" Height="4">
-                                <Ellipse Width="2" Height="2"  Canvas.Left="1" Canvas.Top="1" />
+                                <Ellipse Width="2" Height="2" Fill="Black" Canvas.Left="1" Canvas.Top="1" />
                             </Canvas>
                         </VisualBrush.Visual>
                     </VisualBrush>

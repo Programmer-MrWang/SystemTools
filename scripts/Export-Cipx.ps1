@@ -57,7 +57,7 @@ try {
         $summary = @{ $file.Name = $md5 } | ConvertTo-Json -Compress
         "<!-- CLASSISLAND_PKG_MD5 $summary -->" | Set-Content -LiteralPath (Join-Path $file.DirectoryName 'checksums.md') -Encoding ascii
     }
-    Write-Output "已核验 $name，共 $($names.Count) 个文件，SHA-256 $sha"
+    Write-Output "Verified $name ($($names.Count) files) SHA-256 $sha"
 } finally {
     $archive.Dispose()
 }

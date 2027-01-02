@@ -131,6 +131,10 @@ public sealed class MainWindowBackgroundCaptureService(
                     await Task.Delay(50, cancellationToken);
                 }
 
+                // Host activation or a settings change can reset affinity during
+                // the compositor delay. Skip this frame if the window is visible
+                // to capture again and let the next pass reacquire exclusion.
+                if (!IsExcludedFromCapture(handle)) return null;
                 var regions = new List<MainWindowBackgroundRegion>(captureAreas.Count);
                 try
                 {
@@ -138,9 +142,9 @@ public sealed class MainWindowBackgroundCaptureService(
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         var bitmap = new Bitmap(area.Width, area.Height);
+                        regions.Add(new MainWindowBackgroundRegion(area, bitmap));
                         using var graphics = Graphics.FromImage(bitmap);
                         graphics.CopyFromScreen(area.Left, area.Top, 0, 0, area.Size);
-                        regions.Add(new MainWindowBackgroundRegion(area, bitmap));
                     }
 
                     return new MainWindowBackgroundFrame(regions);
@@ -160,10 +164,9 @@ public sealed class MainWindowBackgroundCaptureService(
                 lock (_affinityLock)
                 {
                     _activeCaptures--;
-                    if (_continuousCaptureUsers == 0)
-                    {
-                        RestoreCaptureAffinity();
-                    }
+                    // Do not force exclusion between samples. The host owns
+                    // normal display affinity, including changes during capture.
+                    RestoreCaptureAffinity();
                 }
             }
         }
@@ -258,7 +261,8 @@ public sealed class MainWindowBackgroundCaptureService(
             false => WdaNone,
             null => _originalAffinity
         };
-        if (!SetWindowDisplayAffinity(_affinityWindowHandle, targetAffinity))
+        if (IsExcludedFromCapture(_affinityWindowHandle) && targetAffinity != WdaExcludeFromCapture &&
+            !SetWindowDisplayAffinity(_affinityWindowHandle, targetAffinity))
         {
             logger.LogWarning(
                 "Failed to restore the ClassIsland main window capture affinity. Error code: {ErrorCode}.",

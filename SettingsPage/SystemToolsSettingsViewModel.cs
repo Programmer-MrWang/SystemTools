@@ -77,6 +77,16 @@ public partial class FloatingTriggerItem : ObservableObject
 
 public partial class FloatingTriggerRow : ObservableObject
 {
+    internal List<(int Index, string Id)> UnavailableButtons { get; } = [];
+
+    internal List<string> GetPersistedIds()
+    {
+        var ids = Buttons.Select(item => item.ButtonId).ToList();
+        foreach (var (index, id) in UnavailableButtons)
+            if (!ids.Contains(id)) ids.Insert(Math.Min(index, ids.Count), id);
+        return ids;
+    }
+
     [ObservableProperty] private ObservableCollection<FloatingTriggerItem> _buttons = new();
     [ObservableProperty] private int _rowIndex = 0;
     [ObservableProperty] private RowRulesetConfig _rowRuleset = new();
@@ -608,20 +618,8 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
         HasFloatingTriggerEntries = entries.Count > 0;
 
         var profile = CurrentFloatingWindowProfile;
-        var globalShow = _configHandler.Data.ShowFloatingWindow;
-        if (!HasFloatingTriggerEntries && globalShow)
-        {
-            _configHandler.Data.ShowFloatingWindow = false;
-            _configHandler.Save();
-            _floatingWindowService.UpdateWindowState();
-        }
-
-        // 清理不存在的按钮ID
-        if (profile.PruneInvalidButtonIds(entries.Keys))
-        {
-            _floatingWindowService.ProfileManager.SaveProfile();
-        }
-
+        // Registration is transient during startup, profile changes and workflow disable.
+        // Keep unavailable IDs, row positions, rules and the user's visibility preference.
         // 收集已配置的按钮ID
         var configuredIds = new HashSet<string>();
         foreach (var row in profile.FloatingWindowButtonRows ?? [])
@@ -702,10 +700,13 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
                 RowRuleset = rowConfigs[rowIndex]
             };
             AttachRowRulesetListeners(vmRow.RowRuleset);
-            foreach (var id in row)
+            for (var i = 0; i < row.Count; i++)
             {
+                var id = row[i];
+                if (string.IsNullOrWhiteSpace(id)) continue;
                 if (!entries.TryGetValue(id, out var entry))
                 {
+                    vmRow.UnavailableButtons.Add((i, id));
                     continue;
                 }
                 if (!profile.FloatingWindowButtonRulesets.TryGetValue(entry.ButtonId, out var btnConfig))
@@ -856,6 +857,9 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
         DetachRowRulesetListeners(row.RowRuleset);
 
         var targetRow = index > 0 ? FloatingTriggerRows[index - 1] : FloatingTriggerRows[index + 1];
+        var offset = targetRow.Buttons.Count + targetRow.UnavailableButtons.Count;
+        foreach (var (position, id) in row.UnavailableButtons)
+            targetRow.UnavailableButtons.Add((position + offset, id));
         foreach (var item in row.Buttons)
         {
             // 按钮的 Config 事件监听保持不变（对象引用不变，事件仍有效）
@@ -965,7 +969,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
     {
         var profile = CurrentFloatingWindowProfile;
         var newRows = FloatingTriggerRows
-            .Select(row => row.Buttons.Select(x => x.ButtonId).ToList())
+            .Select(row => row.GetPersistedIds())
             .ToList();
         var newOrder = newRows
             .SelectMany(row => row)
@@ -1012,7 +1016,9 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
 
         // 清理不再使用的按钮规则集配置
         var usedButtonIds = new HashSet<string>(newOrder);
-        var staleButtonIds = profile.FloatingWindowButtonRulesets.Keys.Where(id => !usedButtonIds.Contains(id)).ToList();
+        var registered = _floatingWindowService.Entries.Select(e => e.ButtonId).ToHashSet();
+        var staleButtonIds = profile.FloatingWindowButtonRulesets.Keys
+            .Where(id => registered.Contains(id) && !usedButtonIds.Contains(id)).ToList();
         foreach (var staleId in staleButtonIds)
         {
             if (profile.FloatingWindowButtonRulesets.TryGetValue(staleId, out var staleBtnConfig))
@@ -1070,7 +1076,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
         }
 
         _floatingWindowService.SwitchToProfile(profileName);
-        SelectedFloatingWindowProfile = profileName;
+        SelectedFloatingWindowProfile = _floatingWindowService.ProfileManager.CurrentProfileName;
         RefreshFloatingTriggers();
 
         // 通知 UI 重新注册 Profile 属性变更事件监听

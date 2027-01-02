@@ -91,7 +91,10 @@ public class FloatingWindowProfileManager
         {
             lock (_syncRoot)
             {
-                return _currentProfile;
+                // Editor bindings require the live object on the UI thread. Background
+                // consumers get their own copy so they cannot mutate an active layout.
+                return Avalonia.Application.Current != null && !Avalonia.Threading.Dispatcher.UIThread.CheckAccess()
+                    ? ConfigureFileHelper.CopyObject(_currentProfile) : _currentProfile;
             }
         }
     }
@@ -125,7 +128,9 @@ public class FloatingWindowProfileManager
     {
         lock (_syncRoot)
         {
-            LoadProfileUnsafe(profileName);
+            var name = GetProfileNamesUnsafe().FirstOrDefault(item =>
+                string.Equals(item, profileName, StringComparison.OrdinalIgnoreCase));
+            LoadProfileUnsafe(name ?? profileName);
         }
     }
 
@@ -142,7 +147,8 @@ public class FloatingWindowProfileManager
         lock (_syncRoot)
         {
             var names = GetProfileNamesUnsafe();
-            if (!names.Contains(profileName))
+            var match = names.FirstOrDefault(name => string.Equals(name, profileName, StringComparison.OrdinalIgnoreCase));
+            if (match == null)
             {
                 return false;
             }
@@ -152,7 +158,7 @@ public class FloatingWindowProfileManager
                 SaveProfileUnsafe();
             }
 
-            LoadProfileUnsafe(profileName);
+            LoadProfileUnsafe(match);
             return true;
         }
     }

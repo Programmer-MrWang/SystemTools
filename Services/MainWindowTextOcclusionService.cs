@@ -84,11 +84,14 @@ public sealed class MainWindowTextOcclusionService(
         _continuousCaptureLease?.Dispose();
         _continuousCaptureLease = null;
 
-        if (restoreMainWindow && _hiddenByThisService)
-        {
-            classIslandSettingsService.SetMainWindowVisible(true);
-            _hiddenByThisService = false;
-        }
+        if (restoreMainWindow) RestoreIfOwned();
+    }
+
+    private void RestoreIfOwned()
+    {
+        if (!_hiddenByThisService) return;
+        if (classIslandSettingsService.GetMainWindowVisible() == true ||
+            classIslandSettingsService.SetMainWindowVisible(true)) _hiddenByThisService = false;
     }
 
     public void ApplyConfig()
@@ -114,11 +117,10 @@ public sealed class MainWindowTextOcclusionService(
         if (_ocrEngine == null)
         {
             logger.LogWarning("Windows 没有可用的本地 OCR 语言，无法检测主界面后方文字。");
-            classIslandSettingsService.SetMainWindowVisible(true);
+            RestoreIfOwned();
             return;
         }
 
-        classIslandSettingsService.SetMainWindowVisible(true);
         _continuousCaptureLease = backgroundCaptureService.BeginContinuousCapture();
         _cancellationTokenSource = new CancellationTokenSource();
         _timer.Start();
@@ -181,6 +183,7 @@ public sealed class MainWindowTextOcclusionService(
 
         try
         {
+            if (!_hiddenByThisService && classIslandSettingsService.GetMainWindowVisible() != true) return;
             using var frame = await backgroundCaptureService.CaptureAsync(cancellationToken);
             if (frame == null ||
                 cancellationToken.IsCancellationRequested ||
@@ -189,8 +192,7 @@ public sealed class MainWindowTextOcclusionService(
                 if (!cancellationToken.IsCancellationRequested &&
                     !IsSuspendedOrShuttingDown())
                 {
-                    classIslandSettingsService.SetMainWindowVisible(true);
-                    _hiddenByThisService = false;
+                    RestoreIfOwned();
                 }
                 return;
             }
@@ -202,15 +204,11 @@ public sealed class MainWindowTextOcclusionService(
             }
 
             var shouldHide = characterCount >= MinimumTextCharacterCount;
-            var changed = classIslandSettingsService.SetMainWindowVisible(!shouldHide);
-            if (shouldHide && changed)
+            if (shouldHide)
             {
-                _hiddenByThisService = true;
+                if (classIslandSettingsService.SetMainWindowVisible(false)) _hiddenByThisService = true;
             }
-            else if (!shouldHide)
-            {
-                _hiddenByThisService = false;
-            }
+            else RestoreIfOwned();
             logger.LogDebug("主界面后方识别到 {CharacterCount} 个文字字符，执行{Action}主界面。",
                 characterCount, shouldHide ? "隐藏" : "显示");
         }
@@ -222,8 +220,7 @@ public sealed class MainWindowTextOcclusionService(
             logger.LogDebug(exception, "检测主界面后方文字失败，将在下次计时重试。");
             if (!cancellationToken.IsCancellationRequested && !IsSuspendedOrShuttingDown())
             {
-                classIslandSettingsService.SetMainWindowVisible(true);
-                _hiddenByThisService = false;
+                RestoreIfOwned();
             }
         }
         finally

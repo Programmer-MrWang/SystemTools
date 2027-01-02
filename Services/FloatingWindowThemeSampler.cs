@@ -18,12 +18,13 @@ internal sealed class FloatingWindowThemeSampler(
     private IDisposable? _lease;
     private IntPtr _handle;
     private bool _busy;
+    private bool _resample;
     private bool? _light;
     private long _generation;
 
     public void Start(Window window)
     {
-        if (_window == window) return;
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041) || _window == window) return;
         Stop();
         _window = window;
         window.Closed += OnClosed;
@@ -34,7 +35,13 @@ internal sealed class FloatingWindowThemeSampler(
 
     private void Schedule(int delay)
     {
-        _timer.Interval = TimeSpan.FromMilliseconds(delay);
+        _timer.Stop();
+        if (_busy)
+        {
+            _resample = true;
+            return;
+        }
+        _timer.Interval = TimeSpan.FromMilliseconds(Math.Max(16, delay));
         _timer.Start();
     }
 
@@ -61,6 +68,7 @@ internal sealed class FloatingWindowThemeSampler(
     private void Suspend()
     {
         _generation++;
+        _resample = false;
         _timer.Stop();
         _lease?.Dispose();
         _lease = null;
@@ -69,8 +77,8 @@ internal sealed class FloatingWindowThemeSampler(
 
     private async void OnTick(object? sender, EventArgs e)
     {
-        if (_busy) return;
         _timer.Stop();
+        if (_busy) { _resample = true; return; }
         if (_window is not { IsVisible: true, WindowState: not WindowState.Minimized } window)
         {
             Suspend();
@@ -78,6 +86,7 @@ internal sealed class FloatingWindowThemeSampler(
         }
 
         var generation = _generation;
+        var nextDelay = 1000;
         try
         {
             var handle = window.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
@@ -110,26 +119,35 @@ internal sealed class FloatingWindowThemeSampler(
                     onThemeChanged(light);
                 }
             }
-            if (generation == _generation) Schedule(1000);
+
         }
         catch (Exception ex)
         {
             Debug.WriteLine($"Adaptive window theme: {ex.Message}");
             if (generation != _generation) return;
             Suspend();
-            Schedule(5000);
+            generation = _generation;
+            nextDelay = 5000;
+            _busy = true;
         }
         finally
         {
+            var again = _resample;
+            var wasBusy = _busy;
+            _resample = false;
             _busy = false;
+            if (wasBusy && (again || generation == _generation) &&
+                _window is { IsVisible: true, WindowState: not WindowState.Minimized })
+                Schedule(again ? 16 : nextDelay);
         }
     }
 
     private static double? SampleLuminance(PixelRect area)
     {
         var screen = System.Windows.Forms.SystemInformation.VirtualScreen;
-        if (area.Width < 1 || area.Height < 1 || !screen.Contains(area.X, area.Y) ||
-            !screen.Contains(area.Right - 1, area.Bottom - 1)) return null;
+        var visible = Rectangle.Intersect(new Rectangle(area.X, area.Y, area.Width, area.Height), screen);
+        if (visible.Width < 1 || visible.Height < 1) return null;
+        area = new PixelRect(visible.X, visible.Y, visible.Width, visible.Height);
 
         using var sample = new Bitmap(24, 16);
         using (var source = Graphics.FromHwnd(IntPtr.Zero))

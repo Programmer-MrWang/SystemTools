@@ -14,6 +14,14 @@ internal static partial class Program
 {
     private static void TestIdWrap()
     {
+        var left = new Avalonia.PixelRect(-1920, 0, 1920, 1080);
+        var right = new Avalonia.PixelRect(0, 0, 2560, 1440);
+        var crossing = new Avalonia.PixelRect(-1, 40, 430, 160);
+        Assert(FloatingWindowService.BestWorkArea(crossing, [left,right]) == right,
+            "One clipped pixel should not move the whole window to the adjacent screen.");
+        Assert(FloatingWindowIconProvider.TryTokenToGlyph("/u110000") == null &&
+            FloatingWindowIconProvider.TryTokenToGlyph("/uD800") == null &&
+            FloatingWindowIconProvider.TryTokenToGlyph("/uEA37") == "\uEA37", "Unicode parsing failed.");
         var backend = new FakeHotkeyBackend();
         using var service = new HotkeyService(NullLogger<HotkeyService>.Instance, backend);
         var busy = service.RegisterHotkey(ModCtrl, VkA);

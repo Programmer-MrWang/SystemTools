@@ -46,6 +46,8 @@ public class CameraCaptureAction(ILogger<CameraCaptureAction> logger) : ActionBa
                 Settings.DeviceName, fullPath);
 
             string ffmpegPath = DependencyPaths.GetFfmpegPath();
+            await Task.Run(() => TrustedPackages.VerifyFile(ffmpegPath,
+                TrustedPackages.Get(TrustedPackages.FfmpegId).Sha256), InterruptCancellationToken);
 
             if (!File.Exists(ffmpegPath))
             {

@@ -76,6 +76,7 @@ public partial class Plugin : PluginBase
         _legacyFaceCleanupResult = DependencyPaths.CleanupLegacyDlibDependencies();
         EnsureOptionalDependencyState();
         DependencyPaths.InitializeResolvers();
+        DependencyPaths.CleanupAbandonedDownloads(DependencyPaths.GetDependencyRoot());
 
         services.AddLogging();
         services.AddXamlTheme(
@@ -1136,6 +1137,7 @@ public partial class Plugin : PluginBase
         _logger?.LogInformation("[SystemTools]关闭插件SystemTools，保存配置...");
         UnregisterFloatingWindowTrayMenu();
         GlobalConstants.MainConfig?.Save();
+        DependencyPaths.UnregisterResolvers();
         GlobalConstants.MainConfig?.Dispose();
     }
 

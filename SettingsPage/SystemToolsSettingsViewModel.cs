@@ -170,10 +170,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
 
     private const string DownloadUrl =
         "https://livefile.xesimg.com/programme/python_assets/f94fcfa40c9de41d6df09566a51e3130.exe";
-    private const string ExpectedMd5 = "f94fcfa40c9de41d6df09566a51e3130";
-    private const string TempFileName = "f94fcfa40c9de41d6df09566a51e3130.exe";
-    private const string TargetFileName = "ffmpeg.exe";
-
+    private const string ExpectedMd5 = TrustedPackages.FfmpegId;
     // 新版 YuNet + SFace ONNX 依赖包统一定义在 FaceDependencyInstaller 中，确保主设置页与修复卡片一致。
     private const string FaceModelsUrl = FaceDependencyInstaller.FaceModelsUrl;
 
@@ -1449,7 +1446,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
             await onMd5Error();
             return false;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
             return false;
         }
@@ -1522,7 +1519,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
             await onMd5Error();
             return false;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
             return false;
         }
@@ -1679,62 +1676,30 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
 
             DependencyPaths.EnsureDependencyDirectories();
             var dependencyRoot = DependencyPaths.GetDependencyRoot();
-            var downloadTempPath = Path.Combine(dependencyRoot, TempFileName);
-            tempPath = downloadTempPath;
-            var targetPath = DependencyPaths.GetFfmpegPath();
-
-            using var httpClient = new HttpClient();
-            using var response = await httpClient.GetAsync(
-                DownloadUrl,
-                HttpCompletionOption.ResponseHeadersRead,
-                cts.Token);
-            response.EnsureSuccessStatusCode();
-
-            var totalBytes = response.Content.Headers.ContentLength ?? -1L;
-            var downloadedBytes = 0L;
-
-            await using (var contentStream = await response.Content.ReadAsStreamAsync(cts.Token))
-            await using (var fileStream = new FileStream(downloadTempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            tempPath = Path.Combine(dependencyRoot, $".ffmpeg.{Guid.NewGuid():N}.downloading");
+            var progress = new Progress<double>(value =>
             {
-                var buffer = new byte[4 * 1024 * 1024];
-                int bytesRead;
-
-                while ((bytesRead = await contentStream.ReadAsync(buffer, cts.Token)) > 0)
-                {
-                    await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), cts.Token);
-                    downloadedBytes += bytesRead;
-
-                    if (totalBytes > 0)
-                    {
-                        var progress = (double)downloadedBytes / totalBytes * 100;
-                        await UpdateProgressAsync(progress);
-                    }
-                }
-            }
-
-            await UpdateStatusAsync("正在校验MD5…");
-            var actualMd5 = await CalculateMd5Async(downloadTempPath, cts.Token);
-            if (!string.Equals(actualMd5, ExpectedMd5, StringComparison.OrdinalIgnoreCase))
-            {
-                FaceDependencyInstaller.TryDeleteFile(downloadTempPath);
-                await onMd5Error();
-                return false;
-            }
-
+                if (!ReferenceEquals(_activeDownloadCts, cts)) return;
+                DownloadProgress = value;
+                DownloadStatusText = $"正在下载 FFmpeg - {value:F0}%";
+            });
+            await TrustedPackages.DownloadAsync(DownloadUrl, ExpectedMd5, tempPath, TimeSpan.FromHours(1),
+                ((IProgress<double>)progress).Report, cts.Token);
             CanCancelDownload = false;
             cts.Token.ThrowIfCancellationRequested();
-            if (File.Exists(targetPath))
-            {
-                File.Delete(targetPath);
-            }
-
-            File.Move(downloadTempPath, targetPath);
+            File.Move(tempPath, DependencyPaths.GetFfmpegPath(), overwrite: true);
             await Task.Delay(500);
             ShowDownloadProgress = false;
 
             return true;
         }
-        catch (OperationCanceledException)
+        catch (SpeechPackageChecksumException)
+        {
+            FaceDependencyInstaller.TryDeleteFile(tempPath);
+            await onMd5Error();
+            return false;
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
             FaceDependencyInstaller.TryDeleteFile(tempPath);
             return false;
@@ -1818,7 +1783,7 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
             await onMd5Error();
             return false;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
             return false;
         }
@@ -1906,9 +1871,10 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
             await UpdateStatusAsync("正在卸载人脸识别模型及运行时…");
 
             var runtimeHost = IAppHost.TryGetService<FaceRecognitionRuntimeHost>();
-            if (runtimeHost != null)
+            if (runtimeHost != null && !await runtimeHost.TryUnloadAsync())
             {
-                await runtimeHost.TryUnloadAsync();
+                await onError("正在使用人脸识别，请先关闭验证或录入窗口再卸载。");
+                return (false, false);
             }
 
             var requiresRestart = false;
@@ -1969,26 +1935,8 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
         RefreshDownloadButtonStates();
     }
 
-    private async Task UpdateProgressAsync(double progress)
-    {
-        await Dispatcher.UIThread.InvokeAsync(() =>
-        {
-            DownloadProgress = progress;
-            DownloadStatusText = $"正在下载 - {progress:F0}%";
-        });
-    }
-
     private async Task UpdateStatusAsync(string status)
     {
         await Dispatcher.UIThread.InvokeAsync(() => { DownloadStatusText = status; });
-    }
-
-    private static async Task<string> CalculateMd5Async(
-        string filePath,
-        CancellationToken cancellationToken = default)
-    {
-        await using var stream = File.OpenRead(filePath);
-        var hash = await MD5.HashDataAsync(stream, cancellationToken);
-        return Convert.ToHexString(hash);
     }
 }

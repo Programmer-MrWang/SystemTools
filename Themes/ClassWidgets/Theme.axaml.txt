@@ -13,7 +13,6 @@
         <ci:SizeDoubleToCornerRadiusConverter x:Key="ClassWidgetsCornerRadiusConverter" />
     </Styles.Resources>
 
-    <StyleInclude Source="avares://ClassIsland/Controls/MainWindowLine.axaml" />
 
     <Style Selector="ItemsControl#RootMainWindowLinesItemsControl">
         <Setter Property="ClipToBounds" Value="False" />
@@ -486,7 +485,7 @@
         <Style.Animations>
             <Animation Duration="0:0:0.3"
                        IterationCount="1"
-                       FillMode="Both">
+                       FillMode="None">
                 <Animation.Easing>
                     <SineEaseOut />
                 </Animation.Easing>

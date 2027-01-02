@@ -54,7 +54,6 @@
         </DrawingImage>
     </Styles.Resources>
 
-    <StyleInclude Source="avares://ClassIsland/Controls/MainWindowLine.axaml" />
 
     <Style Selector="ItemsControl#RootMainWindowLinesItemsControl">
         <Setter Property="ClipToBounds" Value="False" />
@@ -260,7 +259,9 @@
                                 Height="60"
                                 IsHitTestVisible="False" />
                         <Border Height="60"
-                                CornerRadius="10"
+                                CornerRadius="{Binding $self.(assists:MainWindowStylesAssist.CornerRadius),
+                                                       Converter={StaticResource CardTypeCornerRadiusConverter},
+                                                       ConverterParameter=1.0}"
                                 BorderBrush="{DynamicResource AccentFillColorDefaultBrush}"
                                 BorderThickness="0.75"
                                 ClipToBounds="True">
@@ -289,7 +290,9 @@
                             </Grid>
                         </Border>
                         <Border Height="60"
-                                CornerRadius="10"
+                                CornerRadius="{Binding $self.(assists:MainWindowStylesAssist.CornerRadius),
+                                                       Converter={StaticResource CardTypeCornerRadiusConverter},
+                                                       ConverterParameter=1.0}"
                                 BorderBrush="{DynamicResource AccentFillColorDefaultBrush}"
                                 BorderThickness="0.75"
                                 IsHitTestVisible="False">
@@ -308,7 +311,7 @@
 
         <Style Selector="^ coreControls|ComponentPresenter[IsRootComponent=True][IsVisible=True][(coreControls|ComponentPresenter.IsMainWindowLoaded)=True]">
             <Style.Animations>
-                <Animation Duration="0:0:0.3" IterationCount="1" FillMode="Both">
+                <Animation Duration="0:0:0.3" IterationCount="1" FillMode="None">
                     <Animation.Easing>
                         <SineEaseOut />
                     </Animation.Easing>

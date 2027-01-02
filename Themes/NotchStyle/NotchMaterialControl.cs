@@ -13,24 +13,24 @@ public sealed class NotchMaterialControl : Border
             change.Property == BackgroundProperty ||
             change.Property == MainWindowStylesAssist.CornerRadiusProperty)
         {
-            UpdateClip();
+            UpdateClip(Bounds.Size);
         }
     }
 
     protected override Size ArrangeOverride(Size finalSize)
     {
         var arranged = base.ArrangeOverride(finalSize);
-        UpdateClip();
+        UpdateClip(arranged);
         return arranged;
     }
 
-    private void UpdateClip()
+    private void UpdateClip(Size size)
     {
-        if (Bounds.Width <= 0 || Bounds.Height <= 0)
+        if (size.Width <= 0 || size.Height <= 0)
         {
             return;
         }
 
-        Clip = NotchShapeGeometry.Create(Bounds.Size, MainWindowStylesAssist.GetCornerRadius(this));
+        Clip = NotchShapeGeometry.Create(size, MainWindowStylesAssist.GetCornerRadius(this));
     }
 }

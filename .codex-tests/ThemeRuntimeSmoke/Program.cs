@@ -22,8 +22,8 @@ using SystemTools.Themes.CardTypeComponent;
 using SystemTools.Themes.ClassWidgets;
 using SystemTools.Themes.NotchStyle;
 
-var appDirectory = @"E:\ClassIsland-2.1.0.1\ClassIsland.Desktop\bin\Debug\net8.0-windows10.0.19041.0";
-var systemToolsDebugDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "bin", "Debug", "net8.0-windows10.0.19041.0"));
+var appDirectory = Environment.GetEnvironmentVariable("CLASSISLAND_SMOKE_HOST") ?? @"E:\ClassIsland-2.1.0.1\ClassIsland.Desktop\bin\Debug\net8.0-windows10.0.19041.0";
+var pluginDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "bin", "Release", "net8.0-windows10.0.19041.0"));
 var loaderPath = args.Length >= 2 && args[0] == "--loader"
     ? args[1]
     : Path.Combine(appDirectory, "Avalonia.Markup.Xaml.Loader.dll");
@@ -63,8 +63,8 @@ foreach (var themeUri in new[]
 }
 
 // 模拟 ClassIsland PluginLoadContext：在独立子 ALC 中加载 SystemTools 并实例化三个主题样式类。
-var isolatedPluginContext = new IsolatedPluginLoadContext(systemToolsDebugDir);
-var isolatedSystemTools = isolatedPluginContext.LoadFromAssemblyPath(Path.Combine(systemToolsDebugDir, "SystemTools.dll"));
+var isolatedPluginContext = new IsolatedPluginLoadContext(pluginDir);
+var isolatedSystemTools = isolatedPluginContext.LoadFromAssemblyPath(Path.Combine(pluginDir, "SystemTools.dll"));
 foreach (var styleTypeName in new[]
          {
              "SystemTools.Themes.CardTypeComponent.CardTypeComponentStyles",
@@ -91,7 +91,11 @@ var presenter = new ComponentPresenter
 var card = new ClassWidgetsCard();
 var contentHost = new Border { Child = card };
 presenter.Content = contentHost;
-var root = new Window { Content = presenter, Width = 1000, Height = 200 };
+var root = new Window
+{
+    Content = presenter, Width = 1000, Height = 200, ShowInTaskbar = false, ShowActivated = false,
+    WindowStartupLocation = WindowStartupLocation.Manual, Position = new PixelPoint(-24000, -24000)
+};
 root.Show();
 root.Measure(new Size(1000, 200));
 root.Arrange(new Rect(root.DesiredSize));
@@ -101,6 +105,31 @@ var hosted = new TextBlock { Text = "hosted-test-content" };
 presenter.PresentingContent = hosted;
 Console.WriteLine($"Delayed hosted content observed: {ReferenceEquals(card.HostedContent, hosted)}");
 Console.WriteLine($"Hosted content type: {card.HostedContent?.GetType().FullName ?? "<null>"}");
+
+if (!ReferenceEquals(card.HostedContent, hosted)) throw new Exception("Missing delayed content");
+Console.WriteLine("[PASS] ClassWidgets presenter's late content is monitored.");
+
+var lazy = new SystemTools.Controls.SettingsPageLazy { Content = new TextBlock { Text = "loaded" } };
+var noWait = typeof(IThemeService).GetProperty(nameof(IThemeService.IsWaitForTransientDisabled))!;
+noWait.SetValue(null, true);
+lazy.Styles.Add((Styles)AvaloniaXamlLoader.Load(new Uri("avares://SystemTools/Controls/SettingsPageLazy.axaml")));
+root.Content = lazy;
+root.UpdateLayout();
+Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+var indicator = (Control?)typeof(SystemTools.Controls.SettingsPageLazy)
+    .GetField("_loadingIndicator", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(lazy);
+if (indicator == null || indicator.IsVisible || (bool)indicator.GetType().GetProperty("IsActive")!.GetValue(indicator)!)
+    throw new Exception("The no-transition progress indicator is still active.");
+Console.WriteLine("[PASS] No-transition mode hides and stops the indicator.");
+noWait.SetValue(null, false);
+var about = new SystemTools.AboutSettingsViewModel { SelectedTabIndex = -1 };
+if (about.SelectedTabIndex < 0) throw new Exception("Invalid about tab.");
+var icon = SystemTools.Services.FloatingWindowIconProvider.CreateIconControl("A", 16);
+if ((string?)icon.GetType().GetProperty("Glyph")!.GetValue(icon) != "A") throw new Exception("Glyph fallback error");
+if (SystemTools.Services.FloatingWindowIconProvider.CreateIconControl("sfsymbols(\"A\")", 16) is not SFSymbolsIcon)
+    throw new Exception("SF Symbols font mismatch.");
+Console.WriteLine("[PASS] Invalid tab, single glyph and SF Symbols rendering.");
+root.Close();
 
 internal sealed class SmokeApp : Application;
 
@@ -114,7 +143,7 @@ internal sealed class StubHost(IServiceProvider services) : IHost
 
 internal sealed class StubRulesetService : IRulesetService
 {
-    public event EventHandler? ForegroundWindowChanged;
+    public event EventHandler? ForegroundWindowChanged { add { } remove { } }
     public event EventHandler? StatusUpdated;
     public bool IsRulesetSatisfied(Ruleset ruleset) => false;
     public void RegisterRuleHandler(string id, RuleRegistryInfo.HandleDelegate handler) { }

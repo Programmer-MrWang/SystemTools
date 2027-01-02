@@ -1,4 +1,5 @@
 using Avalonia.Data;
+using Avalonia.Markup.Xaml.Styling;
 using Avalonia.Platform;
 using Avalonia.Styling;
 using System;
@@ -77,6 +78,13 @@ internal static class RuntimeThemeXamlLoader
             throw new InvalidOperationException($"The embedded {themeDescription} theme is not a Styles resource.");
         }
 
+        // Resolve the compiled host resource through Avalonia itself. XamlX's
+        // runtime compiler cannot always locate the host's generated resource
+        // type from the plugin's load context, even though its URI is valid.
+        styles.Insert(0, new StyleInclude(themeResourceUri)
+        {
+            Source = new Uri("avares://ClassIsland/Controls/MainWindowLine.axaml")
+        });
         return styles;
     }
 

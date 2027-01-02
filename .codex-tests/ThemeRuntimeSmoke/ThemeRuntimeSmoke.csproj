@@ -4,17 +4,11 @@
     <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
+    <PlatformTarget>x64</PlatformTarget>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\SystemTools.csproj" />
+    <!-- Match the host process, not just the plugin SDK's compile-time reference. -->
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
-    <Reference Include="ClassIsland">
-      <HintPath>E:\ClassIsland-2.1.0.1\ClassIsland.Desktop\bin\Debug\net8.0-windows10.0.19041.0\ClassIsland.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="ClassIsland.Core">
-      <HintPath>E:\ClassIsland-2.1.0.1\ClassIsland.Desktop\bin\Debug\net8.0-windows10.0.19041.0\ClassIsland.Core.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
   </ItemGroup>
 </Project>

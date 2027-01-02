@@ -68,10 +68,18 @@ public partial class AiChatSettingsPage : SettingsPageBase
             DefaultButton = ContentDialogButton.Close
         };
 
-        var result = await dialog.ShowAsync(TopLevel.GetTopLevel(this));
-        if (result == ContentDialogResult.Primary)
+        var current = ViewModel;
+        if (_isDisposed || TopLevel.GetTopLevel(this) is not { } owner) return;
+        try
         {
-            await ViewModel.DeleteConversationAsync(conversation);
+            var result = await dialog.ShowAsync(owner);
+            if (result == ContentDialogResult.Primary && !_isDisposed && ReferenceEquals(current, ViewModel))
+                await current.DeleteConversationAsync(conversation);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (!_isDisposed && ReferenceEquals(current, ViewModel)) current.ReportError($"无法删除对话：{ex.Message}");
         }
     }
 

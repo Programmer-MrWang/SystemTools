@@ -33,10 +33,10 @@ public sealed class VoiceWaveformControl : Control
     ];
 
     private static readonly IPen DarkCenterLinePen =
-        new Pen(new ImmutableSolidColorBrush(Color.FromArgb(220, 244, 252, 255)), 1.2);
+        new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(220, 244, 252, 255)), 1.2);
 
     private static readonly IPen LightCenterLinePen =
-        new Pen(new ImmutableSolidColorBrush(Color.FromArgb(205, 27, 43, 61)), 1.2);
+        new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(205, 27, 43, 61)), 1.2);
 
     private static readonly OrbLobeSpec[] OrbLobes =
     [
@@ -68,6 +68,14 @@ public sealed class VoiceWaveformControl : Control
     private bool _isDark = true;
     private bool _reduceMotion;
     private bool _isAttached;
+    private bool _suspended;
+
+    internal void SetSuspended(bool value)
+    {
+        _suspended = value;
+        UpdateTimerRunningState();
+        if (!value) InvalidateVisual();
+    }
     private long _lastTickTimestamp;
     private double _motionPreferenceRefreshElapsed;
 
@@ -510,7 +518,7 @@ public sealed class VoiceWaveformControl : Control
 
     private void UpdateTimerRunningState()
     {
-        if (!_isAttached)
+        if (!_isAttached || _suspended)
         {
             _timer.Stop();
             return;

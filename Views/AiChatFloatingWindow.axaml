@@ -16,7 +16,7 @@
         SystemDecorations="None"
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaTitleBarHeightHint="0"
-        TransparencyLevelHint="AcrylicBlur"
+        TransparencyLevelHint="Transparent"
         Background="Transparent">
     <Window.Styles>
         <StyleInclude Source="avares://ClassIsland.Core/Themes/RichTextStyles.axaml" />
@@ -25,17 +25,17 @@
         <ResourceDictionary>
             <ResourceDictionary.ThemeDictionaries>
                 <ResourceDictionary x:Key="Light">
-                    <SolidColorBrush x:Key="AiChatWindowBackgroundBrush" Color="#80FFFFFF" />
+                    <SolidColorBrush x:Key="AiChatWindowBackgroundBrush" Color="#F8FFFFFF" />
                     <SolidColorBrush x:Key="AiChatSurfaceBrush" Color="#C2C9D1" />
                     <SolidColorBrush x:Key="AiChatSurfaceForegroundBrush" Color="#141619" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Dark">
-                    <SolidColorBrush x:Key="AiChatWindowBackgroundBrush" Color="#80000000" />
+                    <SolidColorBrush x:Key="AiChatWindowBackgroundBrush" Color="#F5212121" />
                     <SolidColorBrush x:Key="AiChatSurfaceBrush" Color="#4D5155" />
                     <SolidColorBrush x:Key="AiChatSurfaceForegroundBrush" Color="#FFFEFA" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Default">
-                    <SolidColorBrush x:Key="AiChatWindowBackgroundBrush" Color="#80FFFFFF" />
+                    <SolidColorBrush x:Key="AiChatWindowBackgroundBrush" Color="#F8FFFFFF" />
                     <SolidColorBrush x:Key="AiChatSurfaceBrush" Color="#C2C9D1" />
                     <SolidColorBrush x:Key="AiChatSurfaceForegroundBrush" Color="#141619" />
                 </ResourceDictionary>
@@ -60,7 +60,8 @@
             <Grid RowDefinitions="Auto,*">
                 <Grid x:Name="WindowTitleBar"
                       Height="46"
-                      Margin="14,0,8,0"
+                      Background="Transparent"
+                      Margin="14,0,14,0"
                       ColumnDefinitions="Auto,*,Auto,Auto"
                       PointerPressed="WindowTitleBar_OnPointerPressed">
                     <ci:FluentIcon Glyph="&#xEFFF;"

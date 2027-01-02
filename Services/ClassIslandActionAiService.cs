@@ -211,6 +211,8 @@ public sealed class ClassIslandActionAiService
     private static readonly string[] MultipleActionConnectors =
     [
         "然后",
+        "并",
+        "和",
         "并且",
         "以及",
         "同时",
@@ -267,6 +269,7 @@ public sealed class ClassIslandActionAiService
         "关上",
         "关了",
         "停止",
+        "暂停",
         "停掉",
         "停下",
         "退出",
@@ -792,8 +795,10 @@ public sealed class ClassIslandActionAiService
             bestMatch.Keyword);
         var requiresAppSettingsLookup = bestMatch.Action.Id == AppSettingsActionId &&
                                         appSettingNames.Count == 0;
+        var notificationOnly = bestMatch.Action.SettingsType == typeof(Settings.ShortcutKeyNotificationSettings) &&
+                               bestMatch.Action.Id is "SystemTools.ShowDesktop" or "SystemTools.ClearAllNotifications";
         var canExecuteDirectly = bestMatch.IsExact &&
-                                 bestMatch.Action.SettingsType is null &&
+                                 (bestMatch.Action.SettingsType is null || notificationOnly) &&
                                  AiActionSecurityPolicy.IsDirectLocalRouteAllowed(bestMatch.Action.Id);
 
         string contextMessage;
@@ -815,7 +820,9 @@ public sealed class ClassIslandActionAiService
             bestMatch.Keyword.DisplayText,
             bestMatch.Keyword.PresetSettings,
             canExecuteDirectly,
-            null,
+            canExecuteDirectly && notificationOnly
+                ? JsonSerializer.SerializeToElement(new Settings.ShortcutKeyNotificationSettings())
+                : null,
             contextMessage,
             appSettingNames,
             requiresAppSettingsLookup);
@@ -1801,7 +1808,7 @@ public sealed class ClassIslandActionAiService
         return JsonSerializer.Serialize(new
         {
             marker = "LOCAL_ACTION_ROUTE",
-            trustedLocalMetadata = true,
+            trustedLocalMetadata = false,
             instruction = action.Id == AppSettingsActionId && appSettingNames.Count == 0
                 ? $"本地路由器预匹配了以下候选行动契约。仅当用户意图确为该单一行动时，可直接复用并调用 {ListAppSettingsToolName} 后执行；若用户实际在提问、修改档案或需要其他/多项行动，请忽略本提示并正常回答或调用 {ListActionsToolName}。"
                 : $"本地路由器预匹配了以下候选行动契约。仅当用户意图确为该单一行动时，可直接复用并构造 {ExecuteActionsToolName}；若用户实际在提问、修改档案或需要其他/多项行动，请忽略本提示并正常回答或调用 {ListActionsToolName}。",

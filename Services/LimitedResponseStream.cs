@@ -9,28 +9,29 @@ namespace SystemTools.Services;
 // the entire response for a single, unterminated line.
 internal sealed class LimitedResponseStream(Stream source, int limit, bool truncate = false) : Stream
 {
-    private int _remaining = limit;
+    private int _read;
+    private int Remaining => limit - _read;
     public override bool CanRead => true;
     public override bool CanSeek => false;
     public override bool CanWrite => false;
     public override long Length => throw new NotSupportedException();
     public override long Position
     {
-        get => limit - _remaining;
+        get => _read;
         set => throw new NotSupportedException();
     }
 
     private int Count(int read)
     {
-        if (read > _remaining) throw new InvalidDataException($"AI 响应超过 {limit / 1024} KiB，已停止读取。");
-        _remaining -= read;
+        if (read > Remaining) throw new InvalidDataException($"AI 响应超过 {limit / 1024} KiB，已停止读取。");
+        _read += read;
         return read;
     }
 
-    private int Capacity(int count) => Math.Min(count, _remaining + (truncate ? 0 : 1));
+    private int Capacity(int count) => Math.Min(count, Remaining + (truncate ? 0 : 1));
 
     public override int Read(byte[] buffer, int offset, int count) =>
-        _remaining == 0 && truncate ? 0 : Count(source.Read(buffer, offset, Capacity(count)));
+        Remaining == 0 && truncate ? 0 : Count(source.Read(buffer, offset, Capacity(count)));
 
     public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken token) =>
         ReadAsync(buffer.AsMemory(offset, count), token).AsTask();
@@ -38,7 +39,7 @@ internal sealed class LimitedResponseStream(Stream source, int limit, bool trunc
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        if (_remaining == 0 && truncate) return 0;
+        if (Remaining == 0 && truncate) return 0;
         var read = await source.ReadAsync(buffer[..Capacity(buffer.Length)], token).ConfigureAwait(false);
         return Count(read);
     }

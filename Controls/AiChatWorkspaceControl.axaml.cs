@@ -22,11 +22,13 @@ public partial class AiChatWorkspaceControl : UserControl
     private AiChatSettingsViewModel? _subscribedViewModel;
     private AiConversation? _displayedConversation;
     private bool _isAtConversationBottom = true;
+    private bool _attached;
 
     public AiChatWorkspaceControl()
     {
         InitializeComponent();
         DataContextChanged += OnDataContextChanged;
+        AddHandler(KeyDownEvent, WorkspaceKeyDown, RoutingStrategies.Tunnel);
     }
 
     private AiChatSettingsViewModel? ViewModel => DataContext as AiChatSettingsViewModel;
@@ -37,6 +39,7 @@ public partial class AiChatWorkspaceControl : UserControl
         ReturnToBottomButton.IsVisible = false;
         Dispatcher.UIThread.Post(() =>
         {
+            if (!_attached) return;
             MessageScrollViewer.ScrollToEnd();
             UpdateConversationBottomState();
         }, DispatcherPriority.Background);
@@ -45,11 +48,13 @@ public partial class AiChatWorkspaceControl : UserControl
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
+        _attached = true;
         SyncViewModelSubscription();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        _attached = false;
         DetachViewModel();
         base.OnDetachedFromVisualTree(e);
     }
@@ -61,7 +66,7 @@ public partial class AiChatWorkspaceControl : UserControl
 
     private void SyncViewModelSubscription()
     {
-        var current = ViewModel;
+        var current = _attached ? ViewModel : null;
         if (ReferenceEquals(_subscribedViewModel, current))
         {
             return;
@@ -88,51 +93,56 @@ public partial class AiChatWorkspaceControl : UserControl
 
         _subscribedViewModel.ConversationContentChanged -= ViewModel_OnConversationContentChanged;
         _subscribedViewModel = null;
+        _displayedConversation = null;
     }
 
-    private async void SendButton_OnClick(object? sender, RoutedEventArgs e)
+    private async Task RunSafelyAsync(Func<AiChatSettingsViewModel, Task> run)
     {
-        await SendCurrentMessageAsync();
+        if (_subscribedViewModel is not { } viewModel) return;
+        try { await run(viewModel); }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (ReferenceEquals(viewModel, _subscribedViewModel)) viewModel.ReportError(ex.Message);
+        }
     }
 
-    private async void VoiceInputButton_OnClick(object? sender, RoutedEventArgs e)
+    private async void SendButton_OnClick(object? sender, RoutedEventArgs e) =>
+        await RunSafelyAsync(_ => SendCurrentMessageAsync());
+
+    private async void VoiceInputButton_OnClick(object? sender, RoutedEventArgs e) =>
+        await RunSafelyAsync(async vm =>
+        {
+            if (!vm.IsVoiceInputActive && !vm.IsVoiceInputStarting &&
+                !await SpeechRecognitionDependencyPrompt.EnsureAvailableAsync(TopLevel.GetTopLevel(this))) return;
+            if (!ReferenceEquals(vm, _subscribedViewModel)) return;
+            await vm.ToggleVoiceInputAsync();
+            if (!ReferenceEquals(vm, _subscribedViewModel)) return;
+            MessageInput.Focus();
+            MessageInput.CaretIndex = MessageInput.Text?.Length ?? 0;
+        });
+
+    private async void WorkspaceKeyDown(object? sender, KeyEventArgs e)
     {
-        if (ViewModel is not { } viewModel)
+        if (e.Handled || e.Source is not TextBox input || _subscribedViewModel == null) return;
+        var composer = ReferenceEquals(input, MessageInput);
+        if (composer && e.Key == Key.V && e.KeyModifiers == KeyModifiers.Control)
         {
+            e.Handled = true;
+            await RunSafelyAsync(PasteAsync);
             return;
         }
-
-        if (!viewModel.IsVoiceInputActive &&
-            !await SpeechRecognitionDependencyPrompt.EnsureAvailableAsync(
-                TopLevel.GetTopLevel(this)))
+        if (e.Key != Key.Enter || e.KeyModifiers != KeyModifiers.Alt) return;
+        if (composer)
         {
-            return;
+            e.Handled = true;
+            await RunSafelyAsync(_ => SendCurrentMessageAsync());
         }
-
-        await viewModel.ToggleVoiceInputAsync();
-        MessageInput.Focus();
-        MessageInput.CaretIndex = MessageInput.Text?.Length ?? 0;
-    }
-
-    private async void MessageInput_OnKeyDown(object? sender, KeyEventArgs e)
-    {
-        if (e.Key == Key.V && e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        else if (input.DataContext is AiConversationMessage { IsEditing: true } message)
         {
-            if (await TryPasteBitmapAsync())
-            {
-                e.Handled = true;
-            }
-
-            return;
+            e.Handled = true;
+            await RunSafelyAsync(vm => CommitEditAsync(vm, message));
         }
-
-        if (e.Key != Key.Enter || !e.KeyModifiers.HasFlag(KeyModifiers.Alt))
-        {
-            return;
-        }
-
-        e.Handled = true;
-        await SendCurrentMessageAsync();
     }
 
     private async void AddAttachmentButton_OnClick(object? sender, RoutedEventArgs e)
@@ -168,51 +178,34 @@ public partial class AiChatWorkspaceControl : UserControl
         }
     }
 
-    private async Task<bool> TryPasteBitmapAsync()
+    private async Task PasteAsync(AiChatSettingsViewModel viewModel)
     {
-        if (ViewModel is not { } viewModel || !viewModel.TryBeginAttachmentUpdate())
+        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard
+                        ?? throw new InvalidOperationException("无法访问系统剪贴板。");
+        var conversation = viewModel.SelectedConversation;
+        bool StillCurrent() => ReferenceEquals(viewModel, _subscribedViewModel) &&
+                               ReferenceEquals(conversation, viewModel.SelectedConversation);
+        var text = await AvaloniaClipboardCompat.TryGetTextAsync(clipboard);
+        if (!StillCurrent()) return;
+        if (!string.IsNullOrEmpty(text))
         {
-            return false;
+            if (!MessageInput.IsReadOnly) MessageInput.SelectedText = text;
+            return;
         }
-
+        if (!viewModel.TryBeginAttachmentUpdate()) return;
         try
         {
-            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-            if (clipboard is null || await AvaloniaClipboardCompat.TryGetTextAsync(clipboard) is not null)
-            {
-                return false;
-            }
-
             using var bitmap = await AvaloniaClipboardCompat.TryGetBitmapAsync(clipboard);
-            if (bitmap is null)
-            {
-                return false;
-            }
-
-            if (AiAttachmentService.TryCreatePastedBitmap(
-                    bitmap,
-                    viewModel.PendingAttachments.Count,
-                    viewModel.PendingAttachmentBytes,
-                    out var attachment,
-                    out var error))
+            if (bitmap == null || !StillCurrent()) return;
+            if (AiAttachmentService.TryCreatePastedBitmap(bitmap, viewModel.PendingAttachments.Count,
+                    viewModel.PendingAttachmentBytes, out var attachment, out var error))
             {
                 viewModel.AddPendingAttachments([attachment!]);
                 viewModel.ReportError(string.Empty);
-                return true;
             }
-
-            viewModel.ReportError(error!);
-            return true;
+            else viewModel.ReportError(error!);
         }
-        catch (Exception ex)
-        {
-            viewModel.ReportError($"无法粘贴图片：{ex.Message}");
-            return true;
-        }
-        finally
-        {
-            viewModel.EndAttachmentUpdate();
-        }
+        finally { viewModel.EndAttachmentUpdate(); }
     }
 
     private static async Task AddFilesAsync(
@@ -298,7 +291,7 @@ public partial class AiChatWorkspaceControl : UserControl
 
     private static IReadOnlyList<IStorageFile> GetDroppedFiles(DragEventArgs e)
     {
-        return e.Data.GetFiles()?.OfType<IStorageFile>().ToArray() ?? [];
+        return e.DataTransfer.TryGetFiles()?.OfType<IStorageFile>().ToArray() ?? [];
     }
 
     private async void CopyMessageButton_OnClick(object? sender, RoutedEventArgs e)
@@ -326,9 +319,12 @@ public partial class AiChatWorkspaceControl : UserControl
         if (ViewModel is { } viewModel &&
             sender is Button { CommandParameter: AiConversationMessage message })
         {
-            var generationTask = viewModel.RetryAssistantMessageAsync(message);
-            ScrollToConversationBottom();
-            await generationTask;
+            await RunSafelyAsync(async vm =>
+            {
+                var generation = vm.RetryAssistantMessageAsync(message);
+                ScrollToConversationBottom();
+                await generation;
+            });
         }
     }
 
@@ -346,9 +342,7 @@ public partial class AiChatWorkspaceControl : UserControl
         if (ViewModel is { } viewModel &&
             sender is Button { CommandParameter: AiConversationMessage message })
         {
-            var generationTask = viewModel.CommitEditedUserMessageAsync(message);
-            ScrollToConversationBottom();
-            await generationTask;
+            await RunSafelyAsync(vm => CommitEditAsync(vm, message));
         }
     }
 
@@ -361,16 +355,8 @@ public partial class AiChatWorkspaceControl : UserControl
         }
     }
 
-    private async void EditedMessageInput_OnKeyDown(object? sender, KeyEventArgs e)
+    private async Task CommitEditAsync(AiChatSettingsViewModel viewModel, AiConversationMessage message)
     {
-        if (e.Key != Key.Enter || !e.KeyModifiers.HasFlag(KeyModifiers.Alt) ||
-            ViewModel is not { } viewModel ||
-            sender is not TextBox { DataContext: AiConversationMessage message })
-        {
-            return;
-        }
-
-        e.Handled = true;
         var generationTask = viewModel.CommitEditedUserMessageAsync(message);
         ScrollToConversationBottom();
         await generationTask;

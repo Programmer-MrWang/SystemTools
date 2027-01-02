@@ -15,6 +15,16 @@
 
         <StackPanel Spacing="8">
             <TextBlock Text="要导出的内容（可多选）" FontWeight="SemiBold" />
+            <CheckBox x:Name="ScheduleCheckBoxElement" Content="日程规则、调课记录和实际周表"
+                      IsCheckedChanged="ExportTargetCheckBox_OnChanged" />
+            <StackPanel x:Name="ScheduleDatesPanelElement" Spacing="6" IsVisible="False">
+                <TextBlock Text="周表日期范围（含首尾）" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <CalendarDatePicker x:Name="ScheduleStartElement" Width="180" />
+                    <TextBlock Text="至" VerticalAlignment="Center" />
+                    <CalendarDatePicker x:Name="ScheduleEndElement" Width="180" />
+                </StackPanel>
+            </StackPanel>
             <CheckBox x:Name="ClassPlanCheckBoxElement"
                       Content="课表"
                       IsCheckedChanged="ExportTargetCheckBox_OnChanged" />

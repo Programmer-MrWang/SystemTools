@@ -111,6 +111,7 @@ public partial class MoreFeaturesOptionsSettingsPage : SettingsPageBase
         }
 
         // 对话框关闭后再选择输出位置，避免在对话内容之上叠加系统文件选择框。
+        options = await exporter.PrepareScheduleAsync(source, options);
         return await WriteExportFilesAsync(owner, exporter, source, options);
     }
 
@@ -145,7 +146,7 @@ public partial class MoreFeaturesOptionsSettingsPage : SettingsPageBase
             Directory.CreateDirectory(folder);
             foreach (var file in files)
             {
-                await File.WriteAllBytesAsync(Path.Combine(folder, file.FileName), file.Content);
+                await Task.Run(() => AtomicConfigFile.WriteBytesAtomically(Path.Combine(folder, file.FileName), file.Content));
             }
 
             return folder;
@@ -170,7 +171,7 @@ public partial class MoreFeaturesOptionsSettingsPage : SettingsPageBase
         }
 
         var content = await Task.Run(() => exporter.BuildWorkbook(source, options));
-        await File.WriteAllBytesAsync(path, content);
+        await Task.Run(() => AtomicConfigFile.WriteBytesAtomically(path, content));
         return path;
     }
 

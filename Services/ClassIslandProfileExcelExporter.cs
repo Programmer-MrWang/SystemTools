@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using ClassIsland.Core;
+using ClassIsland.Core.Abstractions.Services;
 using Microsoft.Extensions.Logging;
 using NPOI.HSSF.UserModel;
 using NPOI.SS.UserModel;
@@ -25,7 +26,8 @@ public enum ProfileExportTarget
     TimeLayout,
 
     /// <summary>科目、简称、教师、户内外。</summary>
-    Subject
+    Subject,
+    Schedule
 }
 
 /// <summary>导出选项。</summary>
@@ -36,6 +38,10 @@ public sealed record ProfileExcelExportOptions
     public bool ExportTimeLayout { get; init; }
 
     public bool ExportSubject { get; init; }
+    public bool ExportSchedule { get; init; }
+    public DateOnly? ScheduleStart { get; init; }
+    public DateOnly? ScheduleEnd { get; init; }
+    internal IReadOnlyDictionary<DateOnly, Guid[]>? ResolvedDays { get; init; }
 
     /// <summary>为 <c>true</c> 时导出 .xlsx，否则导出 .xls。</summary>
     public bool UseXlsx { get; init; } = true;
@@ -43,10 +49,10 @@ public sealed record ProfileExcelExportOptions
     /// <summary>为 <c>true</c> 时每个内容各存为一个文件，否则合并到一个工作簿。</summary>
     public bool SeparateFiles { get; init; }
 
-    public bool HasAnyTarget => ExportClassPlan || ExportTimeLayout || ExportSubject;
+    public bool HasAnyTarget => ExportClassPlan || ExportTimeLayout || ExportSubject || ExportSchedule;
 
     public int TargetCount =>
-        (ExportClassPlan ? 1 : 0) + (ExportTimeLayout ? 1 : 0) + (ExportSubject ? 1 : 0);
+        (ExportClassPlan ? 1 : 0) + (ExportTimeLayout ? 1 : 0) + (ExportSubject ? 1 : 0) + (ExportSchedule ? 1 : 0);
 }
 
 /// <summary>一个待写出的表格文件。</summary>
@@ -65,18 +71,19 @@ public sealed class ProfileExportSource
 
     public required ClassIslandProfileDocument Profile { get; init; }
 
+    public DateOnly Today { get; init; } = DateOnly.FromDateTime(DateTime.Today);
+    internal Guid? LiveProfileId { get; init; }
+
     public string ProfileName =>
         string.IsNullOrWhiteSpace(Profile.Name) ? Path.GetFileNameWithoutExtension(FilePath) : Profile.Name;
 }
 
-/// <summary>
-/// 独立读取 ClassIsland 的 JSON 档案，并将其中的课表、时间表与科目信息导出为 Excel 表格。
-/// </summary>
-/// <remarks>
-/// 本服务不调用 ClassIsland 的档案接口，而是直接定位并解析 <c>Profiles</c> 目录下的档案文件，
-/// 因此不受宿主接口变动的影响。导出的样式（字体、列宽、行高、边框、冻结窗格）参照标准课表模板。
-/// </remarks>
-public sealed class ClassIslandProfileExcelExporter(ILogger<ClassIslandProfileExcelExporter> logger)
+/// <summary>在 UI 线程捕获当前档案，工作簿生成只读取独立副本。</summary>
+public sealed partial class ClassIslandProfileExcelExporter(
+    ILogger<ClassIslandProfileExcelExporter> logger,
+    IProfileService? profileService = null,
+    ILessonsService? lessonsService = null,
+    IExactTimeService? clock = null)
 {
     private const string ProfilesFolderName = "Profiles";
     private const string SettingsFileName = "Settings.json";
@@ -105,6 +112,21 @@ public sealed class ClassIslandProfileExcelExporter(ILogger<ClassIslandProfileEx
     /// <exception cref="FileNotFoundException">找不到任何可读取的档案文件。</exception>
     public ProfileExportSource LoadCurrentProfile()
     {
+        if (profileService != null)
+        {
+            var current = profileService.Profile;
+            var snapshot = JsonSerializer.SerializeToElement(current).Deserialize<ClassIslandProfileDocument>(ProfileJsonOptions)
+                ?? throw new InvalidDataException("无法读取当前档案。");
+            return new ProfileExportSource
+            {
+                FilePath = Path.Combine(CommonDirectories.AppRootFolderPath, ProfilesFolderName,
+                    Path.GetFileName(profileService.CurrentProfilePath)),
+                Profile = snapshot,
+                LiveProfileId = current.Id,
+                Today = DateOnly.FromDateTime(clock?.GetCurrentLocalDateTime() ?? DateTime.Today)
+            };
+        }
+
         var profilesFolder = ResolveProfilesFolder();
         var filePath = ResolveCurrentProfileFile(profilesFolder);
         var json = File.ReadAllText(filePath, Encoding.UTF8);
@@ -120,7 +142,7 @@ public sealed class ClassIslandProfileExcelExporter(ILogger<ClassIslandProfileEx
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(options);
 
-        return BuildWorkbook(source, ToTargets(options), options.UseXlsx);
+        return BuildWorkbook(source, ToTargets(options), options);
     }
 
     /// <summary>
@@ -140,7 +162,7 @@ public sealed class ClassIslandProfileExcelExporter(ILogger<ClassIslandProfileEx
 
         if (!options.SeparateFiles || targets.Count < 2)
         {
-            return [new ProfileExportFile(baseName + extension, BuildWorkbook(source, targets, options.UseXlsx))];
+            return [new ProfileExportFile(baseName + extension, BuildWorkbook(source, targets, options))];
         }
 
         // 多文件模式下每个内容各存一个文件，文件名带内容后缀以便区分。
@@ -149,7 +171,7 @@ public sealed class ClassIslandProfileExcelExporter(ILogger<ClassIslandProfileEx
         {
             files.Add(new ProfileExportFile(
                 $"{baseName}_{GetTargetName(target)}{extension}",
-                BuildWorkbook(source, [target], options.UseXlsx)));
+                BuildWorkbook(source, [target], options)));
         }
 
         return files;
@@ -173,6 +195,7 @@ public sealed class ClassIslandProfileExcelExporter(ILogger<ClassIslandProfileEx
             targets.Add(ProfileExportTarget.Subject);
         }
 
+        if (options.ExportSchedule) targets.Add(ProfileExportTarget.Schedule);
         return targets;
     }
 
@@ -180,15 +203,16 @@ public sealed class ClassIslandProfileExcelExporter(ILogger<ClassIslandProfileEx
     {
         ProfileExportTarget.ClassPlan => "课表",
         ProfileExportTarget.TimeLayout => "时间表",
+        ProfileExportTarget.Schedule => "日程",
         _ => "科目"
     };
 
     private byte[] BuildWorkbook(
         ProfileExportSource source,
         IReadOnlyList<ProfileExportTarget> targets,
-        bool useXlsx)
+        ProfileExcelExportOptions options)
     {
-        using IWorkbook workbook = useXlsx ? new XSSFWorkbook() : new HSSFWorkbook();
+        using IWorkbook workbook = options.UseXlsx ? new XSSFWorkbook() : new HSSFWorkbook();
         var styles = new WorkbookStyles(workbook);
         var subjects = ToCaseInsensitiveLookup(source.Profile.Subjects);
         var timeLayouts = ToCaseInsensitiveLookup(source.Profile.TimeLayouts);
@@ -197,6 +221,9 @@ public sealed class ClassIslandProfileExcelExporter(ILogger<ClassIslandProfileEx
         {
             switch (target)
             {
+                case ProfileExportTarget.Schedule:
+                    WriteScheduleSheets(workbook, styles, source, subjects, options);
+                    break;
                 case ProfileExportTarget.ClassPlan:
                     WriteClassPlanSheets(workbook, styles, source, subjects, timeLayouts);
                     break;

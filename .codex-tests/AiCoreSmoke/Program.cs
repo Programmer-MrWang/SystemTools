@@ -57,6 +57,11 @@ internal static partial class Program
 
     public static async Task<int> Main(string[] args)
     {
+        if (args is ["--host-schedule", var hostFolder, var output])
+        {
+            await RunAsyncTest("Host dates feed both AI and Excel", () => TestHostScheduleAsync(hostFolder, output));
+            return _failed == 0 ? 0 : 1;
+        }
         if (args is ["--worker-lifecycle", var isolatedRoot])
         {
             Directory.SetCurrentDirectory(Path.GetFullPath(isolatedRoot));
@@ -64,6 +69,8 @@ internal static partial class Program
             return _failed == 0 ? 0 : 1;
         }
 
+        await RunAsyncTest("Schedule patch validates rules and protects migrations, permissions and listener identity", TestSchedulePatchAsync);
+        await RunAsyncTest("Schedule workbook round-trips both Excel formats and date boundaries", TestScheduleWorkbookAsync);
         await RunAsyncTest("Profile changes defer only autosave, preserve references and roll back interrupted setters", TestProfileTransactionAsync);
         await RunAsyncTest("Immediate AI actions honor policy and credentials throughout approval", TestImmediateAuthorizationAsync);
         await RunAsyncTest("Scheduled actions require explicit administrator approval and typed previews", TestScheduledAuthorizationAsync);

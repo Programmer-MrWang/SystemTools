@@ -28,8 +28,17 @@ public partial class ProfileExcelExportOptionsControl : UserControl
                 $"{source.Profile.TimeLayouts.Count} 个时间表、{source.Profile.Subjects.Count} 个科目";
         }
 
-        // 默认只勾选「课表」，其余内容由用户按需选择。
-        SetChecked(ClassPlanCheckBox, source.Profile.ClassPlans.Count > 0);
+        var useSchedule = source.Profile.ScheduleType == ClassIsland.Shared.Enums.ScheduleType.Schedule;
+        var start = ClassIslandProfileExcelExporter.Monday(source.Today);
+        if (ScheduleStart != null) ScheduleStart.SelectedDate = start.ToDateTime(TimeOnly.MinValue);
+        if (ScheduleEnd != null) ScheduleEnd.SelectedDate = start.AddDays(6).ToDateTime(TimeOnly.MinValue);
+        if (ScheduleCheckBox != null)
+        {
+            ScheduleCheckBox.IsVisible = useSchedule || source.Profile.ScheduleItems.Count > 0;
+            ScheduleCheckBox.Content = $"日程规则、调课记录和实际周表（{source.Profile.ScheduleItems.Count} 项）";
+        }
+        SetChecked(ScheduleCheckBox, useSchedule);
+        SetChecked(ClassPlanCheckBox, !useSchedule && source.Profile.ClassPlans.Count > 0);
         SetChecked(TimeLayoutCheckBox, false);
         SetChecked(SubjectCheckBox, false);
 
@@ -43,6 +52,9 @@ public partial class ProfileExcelExportOptionsControl : UserControl
     {
         options = new ProfileExcelExportOptions
         {
+            ExportSchedule = ScheduleCheckBox?.IsChecked == true,
+            ScheduleStart = ScheduleStart?.SelectedDate is { } start ? DateOnly.FromDateTime(start) : null,
+            ScheduleEnd = ScheduleEnd?.SelectedDate is { } end ? DateOnly.FromDateTime(end) : null,
             ExportClassPlan = ClassPlanCheckBox?.IsChecked == true,
             ExportTimeLayout = TimeLayoutCheckBox?.IsChecked == true,
             ExportSubject = SubjectCheckBox?.IsChecked == true,
@@ -56,9 +68,20 @@ public partial class ProfileExcelExportOptionsControl : UserControl
             return false;
         }
 
+        if (options.ExportSchedule && (options.ScheduleStart == null || options.ScheduleEnd == null ||
+            options.ScheduleStart > options.ScheduleEnd))
+        {
+            SetMessage("请选择有效的日程起止日期，结束日期不能早于开始日期。");
+            return false;
+        }
+
         SetMessage(null);
         return true;
     }
+
+    private CheckBox? ScheduleCheckBox => this.FindControl<CheckBox>("ScheduleCheckBoxElement");
+    private CalendarDatePicker? ScheduleStart => this.FindControl<CalendarDatePicker>("ScheduleStartElement");
+    private CalendarDatePicker? ScheduleEnd => this.FindControl<CalendarDatePicker>("ScheduleEndElement");
 
     private CheckBox? ClassPlanCheckBox => this.FindControl<CheckBox>("ClassPlanCheckBoxElement");
 
@@ -85,6 +108,8 @@ public partial class ProfileExcelExportOptionsControl : UserControl
 
     private void UpdateStorageModeVisibility()
     {
+        if (this.FindControl<StackPanel>("ScheduleDatesPanelElement") is { } dates)
+            dates.IsVisible = ScheduleCheckBox?.IsChecked == true;
         if (StorageModePanel != null)
         {
             StorageModePanel.IsVisible = GetSelectedTargetCount() >= 2;
@@ -92,7 +117,8 @@ public partial class ProfileExcelExportOptionsControl : UserControl
     }
 
     private int GetSelectedTargetCount() =>
-        (ClassPlanCheckBox?.IsChecked == true ? 1 : 0)
+        (ScheduleCheckBox?.IsChecked == true ? 1 : 0)
+        + (ClassPlanCheckBox?.IsChecked == true ? 1 : 0)
         + (TimeLayoutCheckBox?.IsChecked == true ? 1 : 0)
         + (SubjectCheckBox?.IsChecked == true ? 1 : 0);
 

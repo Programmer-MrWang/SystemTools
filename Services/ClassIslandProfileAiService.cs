@@ -73,6 +73,10 @@ public sealed partial class ClassIslandProfileAiService
 
     private const string ProfileFormatGuide = """
     ClassIsland 档案 JSON 语义（字段名、值和 GUID 必须严格以本次返回的 profile 为准）：
+    - ScheduleType=0 使用传统课表，1 使用新日程。Migrations 由宿主维护，禁止修改。
+    - ScheduleItems 同样按 GUID 索引。每项有 SubjectId、Location、StartTime、EndTime、IsEnabled 和 EnableRule。时间用 HH:mm:ss，日期用 yyyy-MM-dd。禁止整表替换。修改后核对日期、时间和实际课程。
+    - EnableRule 和传统课表的 TimeRule 使用相同规则。Type 省略或为 0 时按每周执行，1 表示指定日期 EnableDates，2 表示从宿主轮换基准日开始每 LoopCycleDays 天的第 LoopOffsetDays 天（从 0 开始）。AdditionalDates 强制启用，优先于 ExcludedDates 和 RestrictsEnableRange 限定的 RangeStart 至 RangeEnd（含首尾）。
+    - OrderedSchedulesV2 的键为 yyyy-MM-ddT00:00:00。SetEmpty 为 true 表示当日清空，否则采用 SourceDate 原始课程，不递归调课。临时替换课的 ReplacementTarget 仅包含原始 ScheduleItemId 与显示日期 Date，须配合指定日期规则。读取时可传 startDate / endDate 查看实际生效的项目 ID。
     - 根字段 Name 是档案名称，Id 是档案身份且禁止修改。TimeLayouts、ClassPlans、Subjects、ClassPlanGroups、OrderedSchedules 分别是以 GUID（OrderedSchedules 为日期）作键的对象字典；字典键不是数组索引。
     - TimeLayouts[*] 是时间表：Name 是名称，Layouts 是时间点顺序表，IsOverlay/OverlaySourceId 表示临时层及其源时间表。
     - Layouts[*].StartTime/EndTime 是一天内的 .NET TimeSpan 字符串；TimeType: 0=上课、1=课间、2=分割线、3=行动。IsHideDefault 表示默认隐藏，DefaultClassId 是该上课时间点的默认科目 GUID，BreakName 是自定义课间名，ActionSet 是行动时间点执行的行动组。
@@ -109,7 +113,10 @@ public sealed partial class ClassIslandProfileAiService
             ParseSchema("""
             {
               "type": "object",
-              "properties": {},
+              "properties": {
+                "startDate": { "type": "string", "description": "可选，日程起始日期 yyyy-MM-dd" },
+                "endDate": { "type": "string", "description": "可选，日程结束日期 yyyy-MM-dd，省略时只查起始日期" }
+              },
               "additionalProperties": false
             }
             """)),
@@ -175,6 +182,7 @@ public sealed partial class ClassIslandProfileAiService
     private readonly Action _saveProfile;
     private readonly Func<AuthorizeLevel, CancellationToken, Task<bool>>? _authorize;
     private readonly ClassIslandActionAiService? _actionService;
+    private readonly Func<DateOnly, Guid[]>? _resolveDay;
     private readonly Func<bool> _isManagementEnabled;
     private readonly Func<ClassIsland.Shared.Models.Management.ManagementPolicy> _getPolicy;
     private readonly Func<ClassIsland.Shared.Models.Management.ManagementCredentialConfig> _getCredentialConfig;
@@ -185,7 +193,8 @@ public sealed partial class ClassIslandProfileAiService
         IProfileService profileService,
         IManagementService managementService,
         ILogger<ClassIslandProfileAiService> logger,
-        ClassIslandActionAiService? actionService = null)
+        ClassIslandActionAiService? actionService = null,
+        ILessonsService? lessonsService = null)
         : this(
             () => profileService.Profile,
             () => profileService.CurrentProfilePath,
@@ -194,7 +203,8 @@ public sealed partial class ClassIslandProfileAiService
             () => managementService.Policy,
             () => managementService.CredentialConfig,
             logger,
-            (level, token) => AiActionSecurityPolicy.AuthorizeOnUiThreadAsync(managementService, level, token), actionService)
+            (level, token) => AiActionSecurityPolicy.AuthorizeOnUiThreadAsync(managementService, level, token), actionService,
+            lessonsService == null ? null : day => lessonsService.GetScheduleItemsByDate(day).Keys.ToArray())
     {
     }
 
@@ -207,7 +217,8 @@ public sealed partial class ClassIslandProfileAiService
         Func<ClassIsland.Shared.Models.Management.ManagementCredentialConfig> getCredentialConfig,
         ILogger<ClassIslandProfileAiService> logger,
         Func<AuthorizeLevel, CancellationToken, Task<bool>>? authorize = null,
-        ClassIslandActionAiService? actionService = null)
+        ClassIslandActionAiService? actionService = null,
+        Func<DateOnly, Guid[]>? resolveDay = null)
     {
         _getProfile = getProfile;
         _getCurrentProfilePath = getCurrentProfilePath;
@@ -218,6 +229,7 @@ public sealed partial class ClassIslandProfileAiService
         _logger = logger;
         _authorize = authorize;
         _actionService = actionService;
+        _resolveDay = resolveDay;
     }
 
     public IReadOnlyList<AiToolDefinition> Tools => ProfileTools;
@@ -231,7 +243,7 @@ public sealed partial class ClassIslandProfileAiService
         {
             return toolCall.Name switch
             {
-                ReadProfileToolName => await RunOnUiThreadAsync(ReadCurrentProfile, cancellationToken),
+                ReadProfileToolName => await RunOnUiThreadAsync(() => ReadCurrentProfile(toolCall.Arguments), cancellationToken),
                 PatchProfileToolName => await ExecutePatchToolAsync(
                     toolCall.Arguments,
                     confirmModificationAsync,
@@ -250,7 +262,7 @@ public sealed partial class ClassIslandProfileAiService
         }
     }
 
-    private string ReadCurrentProfile()
+    private string ReadCurrentProfile(string arguments)
     {
         var profileJson = SerializeProfile(_getProfile());
         var revision = ComputeRevision(profileJson);
@@ -274,6 +286,7 @@ public sealed partial class ClassIslandProfileAiService
             ["formatGuide"] = ProfileFormatGuide,
             ["profile"] = JsonNode.Parse(profileJson)
         };
+        AppendResolvedSchedule(document, arguments);
         return document.ToJsonString(ToolJsonOptions);
     }
 
@@ -395,6 +408,7 @@ public sealed partial class ClassIslandProfileAiService
             throw new InvalidDataException("不允许 AI 修改当前档案的 Id。");
         }
 
+        ValidateSchedule(candidate, patchedRoot);
         EnsureAttachedObjectsPreserved(_getProfile(), candidate, timePointOrigins);
         ValidateProfile(candidate);
         var normalizedCandidateRoot = JsonSerializer.SerializeToNode(candidate, ProfileJsonOptions) as JsonObject
@@ -539,7 +553,8 @@ public sealed partial class ClassIslandProfileAiService
             throw new InvalidOperationException("ClassIsland 管理策略已禁止修改课表。");
         }
 
-        if (IsPathWithin(path, "/TimeLayouts") && policy.DisableProfileTimeLayoutEditing)
+        if (policy.DisableProfileTimeLayoutEditing &&
+            (IsPathWithin(path, "/TimeLayouts") || ChangesScheduleTime(path)))
         {
             throw new InvalidOperationException("ClassIsland 管理策略已禁止修改时间表。");
         }
@@ -1345,17 +1360,7 @@ public sealed partial class ClassIslandProfileAiService
                 throw new InvalidDataException($"课表 {classPlanId} 的 TimeRule 不能为 null。");
             }
 
-            if (classPlan.TimeRule.WeekDay is < 0 or > 6)
-            {
-                throw new InvalidDataException($"课表 {classPlanId} 的 WeekDay 必须在 0 到 6 之间。");
-            }
-
-            if (classPlan.TimeRule.WeekCountDivTotal < 1 ||
-                classPlan.TimeRule.WeekCountDiv < 0 ||
-                classPlan.TimeRule.WeekCountDiv > classPlan.TimeRule.WeekCountDivTotal)
-            {
-                throw new InvalidDataException($"课表 {classPlanId} 的多周轮换规则无效。");
-            }
+            ValidateTimeRule(classPlan.TimeRule, $"课表 {classPlanId}");
 
             if (classPlan.OverlaySourceId is { } overlaySourceId &&
                 overlaySourceId != Guid.Empty &&

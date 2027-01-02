@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using ClassIsland.Shared.Enums;
+using ClassIsland.Shared.Models.Profile;
 
 namespace SystemTools.Models;
 
@@ -9,12 +11,15 @@ namespace SystemTools.Models;
 /// ClassIsland 档案（Profile）JSON 的只读映射模型。
 /// </summary>
 /// <remarks>
-/// 本插件不依赖 ClassIsland 的档案相关接口，而是直接读取 <c>Profiles</c> 目录下的档案文件。
+/// 导出时从当前档案捕获独立副本，实际生效的日程由宿主逐日计算。
 /// 这里仅声明导出所需的字段，其余内容一律忽略，因此 ClassIsland 新增字段不会影响解析。
 /// </remarks>
 public sealed class ClassIslandProfileDocument
 {
     public string Name { get; set; } = "";
+    public ScheduleType ScheduleType { get; set; }
+    public Dictionary<Guid, ScheduleItem> ScheduleItems { get; set; } = [];
+    public Dictionary<DateTime, OrderedScheduleV2> OrderedSchedulesV2 { get; set; } = [];
 
     public Dictionary<string, ClassIslandTimeLayout> TimeLayouts { get; set; } = new();
 

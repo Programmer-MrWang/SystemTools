@@ -6,10 +6,12 @@ namespace SystemTools.Shared;
 
 internal static class CredentialProtection
 {
-    private const string Prefix = "dpapi-current-user:v1:";
+    private const string LegacyPrefix = "dpapi-current-user:v1:";
+    private const string Prefix = "dpapi-current-user:v2:";
+    private static readonly byte[] Purpose = Encoding.UTF8.GetBytes("SystemTools.AiApiKey.v2");
 
-    internal static bool IsProtected(string value) =>
-        value.StartsWith(Prefix, StringComparison.Ordinal);
+    internal static bool IsProtected(string? value) =>
+        value?.StartsWith("dpapi-current-user:", StringComparison.Ordinal) == true;
 
     internal static string Protect(string value)
     {
@@ -20,7 +22,7 @@ internal static class CredentialProtection
         try
         {
             return Prefix + Convert.ToBase64String(
-                ProtectedData.Protect(bytes, null, DataProtectionScope.CurrentUser));
+                ProtectedData.Protect(bytes, Purpose, DataProtectionScope.CurrentUser));
         }
         finally
         {
@@ -31,10 +33,13 @@ internal static class CredentialProtection
     internal static bool TryUnprotect(string value, out string result)
     {
         result = string.Empty;
+        if (!IsProtected(value)) return false;
+        var legacy = value.StartsWith(LegacyPrefix, StringComparison.Ordinal);
+        if (!legacy && !value.StartsWith(Prefix, StringComparison.Ordinal)) return false;
         try
         {
             var bytes = ProtectedData.Unprotect(Convert.FromBase64String(value[Prefix.Length..]),
-                null, DataProtectionScope.CurrentUser);
+                legacy ? null : Purpose, DataProtectionScope.CurrentUser);
             try
             {
                 result = Encoding.UTF8.GetString(bytes);

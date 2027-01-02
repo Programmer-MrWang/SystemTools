@@ -150,6 +150,9 @@
 
         <ScrollViewer>
             <StackPanel Classes="settings-container animated-intro">
+                <TextBlock IsVisible="{Binding IsMainConfigReadOnly}" Foreground="OrangeRed"
+                           TextWrapping="Wrap"
+                           Text="主配置读取失败，原文件已保留。本次修改不会写入磁盘，请检查 Main.json 后重启 ClassIsland。" />
                 <Label FontSize="20"
                        VerticalAlignment="Center"
                        Foreground="{DynamicResource TextFillColorTertiaryBrush}">
@@ -240,7 +243,7 @@
                                         Background="Transparent"
                                         BorderBrush="Transparent"
                                         Foreground="#F7630C"
-                                        ToolTip.Tip="注意：更换电脑设备后 api key 将自动清除，届时需要重新输入" />
+                                        ToolTip.Tip="API Key 受当前 Windows 用户保护。换设备或账户后可能需要重新填写。" />
                                 <TextBox Width="300"
                                          PasswordChar="*"
                                          Watermark="sk-..."
@@ -248,6 +251,10 @@
                             </StackPanel>
                         </controls:SettingsExpanderItem.Footer>
                     </controls:SettingsExpanderItem>
+
+                    <controls:SettingsExpanderItem IsVisible="{Binding Config.IsAiApiKeyUnavailable}"
+                                                     Content="当前 Windows 账户无法读取 API Key"
+                                                     Description="原密文已保留。请在本机重新填写 API Key 后再使用 AI 服务。" />
 
                     <controls:SettingsExpanderItem Content="API 请求地址"
                                                      Description="兼容 OpenAI 的 API 基址，例如 https://api.openai.com/v1。"

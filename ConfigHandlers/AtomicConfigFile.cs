@@ -83,6 +83,23 @@ internal static class AtomicConfigFile
         }
     }
 
+    internal static T ReadJsonWithRetry<T>(string path, JsonSerializerOptions? options = null) where T : class
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                return JsonSerializer.Deserialize<T>(input, options) ?? throw new JsonException("JSON 文档为空。");
+            }
+            catch (Exception ex) when (attempt < 4 && ex is not (FileNotFoundException or DirectoryNotFoundException) &&
+                ex is IOException or UnauthorizedAccessException)
+            {
+                Thread.Sleep(25 << attempt);
+            }
+        }
+    }
+
     public static void WriteBytesAtomically(string path, ReadOnlySpan<byte> utf8Bytes)
         => WriteAtomically(path, utf8Bytes, null);
 
@@ -260,7 +277,7 @@ internal static class AtomicConfigFile
     private static bool IsTransientSharingOrLockViolation(IOException ex) =>
         ex.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021);
 
-    private static void TryDeleteTempFile(string tempPath)
+    internal static void TryDeleteTempFile(string tempPath)
     {
         try
         {

@@ -15,6 +15,6 @@ readme: README.md
 icon: icon.png
 repoOwner: Programmer-MrWang
 repoName: SystemTools
-assetsRoot: main
+assetsRoot: classisland-2.1
 supportedOSPlatforms:
 - Windows

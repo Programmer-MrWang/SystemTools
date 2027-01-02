@@ -1,0 +1,46 @@
+<Project>
+  <!-- 两代宿主提供 ClassIsland、Avalonia、WinRT 和系统服务。仅复制插件的私有运行库。
+       按需下载的 Worker、模型、FFmpeg 和 OpenCvSharp 均不参与构建目录扫描。 -->
+  <ItemGroup>
+    <PluginContent Include="manifest.yml;README.md;README-1.md;README-2.md;Lyricify Lite - README.md" />
+    <PluginContent Include="icon.png;title.png;black.html;huifu.bat;huifu.ps1;jinyongshubiao.bat;jinyongshubiao.ps1" />
+    <None Update="@(PluginContent)" CopyToOutputDirectory="PreserveNewest" />
+    <PluginLibrary Include="NPOI.Core.dll;NPOI.OOXML.dll;NPOI.OpenXml4Net.dll;NPOI.OpenXmlFormats.dll" />
+    <PluginLibrary Include="Enums.NET.dll;ExtendedNumerics.BigDecimal.dll;MathNet.Numerics.dll" />
+    <PluginLibrary Include="SixLabors.Fonts.dll;SixLabors.ImageSharp.dll" />
+    <PluginLibrary Include="ICSharpCode.SharpZipLib.dll;Microsoft.IO.RecyclableMemoryStream.dll" />
+  </ItemGroup>
+
+  <Target Name="CopyPluginLibraries" AfterTargets="Build" DependsOnTargets="ResolvePackageAssets">
+    <FindInList List="@(RuntimeCopyLocalItems)" ItemSpecToFind="%(PluginLibrary.Identity)" MatchFileNameOnly="true">
+      <Output TaskParameter="ItemFound" ItemName="_PluginRuntime" />
+    </FindInList>
+    <Error Condition="'@(_PluginRuntime->Count())' != '@(PluginLibrary->Count())'"
+           Text="NuGet 未能解析全部插件运行库。需要 @(PluginLibrary)，已找到 @(_PluginRuntime->'%(Filename)%(Extension)')。" />
+    <Copy SourceFiles="@(_PluginRuntime)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true">
+      <Output TaskParameter="CopiedFiles" ItemName="FileWrites" />
+    </Copy>
+  </Target>
+
+  <Target Name="CreateCipx" AfterTargets="Build" DependsOnTargets="CopyPluginLibraries"
+          Condition="'$(CreateCipx)' == 'true'">
+    <PropertyGroup>
+      <_CipxStage>$(IntermediateOutputPath)cipx-$([System.Guid]::NewGuid().ToString('N'))</_CipxStage>
+      <_CipxOutput>$(MSBuildProjectDirectory)\cipx</_CipxOutput>
+      <_CipxPath>$(_CipxOutput)\$(MSBuildProjectName).cipx</_CipxPath>
+    </PropertyGroup>
+    <ItemGroup>
+      <_CipxFile Include="$(TargetPath);$(ProjectDepsFilePath);@(PluginContent);@(_PluginRuntime)" />
+    </ItemGroup>
+    <MakeDir Directories="$(_CipxStage);$(_CipxOutput)" />
+    <Copy SourceFiles="@(_CipxFile)" DestinationFolder="$(_CipxStage)" />
+    <ZipDirectory SourceDirectory="$(_CipxStage)" DestinationFile="$(_CipxPath)" Overwrite="true" />
+    <RemoveDir Directories="$(_CipxStage)" />
+    <Exec StdOutEncoding="UTF-8" StdErrEncoding="UTF-8" Command="pwsh -NoLogo -NoProfile -NonInteractive -File &quot;$(MSBuildThisFileDirectory)Export-Cipx.ps1&quot; -PackagePath &quot;$(_CipxPath)&quot; -TargetFramework &quot;$(TargetFramework)&quot;" />
+    <OnError ExecuteTargets="_CleanCipxStage" />
+  </Target>
+
+  <Target Name="_CleanCipxStage" Condition="'$(_CipxStage)' != ''">
+    <RemoveDir Directories="$(_CipxStage)" />
+  </Target>
+</Project>

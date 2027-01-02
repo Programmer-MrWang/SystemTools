@@ -76,6 +76,7 @@ internal static partial class Program
         await RunAsyncTest("AI responses enforce byte, error, keepalive and deadline bounds", TestProtocolLimitsAsync);
         await RunAsyncTest("Gateway terminal states, reasoning, refusals, NDJSON usage and fragmented tools", TestGatewayCompatibilityAsync);
         await RunAsyncTest("Profile changes defer only autosave, preserve references and roll back interrupted setters", TestProfileTransactionAsync);
+        await RunAsyncTest("Denying one tool leaves a different approved operation available in the same round", TestIndependentApprovalsAsync);
         await RunAsyncTest("Immediate AI actions honor policy and credentials throughout approval", TestImmediateAuthorizationAsync);
         await RunAsyncTest("Scheduled actions require explicit administrator approval and typed previews", TestScheduledAuthorizationAsync);
         await RunAsyncTest("Face runtime defers unload and camera stop drains outside its lock", TestFaceLifetimeAsync);

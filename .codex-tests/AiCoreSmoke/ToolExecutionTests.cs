@@ -19,6 +19,73 @@ internal static partial class Program
         return WriteSseAsync(response, "data: " + json + "\n\ndata: [DONE]\n\n");
     }
 
+    private static Task TestIndependentApprovalsAsync() => WithProvidersAsync(async () =>
+    {
+        foreach (var denyAction in new[] { true, false })
+        {
+            var profile = new Profile { Name = "original" };
+            var saves = 0;
+            var dispatches = 0;
+            var profiles = new ClassIslandProfileAiService(() => profile, () => "Fixture.json", () => saves++,
+                () => false, () => new ManagementPolicy(), () => new ManagementCredentialConfig(),
+                NullLogger<ClassIslandProfileAiService>.Instance);
+            var actions = new ClassIslandActionAiService(set =>
+            {
+                dispatches++;
+                foreach (var item in set.ActionItems) item.SetEndRunning();
+                return Task.CompletedTask;
+            }, _ => Task.CompletedTask, () => false, () => new ManagementPolicy(),
+                () => new ManagementCredentialConfig(), NullLogger<ClassIslandActionAiService>.Instance);
+
+            var actionChecks = 0;
+            var profileChecks = 0;
+            using var scenario = new ChatScenario(profiles, actions,
+                _ => { profileChecks++; return Task.FromResult(denyAction); },
+                _ => { actionChecks++; return Task.FromResult(!denyAction); });
+            using var read = JsonDocument.Parse(await profiles.ExecuteToolAsync(
+                new AiToolCall("read", ClassIslandProfileAiService.ReadProfileToolName, "{}"),
+                _ => Task.FromResult(false), default));
+            var patch = new
+            {
+                name = ClassIslandProfileAiService.PatchProfileToolName,
+                arguments = JsonSerializer.Serialize(new
+                {
+                    baseRevision = read.RootElement.GetProperty("revision"), summary = "test",
+                    operations = new[] { new { op = "replace", path = "/Name", value = "updated" } }
+                })
+            };
+            var command = new
+            {
+                name = ClassIslandActionAiService.ExecuteActionsToolName,
+                arguments = JsonSerializer.Serialize(new
+                {
+                    summary = "test", actions = new[] { new { id = "SystemTools.ShowDesktop" } }
+                })
+            };
+            var batch = denyAction ? new[] { command, patch } : new[] { patch, command };
+            var calls = batch.Select((function, index) => new { index, id = $"test-{index}", type = "function", function });
+            var packet = JsonSerializer.Serialize(new
+            {
+                choices = new[] { new { delta = new { tool_calls = calls }, finish_reason = "tool_calls" } }
+            });
+            var hits = 0;
+            scenario.Server.Handler = context => (++hits) switch
+            {
+                1 => WriteSseAsync(context.Response, "data: " + packet + "\n\ndata: [DONE]\n\n"),
+                // The denied tool may be requested again by a later model turn.
+                2 => SendToolCallAsync(context.Response, batch[0].name, batch[0].arguments),
+                _ => SendTextAsync(context.Response, "done")
+            };
+            scenario.Chat.InputText = "显示桌面时发出提醒";
+            await scenario.Chat.SendAsync();
+            Assert(actionChecks == 1 && profileChecks == 1 && hits == 3,
+                $"Unexpected confirmations {actionChecks}/{profileChecks}, requests {hits}: {scenario.Chat.StatusText}");
+            Assert(saves == (denyAction ? 1 : 0) && dispatches == (denyAction ? 0 : 1) &&
+                   profile.Name == (denyAction ? "updated" : "original"),
+                "A denied tool blocked an unrelated operation or ran twice.");
+        }
+    });
+
     private static async Task TestToolExecutionHistoryAsync()
     {
         foreach (var (mode, expected) in new[]

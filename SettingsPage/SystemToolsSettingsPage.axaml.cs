@@ -532,7 +532,7 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
                 if (FaceRecognitionCredentialCleanup.HasFaceRecognitionCredentials())
                 {
                     var confirmText = isServerManaged
-                        ? "当前处于集控模式。关闭本机开关不会修改服务器下发的凭据，且需要通过管理员身份验证。确定继续吗？"
+                        ? "当前处于集控模式。关闭本机开关不会修改服务器下发的凭据。ClassIsland 将按当前策略验证身份。确定继续吗？"
                         : "关闭后将移除已保存的本地人脸识别凭据。如果人脸识别是某项凭据的唯一验证方式，该凭据将被清空以避免无法进入设置。确定继续吗？";
                     var confirmDialog = new FAContentDialog
                     {
@@ -565,6 +565,7 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
                 }
 
                 SetFaceRecognitionEnabledWithoutRestart(false);
+                GlobalConstants.MainConfig!.Save();
                 FaceRecognitionCredentialCleanup.RemoveFaceRecognitionProviderFromManagementCredentials();
                 RequestRestart();
             }
@@ -675,6 +676,7 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
             if (Config.EnableFaceRecognition)
             {
                 SetFaceRecognitionEnabledWithoutRestart(false);
+                GlobalConstants.MainConfig!.Save();
                 FaceRecognitionCredentialCleanup.RemoveFaceRecognitionProviderFromManagementCredentials();
                 needRestart = true;
             }
@@ -747,7 +749,7 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
                 if (FaceRecognitionCredentialCleanup.HasWindowsHelloCredentials())
                 {
                     var confirmText = isServerManaged
-                        ? "当前处于集控模式。关闭本机开关不会修改服务器下发的凭据，且需要通过管理员身份验证。确定继续吗？"
+                        ? "当前处于集控模式。关闭本机开关不会修改服务器下发的凭据。ClassIsland 将按当前策略验证身份。确定继续吗？"
                         : "关闭后将移除已保存的本地 Windows Hello 凭据。如果 Windows Hello 是某项凭据的唯一验证方式，该凭据将被清空以避免无法进入设置。确定继续吗？";
                     var confirmDialog = new FAContentDialog
                     {
@@ -780,13 +782,14 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
                 }
 
                 SetWindowsHelloEnabledWithoutRestart(false);
+                GlobalConstants.MainConfig!.Save();
                 FaceRecognitionCredentialCleanup.RemoveWindowsHelloProviderFromManagementCredentials();
                 RequestRestart();
                 return;
             }
 
             toggle.IsEnabled = false;
-            var support = await WindowsHelloService.CheckSupportAsync(requireFaceEnrollment: true);
+            var support = await WindowsHelloService.CheckSupportAsync();
             if (!support.IsAvailable)
             {
                 SetWindowsHelloEnabledWithoutRestart(false);

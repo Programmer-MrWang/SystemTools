@@ -30,187 +30,149 @@ public sealed class FaceRecognitionRuntimeHost : IDisposable
 {
     public static readonly TimeSpan IdleUnloadDelay = TimeSpan.FromSeconds(60);
 
+    // Initialization and unload may block in native code. Only these operations use
+    // the async gate. Returning a lease and shutting down never wait on that gate.
     private readonly SemaphoreSlim _stateLock = new(1, 1);
     private readonly object _leaseLock = new();
+    private readonly Func<FaceRecognitionService?> _create;
+    private readonly TimeSpan _idleDelay;
     private FaceRecognitionService? _service;
     private int _activeLeaseCount;
-    private long _idleGeneration;
     private CancellationTokenSource? _idleCts;
     private bool _disposed;
+
+    public FaceRecognitionRuntimeHost() : this(CreateService, IdleUnloadDelay) { }
+
+    internal FaceRecognitionRuntimeHost(Func<FaceRecognitionService?> create, TimeSpan idleDelay)
+    {
+        _create = create;
+        _idleDelay = idleDelay;
+    }
+
+    private static FaceRecognitionService? CreateService()
+    {
+        DependencyPaths.RefreshResolvers();
+        var service = new FaceRecognitionService(DependencyPaths.GetDependencyRoot());
+        if (service.Initialize()) return service;
+        service.Dispose();
+        return null;
+    }
 
     public async Task<FaceRecognitionLease?> AcquireAsync(CancellationToken cancellationToken = default)
     {
         await _stateLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (_disposed)
-            {
-                return null;
-            }
-
-            CancelIdleUnloadTimer();
-
-            if (_service == null)
-            {
-                var candidate = await Task.Run(() =>
-                {
-                    DependencyPaths.RefreshResolvers();
-                    var service = new FaceRecognitionService(DependencyPaths.GetDependencyRoot());
-                    if (!service.Initialize())
-                    {
-                        service.Dispose();
-                        return null;
-                    }
-
-                    return service;
-                }, cancellationToken).ConfigureAwait(false);
-
-                if (candidate == null || _disposed)
-                {
-                    candidate?.Dispose();
-                    return null;
-                }
-
-                _service = candidate;
-            }
-
             lock (_leaseLock)
             {
-                _activeLeaseCount++;
-                _idleGeneration++;
+                if (_disposed) return null;
+                CancelIdleUnloadLocked();
+                if (_service != null)
+                {
+                    _activeLeaseCount++;
+                    return new FaceRecognitionLease(_service, ReleaseLease);
+                }
             }
 
-            return new FaceRecognitionLease(_service, ReleaseLease);
+            var candidate = await Task.Run(_create, cancellationToken).ConfigureAwait(false);
+            if (candidate == null) return null;
+            lock (_leaseLock)
+            {
+                if (!_disposed && !cancellationToken.IsCancellationRequested)
+                {
+                    _service = candidate;
+                    _activeLeaseCount++;
+                    return new FaceRecognitionLease(candidate, ReleaseLease);
+                }
+            }
+
+            candidate.Dispose();
+            cancellationToken.ThrowIfCancellationRequested();
+            return null;
         }
-        finally
-        {
-            _stateLock.Release();
-        }
+        finally { _stateLock.Release(); }
     }
 
-    public async Task<bool> TryUnloadAsync()
+    public Task<bool> TryUnloadAsync() => UnloadAsync(null, null);
+
+    internal Task<bool> TryUnloadAndRemoveAsync(Action remove) => UnloadAsync(null, remove);
+
+    private async Task<bool> UnloadAsync(CancellationTokenSource? expectedIdle, Action? remove)
     {
         await _stateLock.WaitAsync().ConfigureAwait(false);
         try
         {
+            FaceRecognitionService? old;
             lock (_leaseLock)
             {
-                if (_activeLeaseCount > 0)
-                {
+                if (_activeLeaseCount > 0 || (expectedIdle != null && _idleCts != expectedIdle))
                     return false;
-                }
+                CancelIdleUnloadLocked();
+                old = _service;
+                _service = null;
             }
 
-            CancelIdleUnloadTimer();
-            var toDispose = _service;
-            _service = null;
-            if (toDispose != null)
-            {
-                await Task.Run(toDispose.Dispose).ConfigureAwait(false);
-            }
-
+            if (old != null || remove != null)
+                await Task.Run(() =>
+                {
+                    old?.Dispose();
+                    remove?.Invoke();
+                }).ConfigureAwait(false);
             return true;
         }
-        finally
-        {
-            _stateLock.Release();
-        }
+        finally { _stateLock.Release(); }
     }
 
     private void ReleaseLease()
     {
-        long generation;
-        CancellationTokenSource cts;
+        CancellationTokenSource? timer;
         lock (_leaseLock)
         {
-            if (_activeLeaseCount > 0)
-            {
-                _activeLeaseCount--;
-            }
-
-            if (_activeLeaseCount > 0 || _disposed)
-            {
-                return;
-            }
-
-            _idleCts?.Cancel();
-            _idleCts?.Dispose();
-            cts = new CancellationTokenSource();
-            _idleCts = cts;
-            generation = ++_idleGeneration;
+            if (--_activeLeaseCount != 0) return;
+            timer = _disposed ? null : new CancellationTokenSource();
+            _idleCts = timer;
         }
-
-        _ = ScheduleIdleUnloadAsync(generation, cts.Token);
+        _ = UnloadWhenIdleAsync(timer);
     }
 
-    private async Task ScheduleIdleUnloadAsync(long generation, CancellationToken token)
+    private async Task UnloadWhenIdleAsync(CancellationTokenSource? timer)
     {
         try
         {
-            await Task.Delay(IdleUnloadDelay, token).ConfigureAwait(false);
+            if (timer != null) await Task.Delay(_idleDelay, timer.Token).ConfigureAwait(false);
+            await UnloadAsync(timer, null).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (timer?.IsCancellationRequested == true) { }
+        catch (Exception ex)
         {
-            return;
-        }
-
-        await _stateLock.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            lock (_leaseLock)
-            {
-                if (_disposed || _activeLeaseCount > 0 || _idleGeneration != generation)
-                {
-                    return;
-                }
-            }
-
-            var toDispose = _service;
-            _service = null;
-            toDispose?.Dispose();
+            System.Diagnostics.Debug.WriteLine($"[SystemTools] 卸载人脸识别模型失败：{ex.Message}");
         }
         finally
         {
-            _stateLock.Release();
+            lock (_leaseLock)
+            {
+                if (ReferenceEquals(_idleCts, timer)) _idleCts = null;
+                timer?.Dispose();
+            }
         }
     }
 
-    private void CancelIdleUnloadTimer()
+    private void CancelIdleUnloadLocked()
     {
-        lock (_leaseLock)
-        {
-            _idleGeneration++;
-            _idleCts?.Cancel();
-            _idleCts?.Dispose();
-            _idleCts = null;
-        }
+        var old = _idleCts;
+        _idleCts = null;
+        old?.Cancel();
     }
 
     public void Dispose()
     {
         lock (_leaseLock)
         {
-            if (_disposed)
-            {
-                return;
-            }
-
+            if (_disposed) return;
             _disposed = true;
-            _idleGeneration++;
-            _idleCts?.Cancel();
-            _idleCts?.Dispose();
-            _idleCts = null;
+            CancelIdleUnloadLocked();
+            if (_activeLeaseCount > 0) return; // The last lease owns final disposal.
         }
-
-        _stateLock.Wait();
-        try
-        {
-            _service?.Dispose();
-            _service = null;
-        }
-        finally
-        {
-            _stateLock.Release();
-        }
+        _ = UnloadWhenIdleAsync(null);
     }
 }

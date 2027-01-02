@@ -64,6 +64,7 @@ internal static partial class Program
             return _failed == 0 ? 0 : 1;
         }
 
+        await RunAsyncTest("Face runtime defers unload and camera stop drains outside its lock", TestFaceLifetimeAsync);
         await RunAsyncTest("Dependency transfers require exact length, SHA-256 and cancellation", TestPackageTransferAsync);
         await RunAsyncTest("Cancel followed by DisposeAsync joins the actual cancellation", async () =>
         {

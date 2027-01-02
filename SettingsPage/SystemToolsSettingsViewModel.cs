@@ -1871,15 +1871,19 @@ public partial class SystemToolsSettingsViewModel : ObservableObject, IDisposabl
             await UpdateStatusAsync("正在卸载人脸识别模型及运行时…");
 
             var runtimeHost = IAppHost.TryGetService<FaceRecognitionRuntimeHost>();
-            if (runtimeHost != null && !await runtimeHost.TryUnloadAsync())
+            var requiresRestart = false;
+            var success = false;
+            void Remove() => success = DependencyPaths.RemoveFaceRecognitionDependencies(out requiresRestart);
+            if (runtimeHost == null)
+            {
+                await Task.Run(Remove);
+            }
+            else if (!await runtimeHost.TryUnloadAndRemoveAsync(Remove))
             {
                 await onError("正在使用人脸识别，请先关闭验证或录入窗口再卸载。");
                 return (false, false);
             }
 
-            var requiresRestart = false;
-            var success = await Task.Run(() =>
-                DependencyPaths.RemoveFaceRecognitionDependencies(out requiresRestart));
             if (!success)
             {
                 await onError("部分依赖文件无法删除，请关闭占用后重试或重启 ClassIsland。");

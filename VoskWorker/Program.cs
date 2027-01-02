@@ -114,7 +114,7 @@ internal static class Program
                 return;
             }
 
-            var session = new CaptureSession(captureId, _model.CreateSession());
+            var session = new CaptureSession(captureId, _model.CreateSession(), static () => new WasapiCapture());
             Volatile.Write(ref _capture, session);
             session.AudioReceived += OnAudioReceived;
             session.StoppedUnexpectedly += OnCaptureStoppedUnexpectedly;
@@ -123,7 +123,15 @@ internal static class Program
         catch (Exception ex)
         {
             var failedCapture = Interlocked.Exchange(ref _capture, null);
-            failedCapture?.Dispose();
+            if (failedCapture is not null)
+            {
+                failedCapture.TryCommitDiscard();
+                failedCapture.AudioReceived -= OnAudioReceived;
+                failedCapture.StoppedUnexpectedly -= OnCaptureStoppedUnexpectedly;
+                await failedCapture.DrainCallbacksAsync();
+                await failedCapture.WaitForRecognitionAsync();
+                failedCapture.Dispose();
+            }
             WriteMessage(
                 "error",
                 message: $"无法打开麦克风：{ex.Message}",
@@ -177,138 +185,63 @@ internal static class Program
     private static async Task StopCaptureCoreAsync(CaptureSession session)
     {
         await CaptureLock.WaitAsync();
-        var captureLockHeld = true;
+        if (!ReferenceEquals(Volatile.Read(ref _capture), session))
+        {
+            CaptureLock.Release();
+            return;
+        }
+
+        Task<string>? finish = null;
         try
         {
-            if (!ReferenceEquals(Volatile.Read(ref _capture), session))
-            {
-                return;
-            }
-
-            session.AudioReceived -= OnAudioReceived;
             session.StoppedUnexpectedly -= OnCaptureStoppedUnexpectedly;
             await session.StopAndDrainAsync();
+            session.AudioReceived -= OnAudioReceived;
 
-            var partialTask = session.WaitForPartialRecognitionAsync();
-            if (await DiscardRequestedBeforeCompletionAsync(session, partialTask))
+            // Finishing can enter synchronous native inference. Keep reading cancellation
+            // commands and acknowledge discard without releasing the model prematurely.
+            finish = Task.Run(() => session.FinishRecognitionAsync(() => DrainPendingSegmentsAsync(session)));
+            await Task.WhenAny(finish, session.DiscardRequested);
+            if (!session.ShouldDiscardResults)
             {
-                // WASAPI callbacks are drained, so the new capture can start while
-                // any already-running model inference finishes before disposal.
-                session.DiscardPendingSegments();
-                var pendingSegmentTask = session.WaitForSegmentCommitAsync();
-                session.TryCommitDiscard();
-                CompleteCapture(session);
-                CaptureLock.Release();
-                captureLockHeld = false;
-                await IgnoreDiscardedRecognitionAsync(partialTask);
-                await IgnoreDiscardedRecognitionAsync(pendingSegmentTask);
-                return;
-            }
-
-            await partialTask;
-            if (session.ShouldDiscardResults)
-            {
-                session.DiscardPendingSegments();
-                session.TryCommitDiscard();
-                CompleteCapture(session);
-                return;
-            }
-
-            session.TryStartSegmentCommit(() => DrainPendingSegmentsAsync(session));
-            var segmentCommitTask = session.WaitForSegmentCommitAsync();
-            if (await DiscardRequestedBeforeCompletionAsync(session, segmentCommitTask))
-            {
-                session.DiscardPendingSegments();
-                session.TryCommitDiscard();
-                CompleteCapture(session);
-                CaptureLock.Release();
-                captureLockHeld = false;
-                await IgnoreDiscardedRecognitionAsync(segmentCommitTask);
-                return;
-            }
-
-            await segmentCommitTask;
-            if (session.ShouldDiscardResults)
-            {
-                session.DiscardPendingSegments();
-                session.TryCommitDiscard();
-                CompleteCapture(session);
-                return;
-            }
-
-            var finalTask = session.GetFinalTextAsync();
-            if (await DiscardRequestedBeforeCompletionAsync(session, finalTask))
-            {
-                session.TryCommitDiscard();
-                CompleteCapture(session);
-                CaptureLock.Release();
-                captureLockHeld = false;
-                await IgnoreDiscardedRecognitionAsync(finalTask);
-                return;
-            }
-
-            var finalText = await finalTask;
-            if (session.TryCommitFinish())
-            {
-                if (!string.IsNullOrWhiteSpace(finalText))
+                var finalText = await finish;
+                if (session.TryCommitFinish() && !string.IsNullOrWhiteSpace(finalText))
                 {
                     WriteMessage("final", finalText, captureId: session.Id);
                 }
             }
-            else
-            {
-                session.TryCommitDiscard();
-            }
-
-            CompleteCapture(session);
         }
         catch (Exception ex)
         {
-            Interlocked.CompareExchange(ref _capture, null, session);
-            WriteMessage(
-                "error",
-                message: $"结束语音识别失败：{ex.Message}",
-                captureId: session.Id);
-            WriteMessage("capture_stopped", captureId: session.Id);
+            session.TryCommitDiscard();
+            WriteMessage("error", message: $"结束语音识别失败：{ex.Message}", captureId: session.Id);
         }
         finally
         {
             try
             {
-                session.Dispose();
+                if (session.ShouldDiscardResults)
+                {
+                    session.TryCommitDiscard();
+                    session.DiscardPendingSegments();
+                }
+
+                CompleteCapture(session);
             }
             finally
             {
-                if (captureLockHeld)
+                CaptureLock.Release();
+                // The parent may start another capture now. The tracked stop task still
+                // owns this recognizer until *all* readers (including a late final) exit.
+                try
                 {
-                    CaptureLock.Release();
+                    await session.WaitForRecognitionAsync(finish);
+                }
+                finally
+                {
+                    session.Dispose();
                 }
             }
-        }
-    }
-
-    private static async Task<bool> DiscardRequestedBeforeCompletionAsync(
-        CaptureSession session,
-        Task recognitionTask)
-    {
-        if (session.ShouldDiscardResults)
-        {
-            return true;
-        }
-
-        await Task.WhenAny(recognitionTask, session.DiscardRequested);
-        return session.ShouldDiscardResults;
-    }
-
-    private static async Task IgnoreDiscardedRecognitionAsync(Task recognitionTask)
-    {
-        try
-        {
-            await recognitionTask;
-        }
-        catch
-        {
-            // The capture was already acknowledged as discarded.
         }
     }
 
@@ -392,7 +325,17 @@ internal static class Program
             WriteMessage("speech_activity", captureId: session.Id);
         }
 
-        var result = session.Recognize(e.Audio);
+        WorkerMessage? result;
+        try
+        {
+            result = session.Recognize(e.Audio);
+        }
+        catch (Exception ex)
+        {
+            WriteMessage("error", message: $"音频处理失败：{ex.Message}", captureId: session.Id);
+            _ = QueueStopCapture(session.Id, CaptureStopMode.Discard);
+            return;
+        }
         if (result is not null)
         {
             WriteMessage(
@@ -432,7 +375,7 @@ internal static class Program
                     "error",
                     message: $"语音分段识别失败：{ex.Message}",
                     captureId: session.Id);
-                _ = QueueStopCapture(session.Id, CaptureStopMode.Finish);
+                _ = QueueStopCapture(session.Id, CaptureStopMode.Discard);
             }
         }
     }
@@ -508,7 +451,7 @@ internal static class Program
         return new WorkerCommand(commandLine, 0);
     }
 
-    private enum CaptureStopMode
+    internal enum CaptureStopMode
     {
         None,
         Finish,
@@ -524,7 +467,7 @@ internal static class Program
         double? Level,
         long? CaptureId);
 
-    private sealed class CaptureSession : IDisposable
+    internal sealed class CaptureSession : IDisposable
     {
         private readonly object _callbackGate = new();
         private readonly object _recognizerLock = new();
@@ -535,7 +478,10 @@ internal static class Program
             TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource<bool> _recordingStopped = new(
             TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly WasapiCapture _waveIn = new();
+        private readonly IWaveIn _waveIn;
+        private readonly TimeSpan _stopTimeout;
+        private Task? _driverStop;
+        private bool _driverTimedOut;
         private readonly MicrophoneAudioConverter _converter;
         private readonly IRecognitionSession _recognizer;
         private TaskCompletionSource<bool>? _callbacksDrained;
@@ -550,16 +496,28 @@ internal static class Program
         private bool _firstPacket = true;
         private bool _stopStarted;
         private volatile bool _stopping;
-        private bool _disposed;
+        private volatile bool _disposed;
         private long _lastSpeechActivityTimestamp;
 
-        public CaptureSession(long id, IRecognitionSession recognizer)
+        public CaptureSession(long id, IRecognitionSession recognizer, Func<IWaveIn> openDevice,
+            TimeSpan? stopTimeout = null)
         {
             Id = id;
             _recognizer = recognizer;
-            _converter = new MicrophoneAudioConverter(_waveIn.WaveFormat);
-            _waveIn.DataAvailable += WaveInOnDataAvailable;
-            _waveIn.RecordingStopped += WaveInOnRecordingStopped;
+            _stopTimeout = stopTimeout ?? TimeSpan.FromSeconds(2);
+            try
+            {
+                _waveIn = openDevice();
+                _converter = new MicrophoneAudioConverter(_waveIn.WaveFormat);
+                _waveIn.DataAvailable += WaveInOnDataAvailable;
+                _waveIn.RecordingStopped += WaveInOnRecordingStopped;
+            }
+            catch
+            {
+                _waveIn?.Dispose();
+                recognizer.Dispose();
+                throw;
+            }
         }
 
         public event EventHandler<AudioReceivedEventArgs>? AudioReceived;
@@ -646,35 +604,78 @@ internal static class Program
             return true;
         }
 
-        public async Task StopAndDrainAsync()
+        internal Task DrainCallbacksAsync()
         {
-            Task callbacksDrained;
             lock (_callbackGate)
             {
                 _acceptAudioCallbacks = false;
-                callbacksDrained = _activeAudioCallbacks == 0
+                return _activeAudioCallbacks == 0
                     ? Task.CompletedTask
                     : (_callbacksDrained ??= new TaskCompletionSource<bool>(
                         TaskCreationOptions.RunContinuationsAsynchronously)).Task;
             }
+        }
 
+        public async Task StopAndDrainAsync()
+        {
             _stopping = true;
-            Exception? stopError = null;
+            var callbacksDrained = DrainCallbacksAsync();
+            _driverStop = Task.Run(_waveIn.StopRecording);
             try
             {
-                _waveIn.StopRecording();
+                using var timeout = new CancellationTokenSource(_stopTimeout);
+                await _driverStop.WaitAsync(timeout.Token);
+                await _recordingStopped.Task.WaitAsync(timeout.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                _driverTimedOut = true;
+                Console.Error.WriteLine("麦克风驱动未及时响应停止请求，已停止接收音频。");
+            }
+            catch (InvalidOperationException)
+            {
+                // The device can have stopped before the command arrived.
+            }
+            finally
+            {
+                await callbacksDrained;
+            }
+        }
+
+        // Called only after the input gate is closed and all callbacks have drained.
+        internal async Task<string> FinishRecognitionAsync(Func<Task> drainSegments)
+        {
+            await WaitForPartialRecognitionAsync();
+            await WaitForSegmentCommitAsync();
+            // A final packet can arrive between the consumer seeing an empty queue
+            // and its task completing. No new producers remain at this point.
+            while (!ShouldDiscardResults && HasPendingSegments)
+            {
+                await drainSegments();
+            }
+
+            return ShouldDiscardResults ? string.Empty : await GetFinalTextAsync();
+        }
+
+        internal async Task WaitForRecognitionAsync(Task? finish = null)
+        {
+            // Join finish first so any segment work it scheduled is also covered.
+            try
+            {
+                if (finish != null) await finish;
             }
             catch (Exception ex)
             {
-                stopError = ex;
-                _recordingStopped.TrySetResult(true);
+                Console.Error.WriteLine($"收尾识别已结束：{ex.Message}");
             }
 
-            await _recordingStopped.Task;
-            await callbacksDrained;
-            if (stopError is not null && stopError is not InvalidOperationException)
+            try
             {
-                throw stopError;
+                await Task.WhenAll(WaitForPartialRecognitionAsync(), WaitForSegmentCommitAsync());
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"后台识别已结束：{ex.Message}");
             }
         }
 
@@ -710,15 +711,10 @@ internal static class Program
             }
         }
 
-        public Task<string?> RecognizeNextSegmentAsync()
-        {
-            lock (_recognizerLock)
-            {
-                return _disposed
-                    ? Task.FromResult<string?>(null)
-                    : _recognizer.RecognizeNextSegmentAsync();
-            }
-        }
+        // SenseVoice dequeues under its own lock and runs inference outside it.
+        // Holding the audio callback lock here would block WASAPI for the entire run.
+        public Task<string?> RecognizeNextSegmentAsync() =>
+            _disposed ? Task.FromResult<string?>(null) : _recognizer.RecognizeNextSegmentAsync();
 
         public void DiscardPendingSegments()
         {
@@ -762,12 +758,12 @@ internal static class Program
         {
             var text = await _recognizer.GetPartialTextAsync();
             if (string.IsNullOrWhiteSpace(text) ||
-                string.Equals(text, _lastDeferredPartial, StringComparison.Ordinal))
+                string.Equals(text, Volatile.Read(ref _lastDeferredPartial), StringComparison.Ordinal))
             {
                 return null;
             }
 
-            _lastDeferredPartial = text;
+            Volatile.Write(ref _lastDeferredPartial, text);
             return text;
         }
 
@@ -929,15 +925,35 @@ internal static class Program
 
             _waveIn.DataAvailable -= WaveInOnDataAvailable;
             _waveIn.RecordingStopped -= WaveInOnRecordingStopped;
-            _waveIn.Dispose();
-            lock (_recognizerLock)
+            try
             {
-                _recognizer.Dispose();
+                if (_driverTimedOut)
+                {
+                    // Some drivers also block Dispose until StopRecording returns.
+                    _ = Task.Run(async () =>
+                    {
+                        try { await _driverStop!; }
+                        catch (Exception ex) { Console.Error.WriteLine(ex.Message); }
+                        try { _waveIn.Dispose(); }
+                        catch (Exception ex) { Console.Error.WriteLine(ex.Message); }
+                    });
+                }
+                else
+                {
+                    _waveIn.Dispose();
+                }
+            }
+            finally
+            {
+                lock (_recognizerLock)
+                {
+                    _recognizer.Dispose();
+                }
             }
         }
     }
 
-    private readonly record struct StopRequest(
+    internal readonly record struct StopRequest(
         bool ShouldStart,
         TaskCompletionSource<bool> Completion);
 
@@ -1029,13 +1045,13 @@ internal static class Program
         }
     }
 
-    private sealed class AudioReceivedEventArgs(byte[] audio, bool isFirstPacket) : EventArgs
+    internal sealed class AudioReceivedEventArgs(byte[] audio, bool isFirstPacket) : EventArgs
     {
         public byte[] Audio { get; } = audio;
         public bool IsFirstPacket { get; } = isFirstPacket;
     }
 
-    private sealed class CaptureErrorEventArgs(string message) : EventArgs
+    internal sealed class CaptureErrorEventArgs(string message) : EventArgs
     {
         public string Message { get; } = message;
     }

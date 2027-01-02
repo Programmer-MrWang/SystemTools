@@ -166,7 +166,7 @@ internal sealed class SenseVoiceRecognitionModel : ISpeechRecognitionModel
     private readonly float[] _addShift;
     private readonly float[] _rescale;
     private readonly SemaphoreSlim _inferenceLock = new(1, 1);
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public SenseVoiceRecognitionModel(string modelDirectory)
     {
@@ -366,9 +366,19 @@ internal sealed class SenseVoiceRecognitionModel : ISpeechRecognitionModel
             return;
         }
 
-        _disposed = true;
-        _session.Dispose();
-        _inferenceLock.Dispose();
+        // Queued calls must observe disposal after acquiring the gate. The semaphore
+        // has no wait handle and is left for GC so late waiters can release it safely.
+        _inferenceLock.Wait();
+        try
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _session.Dispose();
+        }
+        finally
+        {
+            _inferenceLock.Release();
+        }
     }
 
     internal sealed class SenseVoiceRecognitionSession : IRecognitionSession
@@ -718,9 +728,9 @@ internal sealed class SenseVoiceRecognitionModel : ISpeechRecognitionModel
 
         private void EnqueueSegmentLocked(float[] features)
         {
-            while (_pendingSegments.Count >= MaxPendingSegments)
+            if (_pendingSegments.Count >= MaxPendingSegments)
             {
-                _pendingSegments.Dequeue();
+                throw new InvalidOperationException("语音识别积压过多，请稍后重试或使用较小的模型。");
             }
 
             _pendingSegments.Enqueue(new SealedSegment(features, features.Length / MelBins));

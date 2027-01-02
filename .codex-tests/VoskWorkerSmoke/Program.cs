@@ -1,3 +1,5 @@
+using NAudio.Wave;
+using Worker = SystemTools.VoskWorker.Program;
 using SystemTools.VoskWorker;
 
 namespace VoskWorkerSmoke;
@@ -14,6 +16,12 @@ internal static class Program
         await RunAsyncTest("P1-2C Soft limit pause seals at 15s and hard limit splits at <=20s lowest RMS", TestSoftAndHardLimitSegmentationAsync);
         await RunAsyncTest("P1-2D Pure silence >20s drops buffer with zero inference calls", TestPureSilenceDropAsync);
         await RunAsyncTest("P1-2E Stale partial from sealed segment is discarded", TestStalePartialDiscardedAsync);
+
+        await RunAsyncTest("Final drain includes segments arriving as a consumer exits", TestFinalDrainAsync);
+        await RunAsyncTest("Segment inference does not block the audio callback", TestCallbackIsolationAsync);
+        await RunAsyncTest("Discard and failed partial wait for the last inference", TestDiscardAndFailureAsync);
+        await RunAsyncTest("Missing recording-stopped event and open failure release resources", TestDriverAsync);
+        await RunAsyncTest("Burst overload reports an error without silently evicting segments", TestOverloadAsync);
 
         Console.WriteLine($"Summary: {_passed} passed, {_failed} failed.");
         return _failed == 0 ? 0 : 1;
@@ -203,5 +211,162 @@ internal static class Program
         releasePartial.TrySetResult(true);
         var partialResult = await partialTask;
         Assert(partialResult is null, $"Expected stale partial to be discarded, got '{partialResult}'.");
+    }
+
+    private static async Task TestFinalDrainAsync()
+    {
+        var model = new ProbeRecognizer { Pending = 1 };
+        using var session = new Worker.CaptureSession(1, model, () => new FakeAudio());
+        var drained = NewSignal();
+        var release = NewSignal();
+        session.TryStartSegmentCommit(async () =>
+        {
+            await session.RecognizeNextSegmentAsync();
+            drained.TrySetResult(true);
+            await release.Task;
+        });
+        await drained.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        model.Pending = 2;
+        var finish = session.FinishRecognitionAsync(async () => { await session.RecognizeNextSegmentAsync(); });
+        Assert(!finish.IsCompleted, "Previous consumer still owns a segment.");
+        release.SetResult(true);
+        Assert(await finish.WaitAsync(TimeSpan.FromSeconds(3)) == "tail" && model.Committed == 3 &&
+               model.Pending == 0 && model.FinalCalls == 1, "Every queued segment must precede one final result.");
+    }
+
+    private static TaskCompletionSource<bool> NewSignal() =>
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private static async Task TestCallbackIsolationAsync()
+    {
+        using var release = new ManualResetEventSlim();
+        var entered = NewSignal();
+        var model = new ProbeRecognizer
+        {
+            Pending = 1,
+            Infer = () =>
+            {
+                entered.SetResult(true);
+                if (!release.Wait(TimeSpan.FromSeconds(8))) throw new TimeoutException();
+            }
+        };
+        using var session = new Worker.CaptureSession(2, model, () => new FakeAudio());
+        session.TryStartSegmentCommit(async () => { await session.RecognizeNextSegmentAsync(); });
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        try
+        {
+            await Task.Run(() => session.Recognize([0, 0])).WaitAsync(TimeSpan.FromSeconds(2));
+            Assert(model.AudioPackets == 1, "Audio must be accepted while native inference is busy.");
+        }
+        finally
+        {
+            release.Set();
+            await session.WaitForRecognitionAsync();
+        }
+    }
+
+    private static async Task TestDiscardAndFailureAsync()
+    {
+        foreach (var fail in new[] { false, true })
+        {
+            var release = NewSignal();
+            var model = new ProbeRecognizer { Pending = 1 };
+            using var session = new Worker.CaptureSession(3, model, () => new FakeAudio());
+            session.TryStartSegmentCommit(() => release.Task);
+            if (fail) session.TryStartPartialRecognition(() => Task.FromException(new InvalidOperationException("test")));
+            var request = session.RequestStop(Worker.CaptureStopMode.Finish);
+            var discard = session.RequestStop(Worker.CaptureStopMode.Discard);
+            Assert(request.ShouldStart && !discard.ShouldStart && request.Completion == discard.Completion,
+                "Duplicate stop and cancel must share completion.");
+            var finish = session.FinishRecognitionAsync(() => throw new InvalidOperationException("Unexpected drain"));
+            var join = session.WaitForRecognitionAsync(finish);
+            Assert(!join.IsCompleted && !session.TryCommitFinish() && !model.Disposed,
+                "Discard must not dispose during inference or commit final.");
+            release.SetResult(true);
+            await join.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert(model.FinalCalls == 0, "Canceled capture must suppress final.");
+        }
+    }
+
+    private static async Task TestDriverAsync()
+    {
+        var model = new ProbeRecognizer();
+        try
+        {
+            using var unused = new Worker.CaptureSession(4, model, () => throw new IOException("No device"));
+            throw new Exception("Device open should fail.");
+        }
+        catch (IOException)
+        {
+            Assert(model.Disposed, "Failed device open must release recognizer.");
+        }
+
+        var device = new FakeAudio { IgnoreStop = true };
+        using (var session = new Worker.CaptureSession(5, new ProbeRecognizer(), () => device,
+                   TimeSpan.FromMilliseconds(50)))
+        {
+            session.Start();
+            await session.StopAndDrainAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        await device.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    }
+
+    private static Task TestOverloadAsync()
+    {
+        using var session = new SenseVoiceRecognitionModel.SenseVoiceRecognitionSession((_, _) => Task.FromResult("ok"));
+        var voiced = CreatePcmChunk(2000, 3000);
+        var silent = CreatePcmChunk(1300, 0);
+        try
+        {
+            for (var i = 0; i < 17; i++)
+            {
+                session.AcceptAudio(voiced);
+                session.AcceptAudio(silent);
+            }
+            throw new Exception("A full segment queue should signal overload.");
+        }
+        catch (InvalidOperationException)
+        {
+            Assert(session.PendingSegmentCount == 16, "Already sealed segments must not be evicted.");
+        }
+        return Task.CompletedTask;
+    }
+
+    private sealed class FakeAudio : IWaveIn
+    {
+        public WaveFormat WaveFormat { get; set; } = new(16000, 16, 1);
+        public bool IgnoreStop { get; init; }
+        public TaskCompletionSource<bool> Disposed { get; } = NewSignal();
+        public event EventHandler<WaveInEventArgs>? DataAvailable;
+        public event EventHandler<StoppedEventArgs>? RecordingStopped;
+        public void StartRecording() => DataAvailable?.Invoke(this, new WaveInEventArgs(new byte[320], 320));
+        public void StopRecording()
+        {
+            if (!IgnoreStop) RecordingStopped?.Invoke(this, new StoppedEventArgs());
+        }
+        public void Dispose() => Disposed.TrySetResult(true);
+    }
+
+    private sealed class ProbeRecognizer : IRecognitionSession
+    {
+        internal int Pending;
+        internal int Committed;
+        internal int FinalCalls;
+        internal int AudioPackets;
+        internal bool Disposed;
+        internal Action? Infer;
+        public bool HasPendingSegments => Pending > 0;
+        public WorkerMessage? AcceptAudio(byte[] audio) { AudioPackets++; return null; }
+        public bool TryBeginPartialRecognition() => true;
+        public Task<string?> GetPartialTextAsync() => Task.FromResult<string?>(null);
+        public Task<string?> RecognizeNextSegmentAsync()
+        {
+            Infer?.Invoke();
+            Pending--;
+            Committed++;
+            return Task.FromResult<string?>("segment");
+        }
+        public Task<string> GetFinalTextAsync() { FinalCalls++; return Task.FromResult("tail"); }
+        public void Dispose() => Disposed = true;
     }
 }

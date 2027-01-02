@@ -7,7 +7,6 @@ namespace SystemTools.Controls;
 public class ShutdownSettingsControl : ActionSettingsControlBase<ShutdownSettings>
 {
     private NumericUpDown _secondsInput;
-    private CheckBox _promptCheckBox;
 
     public ShutdownSettingsControl()
     {
@@ -45,16 +44,11 @@ public class ShutdownSettingsControl : ActionSettingsControlBase<ShutdownSetting
         secondsPanel.Children.Add(_secondsInput);
         panel.Children.Add(secondsPanel);
 
-        _promptCheckBox = new CheckBox
+        panel.Children.Add(new TextBlock
         {
-            Content = "不显示提示",
-            Margin = new Avalonia.Thickness(0, 5, 0, 0)
-        };
-
-        _promptCheckBox.IsCheckedChanged += (s, e) => { Settings.ShowPrompt = !(_promptCheckBox.IsChecked ?? false); };
-
-        panel.Children.Add(_promptCheckBox);
-
+            Text = "倒计时提示由 Windows 管理。需要可取消、可延长的提示时，请选用高级计时关机。",
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap
+        });
         Content = panel;
     }
 
@@ -62,6 +56,5 @@ public class ShutdownSettingsControl : ActionSettingsControlBase<ShutdownSetting
     {
         base.OnInitialized();
         _secondsInput.Value = Settings.Seconds;
-        _promptCheckBox.IsChecked = !Settings.ShowPrompt;
     }
 }

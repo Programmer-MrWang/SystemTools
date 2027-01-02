@@ -6,6 +6,43 @@ namespace ActionSmoke;
 
 internal static partial class Program
 {
+    private static async Task FlowStopTest(string root)
+    {
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var source = new CancellationTokenSource();
+        async Task HostInterrupt()
+        {
+            await start.Task;
+            await source.CancelAsync();
+            await finish.Task;
+        }
+        var stop = ActionFlowExecutionConfirmationAction.RequestStopAsync(HostInterrupt, source.Token, _ => {});
+        Check(!stop.IsCompleted, "Continued before cancellation.");
+        start.SetResult();
+        await stop.WaitAsync(TimeSpan.FromSeconds(2));
+        Check(source.IsCancellationRequested && !finish.Task.IsCompleted, "Self-deadlock.");
+        finish.SetResult();
+    }
+
+    private static Task ShutdownTest(string root)
+    {
+        long now = 0;
+        var plan = new ShutdownCountdown(() => now);
+        Check(!plan.TakeDue(true) && plan.Start(2) && plan.Read() == (120, 3000d), "Invalid initial state.");
+        now = 60000;
+        Check(plan.Read() == (60, 1500d) && !plan.TakeDue(), "Progress scale or early expiry.");
+        Check(plan.Extend(1) && plan.Read() == (120, 3000d), "Extension did not reset progress.");
+        now = 180000;
+        Check(!plan.Extend(1) && plan.TakeDue() && !plan.TakeDue(true), "Duplicate expiry.");
+        Check(plan.Start(int.MaxValue) && plan.Extend(int.MaxValue) && plan.Read().Seconds > int.MaxValue,
+            "Overflow in minute conversion.");
+        Check(plan.Cancel() && !plan.TakeDue(true) && plan.Read() == (0, 0d), "Canceled plan fired.");
+        Check(plan.Start(1) && plan.TakeDue(true) && !plan.TakeDue(true), "Immediate request ran twice.");
+        Check(plan.Start(1) && plan.Cancel(stopping: true) && !plan.Start(1) && !plan.TakeDue(true), "Plan survived exit.");
+        return Task.CompletedTask;
+    }
+
     private static async Task ProcessTest(string root)
     {
         static ProcessStartInfo Child(string flag)

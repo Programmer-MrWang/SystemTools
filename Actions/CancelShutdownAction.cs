@@ -5,7 +5,6 @@ using SystemTools.Services;
 using SystemTools.Settings;
 using ClassIsland.Shared;
 using System;
-using System.Diagnostics;
 using System.Threading.Tasks;
 
 namespace SystemTools.Actions;
@@ -23,16 +22,12 @@ public class CancelShutdownAction(ILogger<CancelShutdownAction> logger) : Action
         {
             _logger.LogInformation("正在执行取消关机命令");
 
-            var psi = new ProcessStartInfo
+            if (!AdvancedShutdownAction.CancelPlan())
             {
-                FileName = "shutdown",
-                Arguments = "-a",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden
-            };
-
-            Process.Start(psi);
+                var command = ExternalProcess.SystemTool("shutdown.exe", "/a");
+                var result = await ExternalProcess.RunAsync(command, TimeSpan.FromSeconds(15), InterruptCancellationToken);
+                result.EnsureSuccess("取消关机");
+            }
 
             _logger.LogInformation("关机已取消");
         }

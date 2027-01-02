@@ -9,6 +9,7 @@ using FluentAvalonia.UI.Controls;
 using Microsoft.Extensions.Logging;
 using System;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using SystemTools.Settings;
 using SystemTools.Shared;
@@ -62,7 +63,29 @@ public class ActionFlowExecutionConfirmationAction(
 
         logger.LogInformation("用户停止了行动流“{ActionSetName}”。", ActionSet.Name);
 
-        _ = actionService.InterruptActionSetAsync(ActionSet);
+        await RequestStopAsync(() => actionService.InterruptActionSetAsync(ActionSet),
+            InterruptCancellationToken, ex => logger.LogError(ex, "中断行动流失败"));
+    }
+
+    // Both hosts wait for this action to finish inside InterruptActionSetAsync.
+    // Wait only for the shared cancellation signal and observe the final task separately.
+    internal static async Task RequestStopAsync(Func<Task> interrupt, CancellationToken token, Action<Exception> log)
+    {
+        if (token.IsCancellationRequested) return;
+        var signaled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = token.Register(() => signaled.TrySetResult());
+        var completion = interrupt();
+        if (!token.IsCancellationRequested &&
+            await Task.WhenAny(completion, signaled.Task).ConfigureAwait(false) == completion)
+        {
+            await completion.ConfigureAwait(false);
+            if (!token.IsCancellationRequested) throw new InvalidOperationException("宿主未确认行动流中断。");
+        }
+        else
+        {
+            _ = completion.ContinueWith(task => log(task.Exception!.GetBaseException()), CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
     }
 
     protected override async Task OnInterrupted()

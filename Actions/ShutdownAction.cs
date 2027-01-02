@@ -2,9 +2,7 @@ using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Attributes;
 using Microsoft.Extensions.Logging;
 using System;
-using System.Diagnostics;
 using System.Threading.Tasks;
-using System.Windows.Forms;
 using SystemTools.Settings;
 using SystemTools.Services;
 using ClassIsland.Shared;
@@ -26,21 +24,10 @@ public class ShutdownAction(ILogger<ShutdownAction> logger) : ActionBase<Shutdow
 
         try
         {
-            var psi = new ProcessStartInfo
-            {
-                FileName = "shutdown",
-                Arguments = $"-s -t {Settings.Seconds}",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden
-            };
-            Process.Start(psi);
-
-            if (!Settings.ShowPrompt)
-            {
-                await Task.Delay(300);
-                SendKeys.SendWait("{ENTER}");
-            }
+            var command = ExternalProcess.SystemTool("shutdown.exe", "/s", "/t",
+                Settings.Seconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            var result = await ExternalProcess.RunAsync(command, TimeSpan.FromSeconds(15), InterruptCancellationToken);
+            result.EnsureSuccess("计时关机");
         }
         catch (Exception ex)
         {

@@ -20,6 +20,8 @@ internal static partial class Program
         }
         if (args is ["--block"]) { await Task.Delay(TimeSpan.FromSeconds(30)); return 0; }
 
+        await Run("Stopping a workflow waits for cancellation without joining itself", FlowStopTest);
+        await Run("Advanced shutdown handles extension, cancellation, exit and one-shot deadlines", ShutdownTest);
         await Run("External processes drain large pipes, limit diagnostics and stop on timeout", ProcessTest);
         await Run("Camera and PnP device names stay independent arguments", CommandTest);
         await Run("Old copy/move settings merge by default", Defaults);

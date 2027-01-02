@@ -56,8 +56,6 @@ public partial class Plugin : PluginBase
     private bool _windowsHelloDisabledDueToUnsupportedSystem;
     private LegacyFaceDependencyCleanupResult _legacyFaceCleanupResult = new(false, 0, 0, false);
     private FaceCredentialCleanupResult _faceCredentialMigrationResult = FaceCredentialCleanupResult.None;
-    private SystemShutdownMonitor? _systemShutdownMonitor;
-    private EventHandler<ShutdownRequestedEventArgs>? _shutdownRequestedHandler;
     private MediaPlaybackMonitorService? _mediaPlaybackMonitor;
 
     public override void Initialize(HostBuilderContext context, IServiceCollection services)
@@ -133,9 +131,6 @@ public partial class Plugin : PluginBase
         services.AddSingleton<CameraDeviceService>();
         services.AddSingleton<FaceRecognitionRuntimeHost>();
         services.AddSingleton<ClassIslandProfileExcelExporter>();
-        _systemShutdownMonitor = new SystemShutdownMonitor();
-        _systemShutdownMonitor.Start();
-        services.AddSingleton(_systemShutdownMonitor);
         services.AddSingleton<MainWindowClickService>();
         services.AddSingleton<IOpenAiCompatibleService, OpenAiCompatibleService>();
         if (GlobalConstants.MainConfig?.Data.EnableAiService == true)
@@ -214,7 +209,6 @@ public partial class Plugin : PluginBase
             _logger = IAppHost.GetService<ILogger<Plugin>>();
             GlobalConstants.MainConfig?.LogPendingMigrationWarnings(_logger);
 
-            RegisterShutdownRequestedHandler();
             // 迁移旧版悬浮窗配置到文件存储
             IAppHost.GetService<ThemeBannerCacheService>().Start();
             IAppHost.GetService<AboutTitleImageCacheService>().Start();
@@ -335,7 +329,6 @@ public partial class Plugin : PluginBase
         };
 
         // ========== 订阅关闭事件 ==========
-        RegisterShutdownRequestedHandler();
         AppBase.Current.AppStopping += OnAppStopping;
 
         // ========== 注册设置页面分组 ==========
@@ -1097,13 +1090,7 @@ public partial class Plugin : PluginBase
 
     private void OnAppStopping(object? sender, EventArgs e)
     {
-        var systemShutdownMonitor = _systemShutdownMonitor ?? IAppHost.GetService<SystemShutdownMonitor>();
-        var isSessionEnding = systemShutdownMonitor.IsSessionEnding;
-        if (AppBase.Current.DesktopLifetime is { } desktopLifetime && _shutdownRequestedHandler != null)
-        {
-            desktopLifetime.ShutdownRequested -= _shutdownRequestedHandler;
-            _shutdownRequestedHandler = null;
-        }
+        AdvancedShutdownAction.CancelPlanOnAppStopping(isSessionEnding: false);
         IAppHost.GetService<AdaptiveThemeSyncService>().Stop();
         IAppHost.TryGetService<AiVoiceConversationService>()?.Dispose();
         IAppHost.GetService<MainWindowTextOcclusionService>().Shutdown(restoreMainWindow: true);
@@ -1112,16 +1099,6 @@ public partial class Plugin : PluginBase
         IAppHost.GetService<SystemMemoryCleanupService>().Stop();
         IAppHost.GetService<VirtualAfterSchoolService>().Stop();
         IAppHost.GetService<WallpaperAccentColorService>().Stop();
-        var appStoppingHandled = AdvancedShutdownAction.CancelPlanOnAppStopping(isSessionEnding);
-        if (appStoppingHandled && isSessionEnding)
-        {
-            _logger?.LogInformation("[SystemTools]检测到系统关机或注销，跳过 shutdown /a。");
-        }
-        else if (appStoppingHandled)
-        {
-            _logger?.LogInformation("[SystemTools]检测到 ClassIsland 主动退出，尝试执行一次 shutdown /a。");
-        }
-        systemShutdownMonitor.Dispose();
         IAppHost.TryGetService<AiChatWindowService>()?.Close();
         IAppHost.TryGetService<AiConversationStore>()?.Dispose();
         IAppHost.TryGetService<VoskWorkerAutoUpdateService>()?.Dispose();
@@ -1140,17 +1117,6 @@ public partial class Plugin : PluginBase
         GlobalConstants.MainConfig?.Save();
         DependencyPaths.UnregisterResolvers();
         GlobalConstants.MainConfig?.Dispose();
-    }
-
-    private void RegisterShutdownRequestedHandler()
-    {
-        if (_shutdownRequestedHandler != null || AppBase.Current.DesktopLifetime is not { } desktopLifetime)
-        {
-            return;
-        }
-
-        _shutdownRequestedHandler = (_, args) => _systemShutdownMonitor?.MarkIfOsShutdown(args);
-        desktopLifetime.ShutdownRequested += _shutdownRequestedHandler;
     }
 
     private void RegisterOrUpdateFloatingWindowTrayMenu()

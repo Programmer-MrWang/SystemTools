@@ -30,7 +30,7 @@
         <!-- SuperAutoIsland 接口仅用于可选 Blockly 接入；SAI 未安装时仍可独立运行。 -->
         <!-- 使用 NuGet 固定版本，避免构建依赖开发机上的 SAI 源码目录。 -->
         <PackageReference Include="SuperAutoIsland.Interface" Version="0.3.9.2-dev.3" GeneratePathProperty="true" />
-        <PackageReference Include="ClassIsland.PluginSdk" Version="2.1.1.1" />
+        <PackageReference Include="ClassIsland.PluginSdk" Version="2.1.2" />
         <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.10" />
         <PackageReference Include="NPOI" Version="2.7.2" GeneratePathProperty="true" />
         <PackageReference Include="SharpZipLib" Version="1.4.2" GeneratePathProperty="true" />

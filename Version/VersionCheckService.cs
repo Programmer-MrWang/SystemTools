@@ -1,10 +1,10 @@
 ﻿using ClassIsland.Platforms.Abstraction;
-using ClassIsland.Platforms.Abstraction.Models;
 using ClassIsland.Shared;
 using System;
 using System.IO;
 using System.Text.Json;
 using System.Threading.Tasks;
+using SystemTools.ConfigHandlers;
 using SystemTools.Shared;
 
 namespace SystemTools.Services;
@@ -15,74 +15,60 @@ public static class VersionCheckService
 
     public static void CheckAndNotify()
     {
-        var versionFilePath = Path.Combine(
-            GlobalConstants.Information.PluginFolder,
-            VersionFileName);
-
-        var currentVersion = GlobalConstants.Information.PluginVersion;
-
-        if (!File.Exists(versionFilePath))
-        {
-            CreateVersionFile(versionFilePath, currentVersion);
-            ShowUpdateNotification(currentVersion, isFirstInstall: true);
-            return;
-        }
-
         try
         {
-            var json = File.ReadAllText(versionFilePath);
-            var savedVersion = JsonSerializer.Deserialize<VersionInfo>(json)?.Version;
-
-            if (savedVersion == currentVersion)
-            {
-                return;
-            }
-
-            CreateVersionFile(versionFilePath, currentVersion);
-            ShowUpdateNotification(currentVersion, isFirstInstall: false);
+            if (string.IsNullOrWhiteSpace(GlobalConstants.PluginConfigFolder)) return;
+            var current = GlobalConstants.Information.PluginVersion;
+            var change = UpdateVersion(GlobalConstants.PluginConfigFolder, GlobalConstants.Information.PluginFolder, current);
+            if (change != VersionChange.None)
+                _ = ShowUpdateNotificationAsync(current, change == VersionChange.FirstInstall);
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
-            CreateVersionFile(versionFilePath, currentVersion);
-            ShowUpdateNotification(currentVersion, isFirstInstall: true);
+            System.Diagnostics.Debug.WriteLine($"[SystemTools] 无法更新版本记录：{ex.GetType().Name}");
         }
     }
 
-    private static void CreateVersionFile(string path, string version)
+    internal enum VersionChange { None, FirstInstall, Updated }
+
+    internal static VersionChange UpdateVersion(string config, string plugin, string current)
     {
-        try
+        var path = Path.Combine(config, VersionFileName);
+        var legacy = Path.Combine(plugin, VersionFileName);
+        var source = File.Exists(path) ? path : legacy;
+        string? previous = null;
+        if (File.Exists(source))
         {
-            var versionInfo = new VersionInfo { Version = version, LastCheckDate = DateTime.Now };
-            var json = JsonSerializer.Serialize(versionInfo, new JsonSerializerOptions
-            {
-                WriteIndented = true
-            });
-            File.WriteAllText(path, json);
+            try { previous = AtomicConfigFile.ReadJsonWithRetry<VersionInfo>(source).Version; }
+            catch (JsonException) { /* Replace invalid metadata, never a valid user configuration. */ }
         }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"[SystemTools] 创建版本文件失败: {ex.Message}");
-        }
+        if (previous == current && source == path) return VersionChange.None;
+
+        AtomicConfigFile.WriteJsonAtomically(path, new VersionInfo { Version = current, LastCheckDate = DateTime.Now }, true);
+        if (previous == current) return VersionChange.None;
+        return string.IsNullOrWhiteSpace(previous) ? VersionChange.FirstInstall : VersionChange.Updated;
     }
 
-    private static void ShowUpdateNotification(string version, bool isFirstInstall)
+    private static async Task ShowUpdateNotificationAsync(string version, bool isFirstInstall)
     {
         var title = "SystemTools";
         var message = isFirstInstall
             ? $"插件 SystemTools 已安装，版本 {version}，点击查看使用方法和帮助。"
             : $"插件 SystemTools 已更新至版本 {version}，点击查看更新日志。";
 
-        Task.Delay(3000).ContinueWith(_ =>
+        try
         {
-            Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(async () =>
-            {
-                await PlatformServices.DesktopToastService.ShowToastAsync(
-                    title,
-                    message,
-                    () => { NavigateToChangelog(); }
-                );
-            });
-        });
+            var stopping = IAppHost.TryGetService<Microsoft.Extensions.Hosting.IHostApplicationLifetime>()
+                ?.ApplicationStopping ?? default;
+            await Task.Delay(TimeSpan.FromSeconds(3), stopping);
+            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+                PlatformServices.DesktopToastService.ShowToastAsync(title, message, NavigateToChangelog));
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[SystemTools] 无法显示版本通知：{ex.GetType().Name}");
+        }
     }
 
     private static void NavigateToChangelog()

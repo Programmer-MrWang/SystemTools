@@ -27,6 +27,7 @@ internal static partial class Program
             using (var writer = File.OpenWrite(file)) writer.SetLength(8 * 1024 * 1024 + 1);
             await Throws<InvalidDataException>(() => SystemTools.Services.Automations.ReadFileDataBlock.ReadTextAsync(file));
         });
+        await Run("Version metadata migrates to config and only notifies once", VersionTest);
         await Run("Per-item undo works with repeated targets and cloned action-set IDs", SnapshotTest);
         await Run("Workflow lookup survives sorting, deletion, duplicate names and older settings", LookupTest);
         await Run("Shortcut cancellation releases modifiers and clipboard failures stop typing", InputTest);

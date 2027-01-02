@@ -6,6 +6,32 @@ namespace ActionSmoke;
 
 internal static partial class Program
 {
+    private static async Task VersionTest(string root)
+    {
+        var config = Path.Combine(root, "config");
+        var installed = Directory.CreateDirectory(Path.Combine(root, "plugin")).FullName;
+        var metadata = Path.Combine(config, "version.json");
+        var oldMetadata = Path.Combine(installed, "version.json");
+        VersionCheckService.VersionChange Update(string version) =>
+            VersionCheckService.UpdateVersion(config, installed, version);
+
+        Check(Update("3.0.0.0") == VersionCheckService.VersionChange.FirstInstall, "First use not detected.");
+        Check(!File.Exists(oldMetadata), "Wrote into the installation.");
+        Check(Update("3.0.0.0") == VersionCheckService.VersionChange.None, "Repeated first use.");
+        Check(Update("3.0.0.1") == VersionCheckService.VersionChange.Updated, "Upgrade not detected.");
+        File.WriteAllText(oldMetadata, """{"Version":"3.0.0.0"}""");
+        Check(Update("3.0.0.1") == VersionCheckService.VersionChange.None, "Legacy metadata replaced current record.");
+        var legacy = Path.Combine(root, "legacy");
+        Check(VersionCheckService.UpdateVersion(legacy, installed, "3.0.0.0") == VersionCheckService.VersionChange.None &&
+            File.Exists(Path.Combine(legacy, "version.json")), "Same-version migration notified again.");
+        using (File.Open(metadata, FileMode.Open, FileAccess.Read, FileShare.None))
+            await Throws<IOException>(() => Task.FromResult(Update("3.0.0.2")));
+        Check(Update("3.0.0.1") == VersionCheckService.VersionChange.None, "Locked metadata was overwritten.");
+        File.WriteAllText(metadata, "{");
+        Check(Update("3.0.0.2") == VersionCheckService.VersionChange.FirstInstall &&
+              Update("3.0.0.2") == VersionCheckService.VersionChange.None, "Invalid metadata was not repaired once.");
+    }
+
     private static async Task FlowStopTest(string root)
     {
         var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

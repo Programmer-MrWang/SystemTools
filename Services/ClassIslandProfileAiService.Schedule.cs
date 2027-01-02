@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ClassIsland.Shared.Enums;
+using ClassIsland.Shared.Models.Management;
 using ClassIsland.Shared.Models.Profile;
 
 namespace SystemTools.Services;
@@ -34,13 +35,15 @@ public sealed partial class ClassIslandProfileAiService
         document["resolvedScheduleItemIds"] = dates;
     }
 
-    private static bool ChangesScheduleTime(string path)
-    {
-        if (IsPathWithin(path, "/ScheduleType") || IsPathWithin(path, "/OrderedSchedulesV2")) return true;
-        if (!IsPathWithin(path, "/ScheduleItems")) return false;
-        var segments = ParseJsonPointer(path);
-        return segments.Count <= 2 || segments[2] is "StartTime" or "EndTime" or "EnableRule" or "ReplacementTarget";
-    }
+    // Mirror ProfileSettingsWindow.CanEditScheduleItems on both 2.2 hosts.
+    // A schedule item combines time, subject and class-plan data in one editor.
+    private static bool ScheduleEditingDisabled(ManagementPolicy policy) =>
+        policy.DisableProfileEditing || policy.DisableProfileClassPlanEditing ||
+        policy.DisableProfileTimeLayoutEditing || policy.DisableProfileSubjectsEditing;
+
+    private static bool IsSchedulePath(string path) =>
+        IsPathWithin(path, "/ScheduleType") || IsPathWithin(path, "/ScheduleItems") ||
+        IsPathWithin(path, "/OrderedSchedulesV2");
 
     private static void ValidateTimeRule(TimeRule rule, string label)
     {

@@ -17,6 +17,55 @@ internal static partial class Program
 {
     private static readonly DateOnly TestMonday = new(2027, 1, 4);
 
+    private static async Task TestSchedulePolicyAsync()
+    {
+        foreach (var policy in new[]
+                 {
+                     new ManagementPolicy { DisableProfileSubjectsEditing = true },
+                     new ManagementPolicy { DisableProfileTimeLayoutEditing = true },
+                     new ManagementPolicy { DisableProfileClassPlanEditing = true },
+                     new ManagementPolicy { DisableProfileEditing = true }
+                 })
+        {
+            var profile = BuildSchedule(out var math, out _, out _);
+            var active = policy;
+            var confirmations = 0;
+            var saves = 0;
+            var service = new ClassIslandProfileAiService(() => profile, () => "Fixture.json", () => saves++,
+                () => false, () => active, () => new ManagementCredentialConfig(),
+                NullLogger<ClassIslandProfileAiService>.Instance);
+            var location = new { op = "replace", path = $"/ScheduleItems/{math}/Location", value = "Room A" };
+            object[] edits = [location,
+                new { op = "replace", path = "/ScheduleType", value = 0 },
+                new { op = "add", path = "/OrderedSchedulesV2/2027-01-10T00:00:00", value = new { SetEmpty = true } }];
+            foreach (var change in edits)
+            {
+                var result = await ApplyProfilePatchAsync(service, [change],
+                    _ => { confirmations++; return Task.FromResult(true); });
+                Assert(confirmations == 0 && saves == 0, "Restricted schedule edit reached approval: " + result);
+            }
+
+            var read = await service.ExecuteToolAsync(
+                new AiToolCall("read", ClassIslandProfileAiService.ReadProfileToolName, "{}"),
+                _ => Task.FromResult(false), default);
+            using var doc = JsonDocument.Parse(read);
+            Assert(doc.RootElement.GetProperty("writeRestrictions").GetProperty("scheduleEditingDisabled").GetBoolean(),
+                "AI did not receive the host schedule restriction.");
+
+            active = new ManagementPolicy();
+            var changed = await ApplyProfilePatchAsync(service, [location], _ =>
+            {
+                confirmations++;
+                active = policy;
+                return Task.FromResult(true);
+            });
+            Assert(confirmations == 1 && saves == 0 && profile.ScheduleItems[math].Location == "一教 203", changed);
+            active = new ManagementPolicy();
+            var allowed = await ApplyProfilePatchAsync(service, [location]);
+            Assert(saves == 1 && profile.ScheduleItems[math].Location == "Room A", allowed);
+        }
+    }
+
     private static async Task TestSchedulePatchAsync()
     {
         var profile = new Profile { ScheduleType = ScheduleType.Schedule };

@@ -76,6 +76,7 @@ internal static partial class Program
             return _failed == 0 ? 0 : 1;
         }
 
+        await RunAsyncTest("Schedule changes honor every host edit restriction before and after approval", TestSchedulePolicyAsync);
         await RunAsyncTest("Schedule patch validates rules and protects migrations, permissions and listener identity", TestSchedulePatchAsync);
         await RunAsyncTest("Schedule workbook round-trips both Excel formats and date boundaries", TestScheduleWorkbookAsync);
         await RunAsyncTest("Both windows recover when the last conversation is deleted", TestLastConversationAsync);

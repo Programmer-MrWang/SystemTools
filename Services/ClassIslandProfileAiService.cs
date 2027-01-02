@@ -73,7 +73,7 @@ public sealed partial class ClassIslandProfileAiService
 
     private const string ProfileFormatGuide = """
     ClassIsland 档案 JSON 语义（字段名、值和 GUID 必须严格以本次返回的 profile 为准）：
-    - ScheduleType=0 使用传统课表，1 使用新日程。Migrations 由宿主维护，禁止修改。
+    - ScheduleType=0 使用传统课表，1 使用新日程。Migrations 由宿主维护，禁止修改。writeRestrictions.scheduleEditingDisabled 为 true 时，禁止修改 ScheduleType、ScheduleItems 和 OrderedSchedulesV2。
     - ScheduleItems 同样按 GUID 索引。每项有 SubjectId、Location、StartTime、EndTime、IsEnabled 和 EnableRule。时间用 HH:mm:ss，日期用 yyyy-MM-dd。禁止整表替换。修改后核对日期、时间和实际课程。
     - EnableRule 和传统课表的 TimeRule 使用相同规则。Type 省略或为 0 时按每周执行，1 表示指定日期 EnableDates，2 表示从宿主轮换基准日开始每 LoopCycleDays 天的第 LoopOffsetDays 天（从 0 开始）。AdditionalDates 强制启用，优先于 ExcludedDates 和 RestrictsEnableRange 限定的 RangeStart 至 RangeEnd（含首尾）。
     - OrderedSchedulesV2 的键为 yyyy-MM-ddT00:00:00。SetEmpty 为 true 表示当日清空，否则采用 SourceDate 原始课程，不递归调课。临时替换课的 ReplacementTarget 仅包含原始 ScheduleItemId 与显示日期 Date，须配合指定日期规则。读取时可传 startDate / endDate 查看实际生效的项目 ID。
@@ -280,7 +280,8 @@ public sealed partial class ClassIslandProfileAiService
                 ["profileEditingDisabled"] = policy.DisableProfileEditing,
                 ["classPlanEditingDisabled"] = policy.DisableProfileClassPlanEditing,
                 ["timeLayoutEditingDisabled"] = policy.DisableProfileTimeLayoutEditing,
-                ["subjectEditingDisabled"] = policy.DisableProfileSubjectsEditing
+                ["subjectEditingDisabled"] = policy.DisableProfileSubjectsEditing,
+                ["scheduleEditingDisabled"] = isManagementEnabled || ScheduleEditingDisabled(policy)
             },
             ["revision"] = revision,
             ["formatGuide"] = ProfileFormatGuide,
@@ -548,13 +549,15 @@ public sealed partial class ClassIslandProfileAiService
         if (IsPathWithin(path, "/Migrations"))
             throw new InvalidOperationException("档案迁移记录由 ClassIsland 维护，不能经由 AI 修改。");
 
+        if (IsSchedulePath(path) && ScheduleEditingDisabled(policy))
+            throw new InvalidOperationException("编辑日程、调课或切换课程模式需要同时允许编辑档案、课表、时间表和科目。");
+
         if (IsClassPlanPath(path) && policy.DisableProfileClassPlanEditing)
         {
             throw new InvalidOperationException("ClassIsland 管理策略已禁止修改课表。");
         }
 
-        if (policy.DisableProfileTimeLayoutEditing &&
-            (IsPathWithin(path, "/TimeLayouts") || ChangesScheduleTime(path)))
+        if (IsPathWithin(path, "/TimeLayouts") && policy.DisableProfileTimeLayoutEditing)
         {
             throw new InvalidOperationException("ClassIsland 管理策略已禁止修改时间表。");
         }
@@ -567,8 +570,7 @@ public sealed partial class ClassIslandProfileAiService
 
     private static bool IsClassPlanPath(string path)
     {
-        return IsPathWithin(path, "/ScheduleItems") || IsPathWithin(path, "/OrderedSchedulesV2") ||
-               IsPathWithin(path, "/ScheduleType") || IsPathWithin(path, "/ClassPlans") ||
+        return IsPathWithin(path, "/ClassPlans") ||
                IsPathWithin(path, "/ClassPlanGroups") ||
                IsPathWithin(path, "/OrderedSchedules") ||
                path is "/IsOverlayClassPlanEnabled" or "/OverlayClassPlanId" or

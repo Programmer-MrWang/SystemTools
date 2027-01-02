@@ -34,7 +34,11 @@ public partial class FloatingWindowProfile : ObservableObject
     public List<List<string>> FloatingWindowButtonRows
     {
         get => _floatingWindowButtonRows;
-        set => _floatingWindowButtonRows = value ?? new();
+        set
+        {
+            _floatingWindowButtonRows = value ?? [];
+            for (var i = 0; i < _floatingWindowButtonRows.Count; i++) _floatingWindowButtonRows[i] ??= [];
+        }
     }
 
     private Dictionary<string, ButtonRulesetConfig> _floatingWindowButtonRulesets = new();
@@ -43,7 +47,11 @@ public partial class FloatingWindowProfile : ObservableObject
     public Dictionary<string, ButtonRulesetConfig> FloatingWindowButtonRulesets
     {
         get => _floatingWindowButtonRulesets;
-        set => _floatingWindowButtonRulesets = value ?? new();
+        set
+        {
+            _floatingWindowButtonRulesets = value ?? new();
+            foreach (var id in _floatingWindowButtonRulesets.Keys) _floatingWindowButtonRulesets[id] ??= new();
+        }
     }
 
     private List<RowRulesetConfig> _floatingWindowRowRulesets = new();
@@ -52,7 +60,11 @@ public partial class FloatingWindowProfile : ObservableObject
     public List<RowRulesetConfig> FloatingWindowRowRulesets
     {
         get => _floatingWindowRowRulesets;
-        set => _floatingWindowRowRulesets = value ?? new();
+        set
+        {
+            _floatingWindowRowRulesets = value ?? [];
+            for (var i = 0; i < _floatingWindowRowRulesets.Count; i++) _floatingWindowRowRulesets[i] ??= new();
+        }
     }
 
     /// <summary>

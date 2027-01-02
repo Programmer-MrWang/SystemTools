@@ -10,7 +10,7 @@ using SystemTools.Shared;
 
 namespace ConfigPersistenceSmoke;
 
-internal static class Program
+internal static partial class Program
 {
     private static int _passed;
     private static int _failed;
@@ -20,6 +20,8 @@ internal static class Program
         Console.OutputEncoding = Encoding.UTF8;
         Console.WriteLine("=== SystemTools Config Persistence Smoke Tests ===");
 
+        RunTest("Unknown fields, null rows and both DPAPI key formats survive upgrades", TestLegacyData);
+        await RunAsyncTest("Failed saves retry without further input and a locked history merges on restart", TestRecoveryAsync);
         RunTest("AtomicConfigFile preserves original file on serializer failure and leaves no .tmp", TestAtomicWriteFailureSafety);
         RunTest("AtomicConfigFile writes valid UTF-8 JSON without BOM and leaves no .tmp", TestAtomicWriteValidJson);
         await RunAsyncTest("MainConfigHandler debounce coalescing, derived filter, AiApiKey encryption & Dispose safety", TestMainConfigDebounceAndCredentialPersistenceAsync);
@@ -265,7 +267,7 @@ internal static class Program
             var rawJson = File.ReadAllText(mainJsonPath);
             var parsed = JsonNode.Parse(rawJson)?.AsObject();
             var storedValue = parsed?["aiApiKey"]?.GetValue<string>() ?? string.Empty;
-            Assert(storedValue.StartsWith("dpapi-current-user:v1:", StringComparison.Ordinal),
+            Assert(storedValue.StartsWith("dpapi-current-user:v2:", StringComparison.Ordinal),
                 $"Expected DPAPI-protected aiApiKey in Main.json, got '{storedValue}'.");
             Assert(!rawJson.Contains(secretKey, StringComparison.Ordinal), "Plaintext secret leaked into Main.json!");
 
@@ -503,8 +505,8 @@ internal static class Program
 
             var mainNode = JsonNode.Parse(File.ReadAllText(mainJsonPath))!.AsObject();
             var bakNode = JsonNode.Parse(File.ReadAllText(backupJsonPath))!.AsObject();
-            Assert(mainNode["aiApiKey"]!.GetValue<string>().StartsWith("dpapi-current-user:v1:", StringComparison.Ordinal), "Main.json key was not encrypted.");
-            Assert(bakNode["aiApiKey"]!.GetValue<string>().StartsWith("dpapi-current-user:v1:", StringComparison.Ordinal), "Main.json.bak key was not encrypted.");
+            Assert(mainNode["aiApiKey"]!.GetValue<string>().StartsWith("dpapi-current-user:v2:", StringComparison.Ordinal), "Main.json key was not encrypted.");
+            Assert(bakNode["aiApiKey"]!.GetValue<string>().StartsWith("dpapi-current-user:v2:", StringComparison.Ordinal), "Main.json.bak key was not encrypted.");
             Assert(bakNode["unknownField"]!.GetValue<string>() == "keepMe", "Unknown field in .bak was lost.");
 
             // Case 2: Host backups enabled -> LoadConfig refreshes .bak from Main.json, and both must end up encrypted.
@@ -519,8 +521,8 @@ internal static class Program
 
             var mainNode2 = JsonNode.Parse(File.ReadAllText(mainJsonPath))!.AsObject();
             var bakNode2 = JsonNode.Parse(File.ReadAllText(backupJsonPath))!.AsObject();
-            Assert(mainNode2["aiApiKey"]!.GetValue<string>().StartsWith("dpapi-current-user:v1:", StringComparison.Ordinal), "Main.json key was not encrypted (backup enabled).");
-            Assert(bakNode2["aiApiKey"]!.GetValue<string>().StartsWith("dpapi-current-user:v1:", StringComparison.Ordinal), "Main.json.bak key was not encrypted (backup enabled).");
+            Assert(mainNode2["aiApiKey"]!.GetValue<string>().StartsWith("dpapi-current-user:v2:", StringComparison.Ordinal), "Main.json key was not encrypted (backup enabled).");
+            Assert(bakNode2["aiApiKey"]!.GetValue<string>().StartsWith("dpapi-current-user:v2:", StringComparison.Ordinal), "Main.json.bak key was not encrypted (backup enabled).");
             AssertNoTmpFiles(dir);
         }
         finally

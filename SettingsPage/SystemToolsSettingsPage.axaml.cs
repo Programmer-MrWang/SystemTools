@@ -27,6 +27,7 @@ namespace SystemTools;
 [SettingsPageInfo("systemtools.settings.main", "主设置", "", "")]
 public partial class SystemToolsSettingsPage : SettingsPageBase
 {
+    public bool IsMainConfigReadOnly => GlobalConstants.MainConfig?.IsReadOnly == true;
     public MainConfigData Config => GlobalConstants.MainConfig!.Data;
     public ObservableCollection<string> AvailableAiModels { get; } = [];
     public IReadOnlyList<SpeechRecognitionDownloadOption> SpeechRecognitionModels =>

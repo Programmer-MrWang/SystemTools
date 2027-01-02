@@ -4,6 +4,7 @@ using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 
 namespace SystemTools.ConfigHandlers;
@@ -68,6 +69,23 @@ internal static class AtomicConfigFile
             catch (InvalidOperationException) when (attempt < maxAttempts)
             {
                 Thread.Sleep(5 * attempt);
+            }
+        }
+    }
+
+    internal static T ReadJsonWithRetry<T>(string path, JsonSerializerOptions? options = null) where T : class
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                return JsonSerializer.Deserialize<T>(input, options) ?? throw new JsonException("JSON 文档为空。");
+            }
+            catch (Exception ex) when (attempt < 4 && ex is not (FileNotFoundException or DirectoryNotFoundException) &&
+                ex is IOException or UnauthorizedAccessException)
+            {
+                Thread.Sleep(25 << attempt);
             }
         }
     }
@@ -249,7 +267,7 @@ internal static class AtomicConfigFile
     private static bool IsTransientSharingOrLockViolation(IOException ex) =>
         ex.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021);
 
-    private static void TryDeleteTempFile(string tempPath)
+    internal static void TryDeleteTempFile(string tempPath)
     {
         try
         {

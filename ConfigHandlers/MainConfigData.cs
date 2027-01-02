@@ -11,6 +11,10 @@ namespace SystemTools.ConfigHandlers;
 
 public class MainConfigData : INotifyPropertyChanged
 {
+    // Preserve settings owned by older/newer builds, including the paused glass UI.
+    [JsonExtensionData]
+    public Dictionary<string, System.Text.Json.JsonElement>? AdditionalSettings { get; set; }
+
     /*
     public MainConfigData()
     {
@@ -703,7 +707,11 @@ public class MainConfigData : INotifyPropertyChanged
     public List<List<string>> FloatingWindowButtonRows
     {
         get => _floatingWindowButtonRows;
-        set => _floatingWindowButtonRows = value ?? new();
+        set
+        {
+            _floatingWindowButtonRows = value ?? [];
+            for (var i = 0; i < _floatingWindowButtonRows.Count; i++) _floatingWindowButtonRows[i] ??= [];
+        }
     }
 
 
@@ -887,6 +895,7 @@ public class MainConfigData : INotifyPropertyChanged
         get => _currentFloatingWindowProfile;
         set
         {
+            if (string.IsNullOrWhiteSpace(value)) value = "Default";
             if (string.Equals(value, _currentFloatingWindowProfile, StringComparison.Ordinal)) return;
             _currentFloatingWindowProfile = value;
             OnPropertyChanged();
@@ -936,7 +945,11 @@ public class MainConfigData : INotifyPropertyChanged
     public Dictionary<string, ButtonRulesetConfig> FloatingWindowButtonRulesets
     {
         get => _floatingWindowButtonRulesets;
-        set => _floatingWindowButtonRulesets = value ?? new();
+        set
+        {
+            _floatingWindowButtonRulesets = value ?? new();
+            foreach (var id in _floatingWindowButtonRulesets.Keys) _floatingWindowButtonRulesets[id] ??= new();
+        }
     }
 
     List<RowRulesetConfig> _floatingWindowRowRulesets = new();
@@ -945,7 +958,11 @@ public class MainConfigData : INotifyPropertyChanged
     public List<RowRulesetConfig> FloatingWindowRowRulesets
     {
         get => _floatingWindowRowRulesets;
-        set => _floatingWindowRowRulesets = value ?? new();
+        set
+        {
+            _floatingWindowRowRulesets = value ?? [];
+            for (var i = 0; i < _floatingWindowRowRulesets.Count; i++) _floatingWindowRowRulesets[i] ??= new();
+        }
     }
 
         // 行动功能启用状态（Key: 行动ID, Value: 是否启用）

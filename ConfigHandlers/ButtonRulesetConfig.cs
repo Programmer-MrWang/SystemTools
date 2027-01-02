@@ -17,7 +17,12 @@ public partial class ButtonRulesetConfig : ObservableObject
     [JsonPropertyName("hideOnRule")]
     private bool _hideOnRule;
 
-    [ObservableProperty]
-    [JsonPropertyName("hidingRules")]
     private Ruleset _hidingRules = new();
+
+    [JsonPropertyName("hidingRules")]
+    public Ruleset HidingRules
+    {
+        get => _hidingRules;
+        set => SetProperty(ref _hidingRules, value ?? new Ruleset());
+    }
 }

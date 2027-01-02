@@ -32,6 +32,8 @@ public sealed class AiConversationStore : IDisposable
     private readonly object _ioLock = new();
     private readonly object _stateLock = new();
     private readonly string _filePath;
+    private string? _recoveryPath;
+    private readonly List<string> _mergedRecoveryFiles = [];
     private readonly string _attachmentsDirectory;
     private readonly TimeSpan _debounceDelay;
     private readonly TimeSpan _maxDebounceDelay;
@@ -47,6 +49,7 @@ public sealed class AiConversationStore : IDisposable
     private bool _flushDueNow;
     private bool _drainScheduled;
     private bool _disposed;
+    private int _retryCount;
     private bool _uiShutdownSubscribed;
     private int _uiDispatcherShuttingDown;
     private PendingSnapshot? _pendingSnapshot;
@@ -229,14 +232,10 @@ public sealed class AiConversationStore : IDisposable
 
     public void ScheduleSave()
     {
-        Interlocked.Increment(ref _dirtyVersion);
-
         lock (_stateLock)
         {
-            if (_disposed)
-            {
-                return;
-            }
+            if (_disposed) return;
+            Interlocked.Increment(ref _dirtyVersion);
 
             var now = Stopwatch.GetTimestamp();
             if (_firstPendingTimestamp == 0)
@@ -266,39 +265,43 @@ public sealed class AiConversationStore : IDisposable
 
     public void Save()
     {
-        Interlocked.Increment(ref _dirtyVersion);
+        lock (_stateLock)
+        {
+            if (_disposed) return;
+            Interlocked.Increment(ref _dirtyVersion);
+        }
         FlushPendingSynchronously();
+    }
+
+    private void ScheduleRetry()
+    {
+        lock (_stateLock)
+        {
+            if (_disposed || Volatile.Read(ref _persistedVersion) >= _dirtyVersion) return;
+            _firstPendingTimestamp = 0;
+            _flushDueNow = false;
+            _retryCount = Math.Min(_retryCount + 1, 6);
+            _debounceTimer.Change(TimeSpan.FromMilliseconds(125 << _retryCount), Timeout.InfiniteTimeSpan);
+        }
     }
 
     public void Dispose()
     {
-        if (Volatile.Read(ref _persistedVersion) < Volatile.Read(ref _dirtyVersion))
-        {
-            FlushPendingSynchronously();
-        }
-
-        bool shouldUnsubscribeUiShutdown;
+        bool unsubscribe;
         lock (_stateLock)
         {
-            if (_disposed)
-            {
-                return;
-            }
-
+            if (_disposed) return;
             _disposed = true;
-            _firstPendingTimestamp = 0;
-            _flushDueNow = false;
+            _debounceTimer.Dispose();
             _pendingSnapshot = null;
-            shouldUnsubscribeUiShutdown = _uiShutdownSubscribed;
+            unsubscribe = _uiShutdownSubscribed;
             _uiShutdownSubscribed = false;
         }
+        if (unsubscribe) Dispatcher.UIThread.ShutdownStarted -= OnUiDispatcherShutdownStarted;
 
-        _debounceTimer.Dispose();
-
-        if (shouldUnsubscribeUiShutdown)
-        {
-            Dispatcher.UIThread.ShutdownStarted -= OnUiDispatcherShutdownStarted;
-        }
+        // Always join the I/O lock, even when the writer has published its version
+        // but is still finalizing the previous write or its attachment deletions.
+        FlushPendingSynchronously(closing: true);
     }
 
     internal string? TryResolveAttachmentPath(AiAttachment attachment)
@@ -498,6 +501,7 @@ public sealed class AiConversationStore : IDisposable
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[SystemTools] AI 对话防抖保存回调失败：{ex.GetType().Name}");
+            ScheduleRetry();
         }
     }
 
@@ -537,6 +541,7 @@ public sealed class AiConversationStore : IDisposable
     {
         try
         {
+            if (Volatile.Read(ref _disposed)) return;
             var version = Volatile.Read(ref _dirtyVersion);
             if (Volatile.Read(ref _persistedVersion) >= version)
             {
@@ -566,6 +571,7 @@ public sealed class AiConversationStore : IDisposable
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[SystemTools] AI 对话快照创建失败：{ex.GetType().Name}");
+            ScheduleRetry();
         }
     }
 
@@ -628,10 +634,15 @@ public sealed class AiConversationStore : IDisposable
     // Caller holds _ioLock. Publish a version and release unreferenced files only after the atomic rename.
     private void PersistSnapshot(PendingSnapshot snapshot)
     {
-        AtomicConfigFile.WriteStreamAtomically(_filePath, output =>
+        AtomicConfigFile.WriteStreamAtomically(_recoveryPath ?? _filePath, output =>
             JsonSerializer.Serialize(output, snapshot.Document, SerializerOptions));
         Volatile.Write(ref _persistedVersion, snapshot.Version);
         Interlocked.Increment(ref _diskWriteCount);
+        if (_recoveryPath == null)
+        {
+            foreach (var file in _mergedRecoveryFiles) AtomicConfigFile.TryDeleteTempFile(file);
+            _mergedRecoveryFiles.Clear();
+        }
         DrainPendingDeletionsBestEffort(snapshot);
     }
 
@@ -642,7 +653,7 @@ public sealed class AiConversationStore : IDisposable
             PendingSnapshot snapshot;
             lock (_stateLock)
             {
-                if (_pendingSnapshot is null)
+                if (_disposed || _pendingSnapshot is null)
                 {
                     _drainScheduled = false;
                     return;
@@ -654,7 +665,7 @@ public sealed class AiConversationStore : IDisposable
 
             lock (_ioLock)
             {
-                if (snapshot.Version <= Volatile.Read(ref _persistedVersion))
+                if (Volatile.Read(ref _disposed) || snapshot.Version <= Volatile.Read(ref _persistedVersion))
                 {
                     continue;
                 }
@@ -662,41 +673,47 @@ public sealed class AiConversationStore : IDisposable
                 try
                 {
                     PersistSnapshot(snapshot);
+                    ClearPendingStateIfCurrent(snapshot.Version);
                 }
                 catch (Exception ex)
                 {
                     Console.Error.WriteLine($"[SystemTools] 后台保存 AI 对话失败：{ex.GetType().Name}");
+                    ScheduleRetry();
                 }
             }
         }
     }
 
-    private void FlushPendingSynchronously()
+    private void FlushPendingSynchronously(bool closing = false)
     {
         lock (_ioLock)
         {
-            for (var attempt = 0; attempt < 3; attempt++)
+            // Capture the version promised to this caller. Later edits schedule their
+            // own timer, so a busy producer cannot starve a synchronous flush.
+            var version = Volatile.Read(ref _dirtyVersion);
+            if (Volatile.Read(ref _persistedVersion) >= version)
             {
-                var versionToPersist = Volatile.Read(ref _dirtyVersion);
-                if (Volatile.Read(ref _persistedVersion) >= versionToPersist)
-                {
-                    ClearPendingStateIfCurrent(versionToPersist);
-                    return;
-                }
+                ClearPendingStateIfCurrent(version);
+                return;
+            }
 
+            for (var attempt = 0; ; attempt++)
+            {
                 try
                 {
-                    PersistSnapshot(CaptureSnapshot(versionToPersist));
+                    PersistSnapshot(CaptureSnapshot(version));
+                    ClearPendingStateIfCurrent(version);
+                    return;
                 }
                 catch (Exception ex)
                 {
+                    if (closing && attempt < 2 && ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+                    {
+                        Thread.Sleep(50 << attempt);
+                        continue;
+                    }
                     Console.Error.WriteLine($"[SystemTools] 保存 AI 对话失败：{ex.GetType().Name}");
-                    return;
-                }
-
-                if (Volatile.Read(ref _dirtyVersion) == versionToPersist)
-                {
-                    ClearPendingStateIfCurrent(versionToPersist);
+                    ScheduleRetry();
                     return;
                 }
             }
@@ -754,6 +771,7 @@ public sealed class AiConversationStore : IDisposable
 
             if (Volatile.Read(ref _dirtyVersion) == persistedVersion)
             {
+                _retryCount = 0;
                 _firstPendingTimestamp = 0;
                 _flushDueNow = false;
                 if (!_disposed)
@@ -771,26 +789,43 @@ public sealed class AiConversationStore : IDisposable
         var seenAttachmentIds = new HashSet<Guid>();
         var initialReferenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        if (!File.Exists(_filePath))
-        {
-            if (Directory.Exists(_attachmentsDirectory))
-            {
-                _ = Task.Run(() => CleanupStartupOrphanAttachments(initialReferenced));
-            }
-
-            return;
-        }
-
         try
         {
-            ConversationStoreDocument? document;
-            using (var input = File.OpenRead(_filePath))
+            var folder = Path.GetDirectoryName(_filePath)!;
+            ConversationStoreDocument document;
+            try { document = AtomicConfigFile.ReadJsonWithRetry<ConversationStoreDocument>(_filePath, SerializerOptions); }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
             {
-                document = JsonSerializer.Deserialize<ConversationStoreDocument>(input, SerializerOptions);
+                document = new ConversationStoreDocument { Conversations = [] };
             }
-            if (document?.Conversations is null)
+            if (document.Conversations == null) throw new JsonException("缺少会话列表。");
+
+            var canCleanOrphans = true;
+            if (Directory.Exists(folder))
             {
-                return;
+                canCleanOrphans = !Directory.EnumerateFiles(folder, "AiConversations.json.corrupt-*").Any();
+                var seen = document.Conversations.Where(c => c != null).Select(c => c.Id).ToHashSet();
+                foreach (var file in Directory.EnumerateFiles(folder, "AiConversations.recovery-*.json"))
+                {
+                    if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(file).Split('-').Last(), "N", out _))
+                        continue;
+                    try
+                    {
+                        var pending = AtomicConfigFile.ReadJsonWithRetry<ConversationStoreDocument>(file, SerializerOptions);
+                        if (pending.Conversations == null) throw new JsonException();
+                        foreach (var extra in pending.Conversations.Where(c => c != null))
+                        {
+                            if (seen.Add(extra.Id)) document.Conversations.Add(extra);
+                        }
+                        _mergedRecoveryFiles.Add(file);
+                        migratedAny = true;
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+                    {
+                        canCleanOrphans = false;
+                        LastLoadError = "有暂存的历史记录未能合并，已保留文件和附件。";
+                    }
+                }
             }
 
             foreach (var conversation in document.Conversations
@@ -854,23 +889,34 @@ public sealed class AiConversationStore : IDisposable
             {
                 LastLoadError = $"{migrationFailures} 个旧版附件未能外置落盘，已暂保留内联数据。";
             }
-            else if (Directory.Exists(_attachmentsDirectory))
+            else if (canCleanOrphans && Directory.Exists(_attachmentsDirectory))
             {
                 _ = Task.Run(() => CleanupStartupOrphanAttachments(initialReferenced));
             }
         }
         catch (Exception ex)
         {
-            var backupPath = _filePath + $".corrupt-{DateTime.Now:yyyyMMddHHmmss}";
-            try
+            Conversations.Clear();
+            ActiveConversationId = null;
+            _mergedRecoveryFiles.Clear();
+            // A sharing violation is not corruption. Keep the original and all its
+            // attachments untouched. A separate session file is merged only after a
+            // successful load, and deleted only after the merged write commits.
+            _recoveryPath = Path.Combine(Path.GetDirectoryName(_filePath)!,
+                $"AiConversations.recovery-{Guid.NewGuid():N}.json");
+            LastLoadError = "历史记录暂时无法读取，原文件已保留。新对话将单独保存，重启后自动合并。";
+            if (ex is JsonException)
             {
-                File.Copy(_filePath, backupPath, overwrite: false);
-                LastLoadError = $"{ex.Message}；原文件已备份到 {Path.GetFileName(backupPath)}";
+                try
+                {
+                    var backup = _filePath + $".corrupt-{Guid.NewGuid():N}";
+                    File.Copy(_filePath, backup, overwrite: false);
+                    _recoveryPath = null;
+                    LastLoadError = $"历史记录格式异常，已保留备份 {Path.GetFileName(backup)} 和原附件。";
+                }
+                catch (Exception copyError) when (copyError is IOException or UnauthorizedAccessException) { }
             }
-            catch
-            {
-                LastLoadError = ex.Message;
-            }
+            Debug.WriteLine($"[SystemTools] 读取 AI 对话失败：{ex.GetType().Name}");
         }
     }
 
@@ -939,7 +985,7 @@ public sealed class AiConversationStore : IDisposable
     {
         public Guid? ActiveConversationId { get; init; }
 
-        public List<AiConversation> Conversations { get; init; } = [];
+        public required List<AiConversation> Conversations { get; init; }
     }
 
     internal readonly record struct PendingSnapshot(

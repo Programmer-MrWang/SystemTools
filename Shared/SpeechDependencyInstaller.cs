@@ -18,9 +18,11 @@ public sealed class SpeechWorkerBusyException(string message) : Exception(messag
 
 internal static class SpeechDependencyInstaller
 {
+    // The package ID is also the CDN filename and the legacy update marker.
+    // TrustedPackages verifies the byte count and SHA-256 before installation.
+    public const string VoskWorkerMd5 = "4e7e14f322f47eda53e83aed472ca5ae";
     public const string VoskWorkerUrl =
-        "https://livefile.xesimg.com/programme/python_assets/53542467479923f5889699d89e2c6dc3.zip";
-    public const string VoskWorkerMd5 = "53542467479923f5889699d89e2c6dc3";
+        "https://livefile.xesimg.com/programme/python_assets/" + VoskWorkerMd5 + ".zip";
     public const string VoskWorkerSizeDisplay = "51 MB";
     internal const string WorkerVersionMarkerFileName = ".voskworker-package-md5";
 

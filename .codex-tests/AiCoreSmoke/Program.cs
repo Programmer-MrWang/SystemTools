@@ -57,6 +57,13 @@ internal static partial class Program
 
     public static async Task<int> Main(string[] args)
     {
+        if (args is ["--worker-update" or "--worker-cdn", var oldArchive, var newArchive])
+        {
+            var useCdn = args[0] == "--worker-cdn";
+            await RunAsyncTest($"Manual and silent worker upgrades protect the prior copy ({(useCdn ? "CDN" : "local")})",
+                () => TestRealUpgradeAsync(oldArchive, newArchive, useCdn));
+            return _failed == 0 ? 0 : 1;
+        }
         if (args is ["--worker-lifecycle", var isolatedRoot])
         {
             Directory.SetCurrentDirectory(Path.GetFullPath(isolatedRoot));
@@ -1621,10 +1628,16 @@ internal static partial class Program
 
     private static async Task TestVoskWorkerAutoUpdateAsync()
     {
-        Assert(SpeechDependencyInstaller.VoskWorkerMd5 == "53542467479923f5889699d89e2c6dc3",
+        Assert(SpeechDependencyInstaller.VoskWorkerMd5 == "4e7e14f322f47eda53e83aed472ca5ae",
             "VoskWorkerMd5 must match uploaded package MD5.");
-        Assert(SpeechDependencyInstaller.VoskWorkerUrl.EndsWith("/53542467479923f5889699d89e2c6dc3.zip", StringComparison.Ordinal),
+        Assert(SpeechDependencyInstaller.VoskWorkerUrl ==
+               "https://livefile.xesimg.com/programme/python_assets/4e7e14f322f47eda53e83aed472ca5ae.zip",
             "VoskWorkerUrl must point to uploaded package URL.");
+
+        var package = TrustedPackages.Get(SpeechDependencyInstaller.VoskWorkerMd5);
+        Assert(package.Size == 51_397_659 &&
+               package.Sha256 == "e53465d520b236961f06ba0e71e2685266d4d3a1c4ec51b84e8f69a666ca047f",
+            "Worker verification catalog does not match the uploaded release.");
 
         // 1. Button text transitions
         Assert(SystemToolsSettingsViewModel.ResolveVoskWorkerButtonText(false, false, false) == "点击下载（51 MB）",

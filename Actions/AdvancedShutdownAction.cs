@@ -6,14 +6,10 @@ using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Attributes;
 using Microsoft.Extensions.Logging;
 using System;
-using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
-using Avalonia.Animation;
-using Avalonia.Animation.Easings;
-using Avalonia.Controls.Primitives;
 using Avalonia.Media;
-using Avalonia.Styling;
+using SystemTools.Services;
 using SystemTools.Settings;
 using SystemTools.Views;
 
@@ -22,333 +18,82 @@ namespace SystemTools.Actions;
 [ActionInfo("SystemTools.AdvancedShutdown", "高级计时关机", "\uE4D2", false)]
 public class AdvancedShutdownAction(ILogger<AdvancedShutdownAction> logger) : ActionBase<AdvancedShutdownSettings>
 {
-    private const string HostProcessName = "ClassIsland.Desktop";
-
     private readonly ILogger<AdvancedShutdownAction> _logger = logger;
-
-    private static readonly object StateLock = new();
-    private static DateTimeOffset _shutdownAt = DateTimeOffset.MinValue;
-    private static int _totalScheduledSeconds;
-    private static Process? _countdownProcess;
+    private static readonly ShutdownCountdown Plan = new(() => Environment.TickCount64);
     private static AdvancedShutdownDialog? _activeDialog;
     private static Window? _floatingWindow;
-    private static DispatcherTimer? _watchdogTimer;
+    private static DispatcherTimer? _timer;
     private static bool _allowMainDialogClose;
     private static bool _allowFloatingWindowClose;
-    private static int _appStoppingHandled;
 
-    public static bool CancelPlanOnAppStopping(bool isSessionEnding)
+    public static bool CancelPlanOnAppStopping(bool isSessionEnding) => CancelPlan(stopping: true);
+
+    internal static bool CancelPlan(bool stopping = false)
     {
-        lock (StateLock)
-        {
-            if (_appStoppingHandled != 0)
-            {
-                return false;
-            }
-
-            _appStoppingHandled = 1;
-            StopCountdownProcessUnsafe();
-            if (!isSessionEnding)
-            {
-                TryAbortSystemShutdown();
-            }
-        }
-
+        if (!Plan.Cancel(stopping)) return false;
+        if (Dispatcher.UIThread.CheckAccess()) ClosePlanWindows();
+        else Dispatcher.UIThread.Post(ClosePlanWindows);
         return true;
     }
 
     protected override async Task OnInvoke()
     {
-        _logger.LogDebug("AdvancedShutdownAction OnInvoke 开始");
-
-        if (!IsHostRunning())
+        var token = InterruptCancellationToken;
+        await Dispatcher.UIThread.InvokeAsync(async () =>
         {
-            _logger.LogWarning("未检测到 ClassIsland.Desktop.exe，取消启动高级计时关机。");
-            StopAllStates();
-            return;
-        }
-
-        var configuredMinutes = Math.Max(1, Settings?.Minutes ?? 2);
-        if (!ScheduleShutdown(configuredMinutes))
-        {
-            return;
-        }
-
-        await ShowDialogAsync();
+            token.ThrowIfCancellationRequested();
+            if (!Plan.Start(Settings?.Minutes ?? 2)) return;
+            try
+            {
+                if (_timer == null)
+                {
+                    _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+                    _timer.Tick += (_, _) =>
+                    {
+                        if (Plan.TakeDue()) _ = ExecuteShutdownAsync();
+                        else if (_activeDialog is { IsVisible: true } window && window.CountdownProgressBar is { } bar)
+                            bar.Value = Plan.Read().Progress;
+                    };
+                    _timer.Start();
+                }
+                await ShowDialogAsync();
+            }
+            catch
+            {
+                CancelPlan();
+                throw;
+            }
+        });
         await base.OnInvoke();
     }
 
-    private static bool IsHostRunning()
-    {
-        try
-        {
-            return Process.GetProcessesByName(HostProcessName).Length > 0;
-        }
-        catch
-        {
-            return true;
-        }
-    }
-
-    private static bool IsPlanActive()
-    {
-        lock (StateLock)
-        {
-            return _countdownProcess is { HasExited: false } && _shutdownAt > DateTimeOffset.Now;
-        }
-    }
-
-    private bool ScheduleShutdown(int minutes)
-    {
-        var safeMinutes = Math.Max(1, minutes);
-        var seconds = checked(safeMinutes * 60);
-
-        lock (StateLock)
-        {
-            if (_appStoppingHandled != 0)
-            {
-                return false;
-            }
-
-            if (IsPlanActive())
-            {
-                return true;
-            }
-
-            // The process and the UI deadline form one plan. Cancellation
-            // must not run between publishing its deadline and its process.
-            StartOrReplaceCountdownProcessUnsafe(seconds);
-        }
-
-        EnsureWatchdogRunning();
-        return true;
-    }
-
-    private async Task AssignProgressAnimatorAsync(ProgressBar bar, TimeSpan targetTime, TimeSpan totalTime)
-    {
-        try
-        {
-            var safeTotalMilliseconds = Math.Max(1, totalTime.TotalMilliseconds);
-            var animation = new Animation
-            {
-                Children =
-                {
-                    new KeyFrame
-                    {
-                        Cue = new Cue(0),
-                        Setters =
-                        {
-                            new Setter(RangeBase.ValueProperty,
-                                3000.0 * targetTime.TotalMilliseconds / safeTotalMilliseconds)
-                        }
-                    },
-                    new KeyFrame
-                    {
-                        Cue = new Cue(1),
-                        Setters =
-                        {
-                            new Setter(RangeBase.ValueProperty, 0.0),
-                        }
-                    }
-                },
-                Duration = targetTime,
-                FillMode = FillMode.Forward
-            };
-
-            await animation.RunAsync(bar);
-        }
-        catch (Exception ex)
-        {
-            // The dialog can close while the animation is running. Observe
-            // and log that cancellation/lifecycle failure instead of creating
-            // an unobserved task exception.
-            _logger.LogDebug(ex, "关机倒计时进度动画已停止");
-        }
-    }
-    
-    private void ExtendShutdown(int extendMinutes)
-    {
-        var safeExtendMinutes = Math.Max(1, extendMinutes);
-
-        lock (StateLock)
-        {
-            if (_appStoppingHandled != 0 || !IsPlanActive())
-            {
-                return;
-            }
-
-            var totalSeconds = checked((int)Math.Ceiling((_shutdownAt - DateTimeOffset.Now).TotalSeconds)
-                                       + checked(safeExtendMinutes * 60));
-            StartOrReplaceCountdownProcessUnsafe(totalSeconds);
-        }
-    }
-
-    private void CancelShutdownPlan()
-    {
-        StopAllStates();
-    }
-
-    private void StartOrReplaceCountdownProcessUnsafe(int seconds)
-    {
-        var safeSeconds = Math.Max(60, seconds);
-        StopCountdownProcessUnsafe();
-
-        try
-        {
-            var psi = new ProcessStartInfo
-            {
-                FileName = "powershell.exe",
-                Arguments = $"-NoProfile -NonInteractive -Command \"Start-Sleep -Seconds {safeSeconds}; shutdown.exe /s /t 0\"",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden
-            };
-
-            _countdownProcess = Process.Start(psi)
-                ?? throw new InvalidOperationException("无法启动计时关机进程。");
-            _shutdownAt = DateTimeOffset.Now.AddSeconds(safeSeconds);
-            _totalScheduledSeconds = safeSeconds;
-            _logger.LogInformation("已启动 Windows 计时关机进程，{Seconds} 秒后执行关机。", safeSeconds);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "启动计时关机进程失败。秒数: {Seconds}", safeSeconds);
-            throw;
-        }
-    }
-
-    private static void StopCountdownProcessUnsafe()
-    {
-        try
-        {
-            if (_countdownProcess is { HasExited: false })
-            {
-                _countdownProcess.Kill(true);
-            }
-        }
-        catch
-        {
-        }
-        finally
-        {
-            _countdownProcess?.Dispose();
-            _countdownProcess = null;
-            _shutdownAt = DateTimeOffset.MinValue;
-            _totalScheduledSeconds = 0;
-        }
-    }
-
-    private static void TryAbortSystemShutdown()
-    {
-        try
-        {
-            var psi = new ProcessStartInfo
-            {
-                FileName = "shutdown",
-                Arguments = "/a",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden
-            };
-            using var process = Process.Start(psi);
-            process?.WaitForExit(1000);
-        }
-        catch
-        {
-        }
-    }
-
-    private static int GetRemainingSeconds()
-    {
-        lock (StateLock)
-        {
-            return (int)Math.Clamp(Math.Ceiling((_shutdownAt - DateTimeOffset.Now).TotalSeconds), 0, int.MaxValue);
-        }
-    }
-
-    private static double BuildCountdownProgress()
-    {
-        int remaining;
-        int total;
-        lock (StateLock)
-        {
-            remaining = GetRemainingSeconds();
-            total = _totalScheduledSeconds;
-        }
-
-        if (total <= 0)
-        {
-            return 0;
-        }
-
-        return Math.Clamp(remaining * 100.0 / total, 0, 100);
-    }
+    private static bool IsPlanActive() => Plan.IsActive;
 
     private static string BuildCountdownText()
     {
-        var remainingSeconds = GetRemainingSeconds();
-        var minutes = remainingSeconds / 60;
-        var seconds = remainingSeconds % 60;
-        return $"距离关机还有{minutes}分{seconds:00}秒";
+        var remaining = Plan.Read().Seconds;
+        return $"距离关机还有{remaining / 60}分{remaining % 60:00}秒";
     }
 
-    private void EnsureWatchdogRunning()
+    private async Task ExecuteShutdownAsync()
     {
-        Dispatcher.UIThread.Post(() =>
+        try
         {
-            if (_watchdogTimer != null || !IsPlanActive())
-            {
-                return;
-            }
-
-            _watchdogTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-            _watchdogTimer.Tick += (_, _) =>
-            {
-                if (!IsHostRunning())
-                {
-                    _logger.LogWarning("检测到 ClassIsland.Desktop.exe 已退出，立即停止高级计时关机。");
-                    StopAllStates();
-                    return;
-                }
-
-                if (!IsPlanActive())
-                {
-                    StopAllStates(onlyIfInactive: true);
-                }
-            };
-            _watchdogTimer.Start();
-        });
-    }
-
-    private void StopAllStates(bool onlyIfInactive = false)
-    {
-        lock (StateLock)
-        {
-            if (onlyIfInactive && IsPlanActive())
-            {
-                return;
-            }
-
-            StopCountdownProcessUnsafe();
-            TryAbortSystemShutdown();
+            ClosePlanWindows();
+            var command = ExternalProcess.SystemTool("shutdown.exe", "/s", "/t", "0");
+            var result = await ExternalProcess.RunAsync(command, TimeSpan.FromSeconds(15), CancellationToken.None);
+            result.EnsureSuccess("关机");
         }
+        catch (Exception ex) { _logger.LogError(ex, "执行关机失败。"); }
+    }
 
-        Dispatcher.UIThread.Post(() =>
-        {
-            lock (StateLock)
-            {
-                // A new plan may have started while this callback was queued.
-                if (IsPlanActive())
-                {
-                    return;
-                }
-
-                _watchdogTimer?.Stop();
-                _watchdogTimer = null;
-                CloseMainDialogProgrammatically();
-                CloseFloatingWindowProgrammatically();
-            }
-        });
+    private static void ClosePlanWindows()
+    {
+        if (Plan.IsActive) return;
+        _timer?.Stop();
+        _timer = null;
+        CloseMainDialogProgrammatically();
+        CloseFloatingWindowProgrammatically();
     }
 
     private async Task ShowDialogAsync()
@@ -395,25 +140,18 @@ public class AdvancedShutdownAction(ILogger<AdvancedShutdownAction> logger) : Ac
         var extendButton = dialog.ExtendButton ?? throw new InvalidOperationException("ExtendButtonElement 未找到");
 
         textBlock.Text = BuildCountdownText();
-        progressBar.Value = BuildCountdownProgress();
+        progressBar.Value = Plan.Read().Progress;
 
         var countdownTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         countdownTimer.Tick += (_, _) =>
         {
             textBlock.Text = BuildCountdownText();
-            //progressBar.Value = BuildCountdownProgress();
 
             if (!IsPlanActive())
             {
                 CloseMainDialogProgrammatically();
             }
         };
-        lock (StateLock)
-        {
-            _ = AssignProgressAnimatorAsync(progressBar, TimeSpan.FromSeconds(GetRemainingSeconds()),
-                TimeSpan.FromSeconds(_totalScheduledSeconds));
-        }
-        countdownTimer.Start();
 
         dialog.Closed += (_, _) =>
         {
@@ -435,40 +173,28 @@ public class AdvancedShutdownAction(ILogger<AdvancedShutdownAction> logger) : Ac
             ShowOrUpdateFloatingWindow();
         };
 
-        immediateShutdownButton.Click += (_, _) =>
+        immediateShutdownButton.Click += async (_, _) =>
         {
-            StopAllStates();
-            try
-            {
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = "shutdown",
-                    Arguments = "/s /t 0",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    WindowStyle = ProcessWindowStyle.Hidden
-                });
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "执行立即关机失败。");
-            }
+            if (ReferenceEquals(_activeDialog, dialog) && Plan.TakeDue(immediate: true))
+                await ExecuteShutdownAsync();
         };
-
-        cancelPlanButton.Click += (_, _) => CancelShutdownPlan();
+        cancelPlanButton.Click += (_, _) => CancelPlan();
 
         extendButton.Click += async (_, _) =>
         {
-            var extendMinutes = await ShowExtendInputDialogAsync(dialog);
-            if (extendMinutes.HasValue)
+            extendButton.IsEnabled = false;
+            try
             {
-                ExtendShutdown(extendMinutes.Value);
-                CloseMainDialogProgrammatically();
-                ShowOrUpdateFloatingWindow();
+                var minutes = await ShowExtendInputDialogAsync(dialog);
+                if (minutes.HasValue && ReferenceEquals(_activeDialog, dialog) && Plan.Extend(minutes.Value))
+                    CloseMainDialogProgrammatically();
             }
+            catch (Exception ex) { _logger.LogWarning(ex, "无法延长计时关机。"); }
+            finally { extendButton.IsEnabled = true; }
         };
 
         dialog.Show();
+        countdownTimer.Start();
         dialog.Activate();
         await Task.CompletedTask;
     }
@@ -577,7 +303,7 @@ public class AdvancedShutdownAction(ILogger<AdvancedShutdownAction> logger) : Ac
         }
     }
 
-    private void CloseMainDialogProgrammatically()
+    private static void CloseMainDialogProgrammatically()
     {
         if (_activeDialog is not { } dialog)
         {
@@ -585,12 +311,15 @@ public class AdvancedShutdownAction(ILogger<AdvancedShutdownAction> logger) : Ac
         }
 
         _allowMainDialogClose = true;
-        dialog.Close();
-        _allowMainDialogClose = false;
-        _activeDialog = null;
+        try { dialog.Close(); }
+        finally
+        {
+            _allowMainDialogClose = false;
+            if (ReferenceEquals(_activeDialog, dialog)) _activeDialog = null;
+        }
     }
 
-    private void CloseFloatingWindowProgrammatically()
+    private static void CloseFloatingWindowProgrammatically()
     {
         if (_floatingWindow is not { } window)
         {
@@ -598,9 +327,12 @@ public class AdvancedShutdownAction(ILogger<AdvancedShutdownAction> logger) : Ac
         }
 
         _allowFloatingWindowClose = true;
-        window.Close();
-        _allowFloatingWindowClose = false;
-        _floatingWindow = null;
+        try { window.Close(); }
+        finally
+        {
+            _allowFloatingWindowClose = false;
+            if (ReferenceEquals(_floatingWindow, window)) _floatingWindow = null;
+        }
     }
 
     private static async Task<int?> ShowExtendInputDialogAsync(Window owner)
@@ -620,8 +352,11 @@ public class AdvancedShutdownAction(ILogger<AdvancedShutdownAction> logger) : Ac
         }
         finally
         {
-            owner.Topmost = previousTopmost;
-            owner.Activate();
+            if (owner.IsVisible)
+            {
+                owner.Topmost = previousTopmost;
+                owner.Activate();
+            }
         }
     }
 }

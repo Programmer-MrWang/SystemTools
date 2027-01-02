@@ -30,9 +30,13 @@ public sealed class AboutTitleImageCacheService(ILogger<AboutTitleImageCacheServ
     public static string PluginPath => Path.GetFullPath(
         Path.Combine(GlobalConstants.Information.PluginFolder, "title.png"));
 
-    public string CurrentImagePath => File.Exists(CachePath) ? CachePath : PluginPath;
+    // 2.1 与主版共用插件 ID 和缓存目录，已缓存的主版横幅可能标有 2.2。
+    public string CurrentImagePath => File.Exists(PluginPath) ? PluginPath : CachePath;
 
-    public void Start() => _ = EnsureImageAsync();
+    public void Start()
+    {
+        if (!File.Exists(PluginPath)) _ = EnsureImageAsync();
+    }
 
     private async Task EnsureImageAsync()
     {

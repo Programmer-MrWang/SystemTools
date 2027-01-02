@@ -78,6 +78,7 @@
                                 <Run Text="{Binding PluginVersion}" />
                                 <Run Text=" - Hoshimi Miyabi" />
                             </TextBlock>
+                            <TextBlock Text="适用于 ClassIsland 2.1.0.1 · API 2.1" FontSize="12" />
                             <TextBlock Text="Copyright © 2026 Programmer_Wang"
                                        FontSize="12"
                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}" />

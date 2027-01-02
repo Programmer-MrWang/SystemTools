@@ -72,7 +72,7 @@ internal static partial class Program
                 File.Move(mainBackup, main);
                 File.Move(history + ".before", history);
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
-                while (!File.ReadAllText(main).Contains("after-retry") || !File.ReadAllText(history).Contains("after-retry"))
+                while (!ReadAllTextShared(main).Contains("after-retry") || !ReadAllTextShared(history).Contains("after-retry"))
                     await Task.Delay(60, timeout.Token);
             }
 

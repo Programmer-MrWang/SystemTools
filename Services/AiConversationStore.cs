@@ -125,14 +125,25 @@ public sealed class AiConversationStore : IDisposable
         }
     }
 
-    public bool DeleteConversation(AiConversation conversation)
+    public bool DeleteConversation(AiConversation conversation) =>
+        DeleteConversation(conversation, replaceIfLast: false);
+
+    internal bool DeleteConversation(AiConversation conversation, bool replaceIfLast)
     {
         var attachments = conversation.Messages
             .SelectMany(message => message.Attachments)
             .ToList();
 
-        var removed = Conversations.Remove(conversation);
-        if (!removed)
+        // Keep the bound list nonempty when removing the only conversation.
+        // A single Replace lets every window transfer selection and discard its
+        // old draft before the list control observes an invalid selected index.
+        if (replaceIfLast && Conversations.Count == 1 && ReferenceEquals(Conversations[0], conversation))
+        {
+            var replacement = new AiConversation();
+            ActiveConversationId = replacement.Id;
+            Conversations[0] = replacement;
+        }
+        else if (!Conversations.Remove(conversation))
         {
             return false;
         }

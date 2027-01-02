@@ -458,7 +458,7 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
             await _generationTask;
         }
 
-        if (_isDisposed || !_store.DeleteConversation(conversation))
+        if (_isDisposed || !_store.DeleteConversation(conversation, replaceIfLast: true))
         {
             return;
         }

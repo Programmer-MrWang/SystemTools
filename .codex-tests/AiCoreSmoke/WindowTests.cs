@@ -15,7 +15,16 @@ internal static partial class Program
         var file = new AiAttachment { FileName = "draft.txt", Text = "draft", Kind = AiAttachmentKind.Text };
         other.AddPendingAttachments([file]);
         other.EndAttachmentUpdate();
+        var observedEmptyList = false;
+        var changes = 0;
+        scenario.Store.Conversations.CollectionChanged += (_, _) =>
+        {
+            observedEmptyList |= scenario.Store.Conversations.Count == 0;
+            changes++;
+        };
         await scenario.Chat.DeleteConversationAsync(first);
+        Assert(!observedEmptyList && changes == 1, "Deletion exposed a transient empty list to the history view.");
+        Assert(!scenario.Store.DeleteConversation(first, replaceIfLast: true) && changes == 1, "A stale delete replaced the current conversation.");
         Assert(scenario.Store.Conversations.Count == 1 && scenario.Conversation != first &&
             ReferenceEquals(scenario.Conversation, other.SelectedConversation), "Orphaned second window.");
         Assert(other.InputText == "" && other.PendingAttachments.Count == 0, "Deleted draft moved to the new conversation.");

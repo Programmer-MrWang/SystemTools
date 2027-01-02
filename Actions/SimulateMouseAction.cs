@@ -2,8 +2,6 @@ using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Attributes;
 using Microsoft.Extensions.Logging;
 using System;
-using System.Diagnostics;
-using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using SystemTools.Settings;
@@ -41,7 +39,7 @@ public class SimulateMouseAction(ILogger<SimulateMouseAction> logger) : ActionBa
         {
             if (disableMouseDuringExecution)
             {
-                await ExecuteBatchFile("jinyongshubiao.bat", "禁用鼠标");
+                await DeviceOperations.SetMouseAsync(false, cancellationToken);
                 await Task.Delay(2000, cancellationToken);
             }
             _logger.LogInformation("正在模拟 {Count} 个鼠标操作", Settings.Actions.Count);
@@ -235,7 +233,7 @@ public class SimulateMouseAction(ILogger<SimulateMouseAction> logger) : ActionBa
             if (disableMouseDuringExecution)
             {
                 await Task.Delay(1000);
-                await ExecuteBatchFile("huifu.bat", "启用鼠标");
+                await DeviceOperations.SetMouseAsync(true, System.Threading.CancellationToken.None);
             }
         }
         if (Settings?.NotifyOnExecute == true)
@@ -245,69 +243,4 @@ public class SimulateMouseAction(ILogger<SimulateMouseAction> logger) : ActionBa
         await base.OnInvoke();
         _logger.LogDebug("SimulateMouseAction OnInvoke 完成");
     }
-
-    private async Task ExecuteBatchFile(string batchFileName, string operation)
-    {
-        try
-        {
-            string? pluginDir = Path.GetDirectoryName(GetType().Assembly.Location);
-            if (string.IsNullOrEmpty(pluginDir))
-            {
-                _logger.LogError("无法获取程序集位置");
-                throw new FileNotFoundException($"无法获取程序集位置");
-            }
-
-            var batchPath = Path.Combine(pluginDir, batchFileName);
-
-            if (!File.Exists(batchPath))
-            {
-                _logger.LogWarning("找不到{Operation}批处理文件: {Path}", operation, batchPath);
-                return;
-            }
-
-            _logger.LogInformation("正在运行{Operation}批处理: {Path}", operation, batchPath);
-
-            var psi = new ProcessStartInfo
-            {
-                FileName = batchPath,
-                WorkingDirectory = pluginDir,
-                CreateNoWindow = true,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                WindowStyle = ProcessWindowStyle.Hidden
-            };
-
-            using var process = Process.Start(psi) ?? throw new Exception("无法启动批处理进程");
-            string output = await process.StandardOutput.ReadToEndAsync();
-            string error = await process.StandardError.ReadToEndAsync();
-            await process.WaitForExitAsync();
-
-            _logger.LogInformation("{Operation}批处理执行完成，退出码: {ExitCode}", operation, process.ExitCode);
-            if (!string.IsNullOrWhiteSpace(output))
-                _logger.LogDebug("批处理输出: {Output}", output);
-            if (!string.IsNullOrWhiteSpace(error))
-                _logger.LogWarning("批处理错误: {Error}", error);
-
-            if (process.ExitCode != 0)
-            {
-                _logger.LogWarning("{Operation}批处理返回非零退出码: {ExitCode}", operation, process.ExitCode);
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "执行{Operation}批处理失败", operation);
-        }
-    }
-
-    //[DllImport("user32.dll")] private static extern bool SetCursorPos(int X, int Y);
-    //[DllImport("user32.dll")] private static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
-
-    //private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
-    //private const uint MOUSEEVENTF_LEFTUP = 0x0004;
-    //private const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
-    //private const uint MOUSEEVENTF_RIGHTUP = 0x0010;
-    //private const uint MOUSEEVENTF_MIDDLEDOWN = 0x0020;
-    //private const uint MOUSEEVENTF_MIDDLEUP = 0x0040;
-    //private const uint MOUSEEVENTF_WHEEL = 0x0800;
 }

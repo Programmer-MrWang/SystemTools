@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.Threading.Tasks;
 using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Attributes;
@@ -24,33 +23,9 @@ public class ExtendDisplayAction(ILogger<ExtendDisplayAction> logger) : ActionBa
         {
             _logger.LogInformation("正在执行扩展屏幕命令");
 
-            var processInfo = new ProcessStartInfo
-            {
-                FileName = "DisplaySwitch.exe",
-                Arguments = "/extend",
-                CreateNoWindow = true,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-
-            using var process = Process.Start(processInfo);
-            if (process != null)
-            {
-                string output = await process.StandardOutput.ReadToEndAsync();
-                string error = await process.StandardError.ReadToEndAsync();
-
-                await process.WaitForExitAsync();
-
-                _logger.LogInformation("扩展屏幕命令已执行，退出码: {ExitCode}", process.ExitCode);
-
-                if (!string.IsNullOrEmpty(error))
-                    _logger.LogWarning("错误输出: {Error}", error);
-            }
-            else
-            {
-                throw new Exception("无法启动 DisplaySwitch.exe 进程");
-            }
+            var start = ExternalProcess.SystemTool("DisplaySwitch.exe", "/extend");
+            var result = await ExternalProcess.RunAsync(start, TimeSpan.FromSeconds(30), InterruptCancellationToken);
+            result.EnsureSuccess("扩展屏幕");
         }
         catch (Exception ex)
         {

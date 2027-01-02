@@ -21,7 +21,10 @@ public partial class Plugin
 
         try
         {
-            return System.Diagnostics.Process.GetProcessesByName(processName).Length > 0;
+            if (string.IsNullOrWhiteSpace(processName)) return false;
+            var processes = System.Diagnostics.Process.GetProcessesByName(processName);
+            try { return processes.Length > 0; }
+            finally { foreach (var process in processes) process.Dispose(); }
         }
         catch
         {

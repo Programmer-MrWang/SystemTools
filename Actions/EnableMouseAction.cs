@@ -1,6 +1,5 @@
 ﻿using System;
-using System.Diagnostics;
-using System.IO;
+using SystemTools.Services;
 using System.Threading.Tasks;
 using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Attributes;
@@ -19,49 +18,7 @@ public class EnableMouseAction(ILogger<EnableMouseAction> logger) : ActionBase
 
         try
         {
-            string? pluginDir = Path.GetDirectoryName(GetType().Assembly.Location);
-            if (string.IsNullOrEmpty(pluginDir))
-            {
-                _logger.LogError("无法获取程序集位置");
-                throw new FileNotFoundException($"无法获取程序集位置");
-            }
-
-            var batchPath = Path.Combine(pluginDir, "huifu.bat");
-
-            if (!File.Exists(batchPath))
-            {
-                _logger.LogError("找不到启用鼠标批处理文件: {Path}", batchPath);
-                throw new FileNotFoundException($"找不到启用鼠标批处理文件: {batchPath}");
-            }
-
-            _logger.LogInformation("正在运行启用鼠标批处理: {Path}", batchPath);
-
-            var psi = new ProcessStartInfo
-            {
-                FileName = batchPath,
-                WorkingDirectory = pluginDir,
-                CreateNoWindow = true,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                WindowStyle = ProcessWindowStyle.Hidden
-            };
-
-            using var process = Process.Start(psi) ?? throw new Exception("无法启动批处理进程");
-            string output = await process.StandardOutput.ReadToEndAsync();
-            string error = await process.StandardError.ReadToEndAsync();
-            await process.WaitForExitAsync();
-
-            _logger.LogInformation("启用鼠标批处理执行完成，退出码: {ExitCode}", process.ExitCode);
-            if (!string.IsNullOrWhiteSpace(output))
-                _logger.LogDebug("批处理输出: {Output}", output);
-            if (!string.IsNullOrWhiteSpace(error))
-                _logger.LogWarning("批处理错误: {Error}", error);
-
-            if (process.ExitCode != 0)
-            {
-                _logger.LogWarning("批处理返回非零退出码: {ExitCode}", process.ExitCode);
-            }
+            await DeviceOperations.SetMouseAsync(true, InterruptCancellationToken);
         }
         catch (Exception ex)
         {

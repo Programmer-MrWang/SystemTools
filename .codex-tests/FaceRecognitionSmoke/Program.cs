@@ -22,6 +22,8 @@ internal static class Program
         Console.OutputEncoding = Encoding.UTF8;
         Console.WriteLine("=== SystemTools FaceRecognition Smoke Tests ===");
 
+        var sdkOnly = args is ["--sdk-only", ..];
+        if (sdkOnly) args = args[1..];
         var zipPath = args.Length > 0 && !string.IsNullOrWhiteSpace(args[0])
             ? Path.GetFullPath(args[0])
             : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "artifacts", "FaceModels-v2.zip"));
@@ -29,7 +31,7 @@ internal static class Program
             ? Path.GetFullPath(args[1])
             : null;
 
-        RunTest("PluginService type discovery loads SystemTools without OpenCvSharp", TestPluginAssemblyLoadsWithoutOpenCvSharp);
+        RunTest("PluginService type discovery loads SystemTools without OpenCvSharp", () => TestPluginAssemblyLoadsWithoutOpenCvSharp(sdkOnly));
         RunTest("CameraDeviceService.BuildDisplayNames deduplicates names", TestCameraDisplayNames);
         RunTest("CameraDeviceService.ResolvePreferredCamera rules", TestResolvePreferredCamera);
         RunTest("CameraCaptureSettingsControl.BuildCameraOptions preserves legacy names", TestCameraCaptureLegacyOptions);
@@ -43,7 +45,10 @@ internal static class Program
         RunTest("DependencyPaths managed & native resolver whitelists", TestManagedResolverWhitelist);
         RunTest("AiActionSecurityPolicy permission & management policy matrix", TestAiActionSecurityPolicyMatrix);
         RunTest("AiActionSecurityPolicy local route & profile patch auth", TestAiLocalRouteAndProfileAuthPolicy);
-        RunTest("AiActionSecurityPolicy 2B settings whitelist vs host Settings.cs", TestAiAppSettings2BWhitelistAgainstHostSettings);
+        if (!sdkOnly)
+            RunTest("AiActionSecurityPolicy 2B settings whitelist vs host Settings.cs", TestAiAppSettings2BWhitelistAgainstHostSettings);
+        else
+            Console.WriteLine("[SKIP] --sdk-only: ClassIsland.dll host settings contract");
 
         if (File.Exists(zipPath))
         {
@@ -96,27 +101,36 @@ internal static class Program
         }
     }
 
-    private static void TestPluginAssemblyLoadsWithoutOpenCvSharp()
+    // The Resolving event is too late: the default context can already have satisfied
+    // a request from the test project's own OpenCvSharp dependency.
+    private sealed class NoOpenCvContext() : System.Runtime.Loader.AssemblyLoadContext(
+        "SystemToolsNoOpenCvTest", isCollectible: true)
     {
-        var pluginDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "bin", "Release", "net10.0-windows10.0.19041.0"));
+        public bool OpenCvRequested { get; private set; }
+
+        protected override System.Reflection.Assembly? Load(System.Reflection.AssemblyName name)
+        {
+            if (!string.Equals(name.Name, "OpenCvSharp", StringComparison.OrdinalIgnoreCase)) return null;
+            OpenCvRequested = true;
+            throw new InvalidOperationException("OpenCvSharp requested during plugin discovery.");
+        }
+    }
+
+    private static void TestPluginAssemblyLoadsWithoutOpenCvSharp(bool sdkOnly)
+    {
+        var pluginDir = Environment.GetEnvironmentVariable("SYSTEMTOOLS_SMOKE_PLUGIN") ??
+            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "bin", "Release", "net10.0-windows10.0.19041.0"));
         var pluginDll = Path.Combine(pluginDir, "SystemTools.dll");
         Assert(File.Exists(pluginDll), $"Release SystemTools.dll not found: {pluginDll}");
 
-        var hostDir = Environment.GetEnvironmentVariable("CLASSISLAND_SMOKE_HOST") ?? @"E:\ClassIsland-git-misha\ClassIsland.Desktop\bin\Debug\net10.0-windows10.0.19041.0";
+        var hostDir = sdkOnly ? AppContext.BaseDirectory : Environment.GetEnvironmentVariable("CLASSISLAND_SMOKE_HOST") ?? @"E:\ClassIsland-git-misha\ClassIsland.Desktop\bin\Debug\net10.0-windows10.0.19041.0";
         Assert(Directory.Exists(hostDir), $"ClassIsland host directory not found: {hostDir}");
 
-        var openCvRequested = false;
-        var alc = new System.Runtime.Loader.AssemblyLoadContext("SystemToolsNoOpenCvTest", isCollectible: true);
+        var alc = new NoOpenCvContext();
         try
         {
             alc.Resolving += (ctx, name) =>
             {
-                if (string.Equals(name.Name, "OpenCvSharp", StringComparison.OrdinalIgnoreCase))
-                {
-                    openCvRequested = true;
-                    return null;
-                }
-
                 foreach (var dir in new[] { pluginDir, hostDir })
                 {
                     var candidate = Path.Combine(dir, name.Name + ".dll");
@@ -160,7 +174,7 @@ internal static class Program
             Assert(currentFrameField.FieldType == typeof(IDisposable),
                 $"_currentFrame must be IDisposable to isolate OpenCvSharp.Mat, got {currentFrameField.FieldType.FullName}");
 
-            Assert(!openCvRequested, "OpenCvSharp must NOT be requested during PluginService type discovery, Plugin/Settings instantiation, or Authorizer field inspection");
+            Assert(!alc.OpenCvRequested, "OpenCvSharp must NOT be requested during PluginService type discovery, Plugin/Settings instantiation, or Authorizer field inspection");
             Console.WriteLine($"       Loaded {allTypes.Length} types ({exported.Length} exported), instantiated {pluginType!.FullName} & {settingsType.FullName} with 0 OpenCvSharp loads.");
         }
         finally

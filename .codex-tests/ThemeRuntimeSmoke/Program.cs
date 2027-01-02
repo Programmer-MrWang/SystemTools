@@ -23,7 +23,8 @@ using SystemTools.Themes.ClassWidgets;
 using SystemTools.Themes.NotchStyle;
 
 var appDirectory = Environment.GetEnvironmentVariable("CLASSISLAND_SMOKE_HOST") ?? @"E:\ClassIsland-git-misha\ClassIsland.Desktop\bin\Debug\net10.0-windows10.0.19041.0";
-var pluginDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "bin", "Release", "net10.0-windows10.0.19041.0"));
+var pluginDir = Environment.GetEnvironmentVariable("SYSTEMTOOLS_SMOKE_PLUGIN") ??
+    Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "bin", "Release", "net10.0-windows10.0.19041.0"));
 var loaderPath = args.Length >= 2 && args[0] == "--loader"
     ? args[1]
     : Path.Combine(appDirectory, "Avalonia.Markup.Xaml.Loader.dll");

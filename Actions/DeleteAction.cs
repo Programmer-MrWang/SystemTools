@@ -2,7 +2,6 @@ using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Attributes;
 using Microsoft.Extensions.Logging;
 using System;
-using System.Diagnostics;
 using System.IO;
 using System.Threading.Tasks;
 using SystemTools.Settings;
@@ -16,87 +15,35 @@ public class DeleteAction(ILogger<DeleteAction> logger) : ActionBase<DeleteSetti
 
     protected override async Task OnInvoke()
     {
-        _logger.LogDebug("DeleteAction OnInvoke 开始");
-
-        if (Settings == null || string.IsNullOrWhiteSpace(Settings.TargetPath))
-        {
-            _logger.LogWarning("路径为空");
-            return;
-        }
-
-        var psi = new ProcessStartInfo
-        {
-            FileName = "cmd.exe",
-            CreateNoWindow = true,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            WindowStyle = ProcessWindowStyle.Hidden
-        };
-
+        var target = Settings.TargetPath;
+        var type = Settings.OperationType;
+        var token = InterruptCancellationToken;
         try
         {
-            // Keep a volume root such as C:\ intact. Trimming it to C: turns
-            // it into a drive-relative path and can target the wrong folder.
-            var targetPath = Path.TrimEndingDirectorySeparator(Settings.TargetPath);
-
-            if (Settings.OperationType == "文件")
-            {
-                if (!File.Exists(targetPath))
-                {
-                    _logger.LogError("文件不存在: {Path}", targetPath);
-                    throw new FileNotFoundException("文件不存在", targetPath);
-                }
-
-                try
-                {
-                    await Task.Run(() => File.Delete(targetPath));
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "文件移动失败");
-                    throw new Exception($"移动失败: {ex}");
-                }
-
-                _logger.LogInformation("文件删除成功: {Path}", targetPath);
-            }
-            else
-            {
-                if (!Directory.Exists(targetPath))
-                {
-                    _logger.LogError("文件夹不存在: {Path}", targetPath);
-                    throw new DirectoryNotFoundException($"文件夹不存在: {targetPath}");
-                }
-
-                if (new DirectoryInfo(targetPath).Parent == null)
-                {
-                    throw new InvalidOperationException("请选择具体的文件夹，不能删除磁盘或共享根目录。");
-                }
-
-                psi.Arguments = $"/c rmdir /s /q \"{targetPath}\"";
-                _logger.LogInformation("执行命令: {Command}", psi.Arguments);
-
-                using var process = Process.Start(psi) ?? throw new Exception("无法启动进程");
-                string output = await process.StandardOutput.ReadToEndAsync();
-                string error = await process.StandardError.ReadToEndAsync();
-                await process.WaitForExitAsync();
-
-                if (process.ExitCode != 0)
-                {
-                    _logger.LogError("删除失败，退出码: {ExitCode}, 错误: {Error}", process.ExitCode, error);
-                    throw new Exception($"删除失败: {error}");
-                }
-
-                _logger.LogInformation("文件夹删除成功: {Path}", targetPath);
-            }
+            await Task.Run(() => Delete(target, type), token);
+            _logger.LogInformation("已删除 {Target}", target);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogError(ex, "删除失败");
             throw;
         }
-
         await base.OnInvoke();
-        _logger.LogDebug("DeleteAction OnInvoke 完成");
+    }
+
+    internal static void Delete(string target, string type)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(target);
+        var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(target));
+        if (type == "文件")
+        {
+            if (!File.Exists(path)) throw new FileNotFoundException("文件不存在", path);
+            File.Delete(path);
+            return;
+        }
+
+        if (type != "文件夹" || new DirectoryInfo(path).Parent == null)
+            throw new InvalidOperationException("请选择具体文件或文件夹，不能删除磁盘或共享根目录。");
+        Directory.Delete(path, recursive: true);
     }
 }

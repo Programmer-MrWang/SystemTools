@@ -163,8 +163,7 @@
                                                      BorderThickness="0"
                                                      Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}"
                                                      IsVisible="{Binding IsEditing}"
-                                                     Text="{Binding DraftContent, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                     KeyDown="EditedMessageInput_OnKeyDown" />
+                                                     Text="{Binding DraftContent, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                                         </StackPanel>
                                     </Border>
                                     <TextBlock Text="{Binding ToolExecutionText}"
@@ -368,8 +367,7 @@
                          Background="Transparent"
                          BorderThickness="0"
                          PlaceholderText="{Binding InputPlaceholder}"
-                         Text="{Binding InputText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                         KeyDown="MessageInput_OnKeyDown" />
+                         Text="{Binding InputText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
 
                 <Grid Grid.Row="2" ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" Margin="4,6,2,0">
                     <Button Classes="ai-composer-btn"

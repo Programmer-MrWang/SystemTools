@@ -80,6 +80,8 @@ internal static partial class Program
         {
             requests++;
             using var body = await JsonDocument.ParseAsync(context.Request.InputStream);
+            Assert(body.RootElement.GetProperty("messages").EnumerateArray()
+                .Count(m => m.GetProperty("role").GetString() == "system") == 1, "Gateway received more than one system message.");
             emptySystemMessages += body.RootElement.GetProperty("messages").EnumerateArray().Count(m =>
                 m.GetProperty("role").GetString() == "system" && string.IsNullOrWhiteSpace(m.GetProperty("content").GetString()));
             await SendTextAsync(context.Response, "model answer");
@@ -120,7 +122,7 @@ internal static partial class Program
             }), "Missing or duplicated direct action records.");
 
         chat.BeginEditUserMessage(messages[0]);
-        messages[0].DraftContent = "显示桌面";
+        messages[0].DraftContent = "显示桌面时发出提醒";
         await chat.CommitEditedUserMessageAsync(messages[0]);
         Assert(messages[0].IsEditing && messages[1] == oldReply && chat.StatusText.Contains("模型"),
             "A model-dependent edit without a model must keep the old reply and the edit buffer.");
@@ -153,7 +155,7 @@ internal static partial class Program
                 actions = new[] { new { id = "SystemTools.ShowDesktop" }, new { id = "SystemTools.ShowDesktop" } }
             }))
             : SendTextAsync(ctx.Response, "incomplete", false);
-        chat.InputText = "显示桌面";
+        chat.InputText = "显示桌面时发出提醒";
         await chat.SendAsync();
         Assert(calls == 2 && approvals == 7 && dispatches == 6 &&
                messages[^2].ToolExecutions?.Single().Outcome == AiToolOutcome.ActionsPartial,

@@ -176,7 +176,7 @@ public sealed class AiAttachment : INotifyPropertyChanged, IDisposable
         }
         else
         {
-            previous?.Dispose();
+            if (!ReferenceEquals(previous, bitmap)) ReleaseThumbnail(previous);
         }
     }
 
@@ -196,7 +196,26 @@ public sealed class AiAttachment : INotifyPropertyChanged, IDisposable
             _thumbnail = null;
         }
 
-        thumbnailToDispose?.Dispose();
+        ReleaseThumbnail(thumbnailToDispose);
+    }
+
+    private void ReleaseThumbnail(Bitmap? previous)
+    {
+        if (previous == null) return;
+        void Release()
+        {
+            try { OnPropertyChanged(nameof(Thumbnail)); }
+            finally
+            {
+                if (Application.Current != null && Dispatcher.UIThread.SupportsRunLoops)
+                    Dispatcher.UIThread.Post(previous.Dispose, DispatcherPriority.Background);
+                else previous.Dispose();
+            }
+        }
+
+        if (Application.Current != null && !Dispatcher.UIThread.CheckAccess())
+            Dispatcher.UIThread.Post(Release);
+        else Release();
     }
 
     private void LoadThumbnailFromDisk(string storageDirectory, string storageFileName)

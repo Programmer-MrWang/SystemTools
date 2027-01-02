@@ -46,6 +46,12 @@ internal static partial class Program
                 confirmAction ?? (_ => Task.FromResult(false)));
         }
 
+        public AiChatSettingsViewModel OpenAnotherWindow() =>
+            new(Store, _client, new AiPromptService(CreateExactTimeService()), Gate, _speech, Config,
+                (SystemToolsNotificationProvider)RuntimeHelpers.GetUninitializedObject(typeof(SystemToolsNotificationProvider)),
+                CreateProfileAiService(new Profile()), CreateActionAiService(),
+                _ => Task.FromResult(false), _ => Task.FromResult(false));
+
         private AiConversationStore OpenStore() =>
             new(Folder, TimeSpan.FromMilliseconds(200), TimeSpan.FromSeconds(1));
 

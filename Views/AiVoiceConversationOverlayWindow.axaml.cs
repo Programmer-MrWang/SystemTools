@@ -140,6 +140,7 @@ public partial class AiVoiceConversationOverlayWindow : Window
 
             Dispatcher.UIThread.Post(() =>
             {
+                if (_allowClose || _exitAnimationStarted || !IsVisible) return;
                 WindowState = WindowState.Normal;
                 Topmost = true;
                 Activate();
@@ -267,6 +268,7 @@ public partial class AiVoiceConversationOverlayWindow : Window
         ApprovalDetailsText.Text = details;
         ApprovalWarningText.Text = warning;
         SetListening(false);
+        Waveform.SetSuspended(true);
         ConversationContent.IsVisible = false;
         ApprovalContent.IsVisible = true;
         QueueApprovalHeightUpdate();
@@ -295,7 +297,7 @@ public partial class AiVoiceConversationOverlayWindow : Window
         double scaling,
         double marginDip = ScreenMarginDip)
     {
-        var safeScaling = Math.Max(0.1, double.IsFinite(scaling) ? scaling : 1.0);
+        var safeScaling = double.IsFinite(scaling) && scaling > 0 ? scaling : 1.0;
         var safeAnchorW = Math.Max(1, anchorWidthDip);
         var safeAnchorH = Math.Max(1, anchorHeightDip);
         var workWidthDip = Math.Max(safeAnchorW, workingArea.Width / safeScaling);
@@ -348,7 +350,7 @@ public partial class AiVoiceConversationOverlayWindow : Window
 
     private OverlayLayoutResult ComputeLayoutForSize(double desiredWidthDip, double desiredHeightDip)
     {
-        var scaling = Math.Max(0.1, RenderScaling);
+        var scaling = double.IsFinite(RenderScaling) && RenderScaling > 0 ? RenderScaling : 1.0;
         var screen = Screens.ScreenFromPoint(_initialPosition)
                      ?? Screens.ScreenFromWindow(this)
                      ?? Screens.Primary;
@@ -475,6 +477,7 @@ public partial class AiVoiceConversationOverlayWindow : Window
         }
 
         _exitAnimationStarted = true;
+        Waveform.SetSuspended(true);
         ResolveApproval(false, restoreConversation: false);
         StopHeightAnimation();
         _exitAnimationTask = PlayExitAsync();
@@ -652,6 +655,7 @@ public partial class AiVoiceConversationOverlayWindow : Window
         if (restoreConversation && !_allowClose && !_exitAnimationStarted)
         {
             ConversationContent.IsVisible = true;
+            Waveform.SetSuspended(false);
             if (!_entranceAnimationRunning)
             {
                 AnimateHeightTo(_defaultExpandedHeight + _transcriptHeightDelta);

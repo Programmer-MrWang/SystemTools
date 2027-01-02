@@ -106,12 +106,12 @@ LOCAL_ACTION_ROUTE：如果系统消息中包含此标记，说明主程序提�
         var currentTimePrompt =
             $"15.本次请求的 ClassIsland 当前时间是：{now.Year:D4}年{now.Month:D2}月{now.Day:D2}日 {weekday} {now.Hour:D2}时{now.Minute:D2}分{now.Second:D2}秒。" +
             "这是本次请求的权威当地时间；涉及‘现在’、日期、星期、课程时间或相对时间的回答必须以此为准。";
-        var prompt = $"{SystemPrompt}{Environment.NewLine}{Environment.NewLine}{currentTimePrompt}{Environment.NewLine}{ActionToolPrompt}{Environment.NewLine}{TeachingSafetyPrompt}";
+        var prompt = $"{SystemPrompt}{Environment.NewLine}{Environment.NewLine}{ActionToolPrompt}{Environment.NewLine}{TeachingSafetyPrompt}";
         if (useVoiceWakePrompt)
         {
             prompt += $"{Environment.NewLine}{Environment.NewLine}{VoiceWakeRulesPrompt}";
         }
 
-        return prompt;
+        return $"{prompt}{Environment.NewLine}{Environment.NewLine}{currentTimePrompt}";
     }
 }

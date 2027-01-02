@@ -72,13 +72,14 @@ public partial class AiChatFloatingWindow : Window
         Opened += OnWindowOpened;
         _windowStateSubscription = this.GetPropertyChangedObservable(WindowStateProperty).Subscribe(_ =>
         {
-            if (WindowState == WindowState.Normal)
+            if (_isDisposed || WindowState == WindowState.Normal)
             {
                 return;
             }
 
             Dispatcher.UIThread.Post(() =>
             {
+                if (_isDisposed || !IsVisible) return;
                 WindowState = WindowState.Normal;
                 Activate();
             }, DispatcherPriority.MaxValue);
@@ -102,7 +103,7 @@ public partial class AiChatFloatingWindow : Window
         PixelRect workingArea,
         double scaling)
     {
-        var safeScaling = Math.Max(0.1, double.IsFinite(scaling) ? scaling : 1.0);
+        var safeScaling = double.IsFinite(scaling) && scaling > 0 ? scaling : 1.0;
         var workWidthDip = Math.Max(320, workingArea.Width / safeScaling);
         var workHeightDip = Math.Max(260, workingArea.Height / safeScaling);
 

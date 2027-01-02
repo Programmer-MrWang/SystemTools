@@ -71,6 +71,7 @@ internal static partial class Program
 
         await RunAsyncTest("Schedule patch validates rules and protects migrations, permissions and listener identity", TestSchedulePatchAsync);
         await RunAsyncTest("Schedule workbook round-trips both Excel formats and date boundaries", TestScheduleWorkbookAsync);
+        await RunAsyncTest("Both windows recover when the last conversation is deleted", TestLastConversationAsync);
         await RunAsyncTest("HTTP consent is bound to the exact base address and survives restart", TestEndpointPolicyAsync);
         await RunAsyncTest("AI responses enforce byte, error, keepalive and deadline bounds", TestProtocolLimitsAsync);
         await RunAsyncTest("Gateway terminal states, reasoning, refusals, NDJSON usage and fragmented tools", TestGatewayCompatibilityAsync);
@@ -293,6 +294,9 @@ internal static partial class Program
             string[] blockedInputs =
             [
                 "关闭沉浸式时钟",
+                "暂停沉浸式时钟",
+                "显示桌面和关机",
+                "显示桌面并截图",
                 "隐藏沉浸式时钟",
                 "禁用显示桌面",
                 "关闭显示AI对话框",
@@ -338,8 +342,9 @@ internal static partial class Program
             foreach (var input in new[] { "显示桌面", "请帮我显示桌面", "打开显示桌面", "清除全部提醒" })
             {
                 var route = service.ResolveLocalRoute(input);
-                Assert(route is { CanExecuteDirectly: false } && !string.IsNullOrEmpty(route.ContextMessage),
-                    $"Expected a settings-aware hint for '{input}'.");
+                Assert(route is { CanExecuteDirectly: true } && route.Settings is { } options &&
+                    !options.GetProperty("notifyOnExecute").GetBoolean(),
+                    $"Expected notification defaults for '{input}'.");
             }
 
             // 4. Non-direct route hint keeps ALL 4 discovery + execution tools.
@@ -347,6 +352,7 @@ internal static partial class Program
             Assert(cancelRoute is not null && cancelRoute.ActionId == "SystemTools.CancelShutdown" && !cancelRoute.CanExecuteDirectly,
                 "Expected non-direct hint for '请帮我取消关机计划'.");
             using var routeCtxDoc = JsonDocument.Parse(cancelRoute!.ContextMessage);
+            Assert(!routeCtxDoc.RootElement.GetProperty("trustedLocalMetadata").GetBoolean(), "Untrusted names flagged as trusted.");
             var routeInstruction = routeCtxDoc.RootElement.GetProperty("instruction").GetString() ?? string.Empty;
             Assert(routeInstruction.Contains("候选", StringComparison.Ordinal),
                 $"Local route context instruction should describe it as a candidate hint, got '{routeInstruction}'.");
@@ -2012,16 +2018,26 @@ internal static partial class Program
 
     private sealed class MockOpenAiServer : IDisposable
     {
-        private readonly HttpListener _listener = new();
+        private readonly HttpListener _listener;
         private readonly CancellationTokenSource _cts = new();
         private readonly Task _loop;
 
         public MockOpenAiServer()
         {
-            var port = FindFreePort();
-            BaseUrl = $"http://127.0.0.1:{port}/v1";
-            _listener.Prefixes.Add($"http://127.0.0.1:{port}/");
-            _listener.Start();
+            // A port released by TcpListener can still be reserved by HTTP.sys
+            // or taken concurrently before HttpListener registers the prefix.
+            for (var attempt = 0; ; attempt++)
+            {
+                var port = FindFreePort();
+                BaseUrl = $"http://127.0.0.1:{port}/v1";
+                _listener = new HttpListener();
+                _listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+                try { _listener.Start(); break; }
+                catch (HttpListenerException ex) when (attempt < 7 && ex.ErrorCode is 5 or 32 or 183 or 10048)
+                {
+                    _listener.Close();
+                }
+            }
             _loop = Task.Run(ServeAsync);
         }
 

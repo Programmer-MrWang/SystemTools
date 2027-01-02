@@ -71,6 +71,9 @@ internal static partial class Program
 
         await RunAsyncTest("Schedule patch validates rules and protects migrations, permissions and listener identity", TestSchedulePatchAsync);
         await RunAsyncTest("Schedule workbook round-trips both Excel formats and date boundaries", TestScheduleWorkbookAsync);
+        await RunAsyncTest("HTTP consent is bound to the exact base address and survives restart", TestEndpointPolicyAsync);
+        await RunAsyncTest("AI responses enforce byte, error, keepalive and deadline bounds", TestProtocolLimitsAsync);
+        await RunAsyncTest("Gateway terminal states, reasoning, refusals, NDJSON usage and fragmented tools", TestGatewayCompatibilityAsync);
         await RunAsyncTest("Profile changes defer only autosave, preserve references and roll back interrupted setters", TestProfileTransactionAsync);
         await RunAsyncTest("Immediate AI actions honor policy and credentials throughout approval", TestImmediateAuthorizationAsync);
         await RunAsyncTest("Scheduled actions require explicit administrator approval and typed previews", TestScheduledAuthorizationAsync);

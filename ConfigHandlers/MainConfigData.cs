@@ -536,8 +536,25 @@ public class MainConfigData : INotifyPropertyChanged
             value ??= string.Empty;
             if (string.Equals(value, _aiApiUrl, StringComparison.Ordinal)) return;
             _aiApiUrl = value;
+            ApprovedHttpEndpoint = null;
             OnPropertyChanged();
+            OnPropertyChanged(nameof(AiHttpConfirmationRequired));
         }
+    }
+
+    [JsonInclude, JsonPropertyName("approvedHttpEndpoint"), JsonPropertyOrder(20)]
+    internal string? ApprovedHttpEndpoint { get; private set; }
+
+    [JsonIgnore]
+    public bool AiHttpConfirmationRequired => AiEndpoint.NeedsConsent(AiApiUrl, ApprovedHttpEndpoint);
+
+    internal bool ConfirmHttpEndpoint(Uri shown)
+    {
+        if (!AiEndpoint.IsRemoteHttp(shown) || shown.AbsoluteUri != AiEndpoint.NormalizeBaseApiUri(AiApiUrl).AbsoluteUri)
+            return false;
+        ApprovedHttpEndpoint = shown.AbsoluteUri;
+        OnPropertyChanged(nameof(AiHttpConfirmationRequired));
+        return true;
     }
 
     string _aiModel = string.Empty;

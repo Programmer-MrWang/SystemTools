@@ -12,6 +12,7 @@ using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using SystemTools.ConfigHandlers;
+using SystemTools.Shared;
 
 namespace SystemTools.Services;
 
@@ -20,8 +21,13 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
     private const string NativeAttachmentCapabilityHint =
         " 若请求包含图片或 PDF，请检查所选模型和兼容端点是否支持相应多模态内容。";
 
+    private const int ControlLimit = 2 * 1024 * 1024;
+    private const int CompletionLimit = 16 * 1024 * 1024;
+    private const int ErrorLimit = 256 * 1024;
+    private const int MaxEmptyEvents = 512;
+    private readonly TimeSpan _streamingTotalTimeout;
     private static readonly TimeSpan DefaultModelsRequestTimeout = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan DefaultConnectionTestTimeout = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan DefaultConnectionTestTimeout = TimeSpan.FromSeconds(90);
     private static readonly TimeSpan DefaultNonStreamingRequestTimeout = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan DefaultStreamingHeadersTimeout = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan DefaultStreamingReadIdleTimeout = TimeSpan.FromSeconds(90);
@@ -37,7 +43,12 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
     private readonly TimeSpan _nonStreamingRequestTimeout;
     private readonly TimeSpan _streamingHeadersTimeout;
     private readonly TimeSpan _streamingReadIdleTimeout;
-    private readonly HttpClient _httpClient = new()
+    private readonly HttpClient _httpClient = new(new SocketsHttpHandler
+    {
+        ConnectTimeout = TimeSpan.FromSeconds(15),
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        AllowAutoRedirect = false
+    })
     {
         Timeout = Timeout.InfiniteTimeSpan
     };
@@ -52,9 +63,11 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
         TimeSpan? modelsRequestTimeout = null,
         TimeSpan? nonStreamingRequestTimeout = null,
         TimeSpan? streamingHeadersTimeout = null,
-        TimeSpan? streamingReadIdleTimeout = null)
+        TimeSpan? streamingReadIdleTimeout = null,
+        TimeSpan? streamingTotalTimeout = null)
     {
         _configHandler = configHandler;
+        _streamingTotalTimeout = streamingTotalTimeout ?? TimeSpan.FromMinutes(15);
         _modelsRequestTimeout = modelsRequestTimeout ?? DefaultModelsRequestTimeout;
         _nonStreamingRequestTimeout = nonStreamingRequestTimeout ?? DefaultNonStreamingRequestTimeout;
         _streamingHeadersTimeout = streamingHeadersTimeout ?? DefaultStreamingHeadersTimeout;
@@ -74,7 +87,7 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
             cancellationToken,
             "获取模型列表超时，请检查 API 地址和网络连接。");
         var responseBody = await ReadAsStringWithTimeoutAsync(
-            response.Content,
+            response,
             timeoutCts,
             cancellationToken,
             "读取模型列表响应超时。");
@@ -96,7 +109,7 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
         }
 
         return result.Data
-            .Select(x => x.Id?.Trim())
+            .Select(x => x?.Id?.Trim())
             .Where(x => !string.IsNullOrWhiteSpace(x))
             .Select(x => x!)
             .Distinct(StringComparer.Ordinal)
@@ -124,9 +137,9 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
             request,
             timeoutCts,
             cancellationToken,
-            "连接测试超时（20 秒），请检查 API 地址、网络或代理设置。");
+            "连接测试超时（90 秒），请检查 API 地址、网络或代理设置。");
         var responseBody = await ReadAsStringWithTimeoutAsync(
-            response.Content,
+            response,
             timeoutCts,
             cancellationToken,
             "读取连接测试响应超时。");
@@ -187,10 +200,10 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
             cancellationToken,
             "等待 AI 服务响应超时，请稍后重试。");
         var responseBody = await ReadAsStringWithTimeoutAsync(
-            response.Content,
+            response,
             timeoutCts,
             cancellationToken,
-            "读取 AI 服务响应超时，请稍后重试。");
+            "读取 AI 服务响应超时，请稍后重试。", CompletionLimit);
         EnsureSuccess(response, responseBody, ContainsNativeAttachments(messages));
 
         return ParseChatCompletionResponse(responseBody, selectedModel);
@@ -213,7 +226,7 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
 
         var choice = result?.Choices?.FirstOrDefault();
         var message = choice?.Message;
-        if (message?.ToolCalls?.Any(x => !string.Equals(x.Type, "function", StringComparison.Ordinal) ||
+        if (message?.ToolCalls?.Any(x => x == null || !string.Equals(x.Type, "function", StringComparison.Ordinal) ||
                                         string.IsNullOrWhiteSpace(x.Id) ||
                                         string.IsNullOrWhiteSpace(x.Function?.Name)) == true)
         {
@@ -245,7 +258,8 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
             messageContent = $"AI 拒绝了该请求：{message.Refusal}";
         }
 
-        var hasReasoning = !string.IsNullOrWhiteSpace(message?.ReasoningContent) ||
+        var hasReasoning = HasReasoningBlock(message?.Content as JsonElement?) ||
+                           !string.IsNullOrWhiteSpace(message?.ReasoningContent) ||
                            !string.IsNullOrWhiteSpace(message?.Reasoning);
         if (string.IsNullOrEmpty(messageContent) && toolCalls.Length == 0)
         {
@@ -259,7 +273,7 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
             result?.Model ?? selectedModel,
             messageContent ?? string.Empty,
             toolCalls,
-            choice?.FinishReason);
+            choice?.FinishReason?.Trim().ToLowerInvariant());
     }
 
     public async IAsyncEnumerable<string> StreamChatCompletionAsync(
@@ -328,15 +342,20 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
         if (!response.IsSuccessStatusCode)
         {
             var errorBody = await ReadAsStringWithTimeoutAsync(
-                response.Content,
+                response,
                 headerTimeoutCts,
                 cancellationToken,
                 "读取 AI 错误响应超时。");
             EnsureSuccess(response, errorBody, hasNativeAttachments);
         }
 
+        if (response.Content.Headers.ContentLength > CompletionLimit)
+            throw new InvalidDataException("AI 流式响应超过 16 MiB，已停止读取。");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(_streamingTotalTimeout);
         await using var responseStream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        using var reader = new StreamReader(responseStream);
+        using var reader = new StreamReader(new LimitedResponseStream(responseStream, CompletionLimit));
+        var emptyEvents = 0;
         var receivedDataEvent = false;
         var receivedDoneEvent = false;
         var hasReasoning = false;
@@ -345,11 +364,19 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
         var content = new StringBuilder();
         var nonSseResponse = new StringBuilder();
         var toolCallBuilders = new Dictionary<int, StreamingToolCallBuilder>();
+        var lastToolSlot = 0;
         string? finishReason = null;
 
-        while (await ReadLineWithIdleTimeoutAsync(reader, _streamingReadIdleTimeout, cancellationToken) is { } line)
+        while (await ReadLineWithIdleTimeoutAsync(reader, _streamingReadIdleTimeout, deadline.Token, cancellationToken) is { } line)
         {
             var eventLine = line.TrimStart();
+            if (eventLine.Length == 0 || eventLine.StartsWith(':') ||
+                eventLine.Equals("data:", StringComparison.OrdinalIgnoreCase))
+            {
+                if (++emptyEvents > MaxEmptyEvents) throw new TimeoutException("AI 服务持续返回空消息，已停止等待。");
+                continue;
+            }
+            emptyEvents = 0;
             if (!eventLine.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
             {
                 if (!receivedDataEvent)
@@ -373,7 +400,7 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
                 break;
             }
 
-            if (TryGetStreamErrorMessage(eventData) is { Length: > 0 } streamError)
+            if (TryGetErrorMessage(eventData) is { Length: > 0 } streamError)
             {
                 var capabilityHint = hasNativeAttachments
                     ? NativeAttachmentCapabilityHint
@@ -407,7 +434,7 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
             var reasoningDelta = !string.IsNullOrEmpty(choice?.Delta?.ReasoningContent)
                 ? choice.Delta.ReasoningContent
                 : choice?.Delta?.Reasoning;
-            if (!string.IsNullOrEmpty(reasoningDelta))
+            if (!string.IsNullOrEmpty(reasoningDelta) || HasReasoningBlock(choice?.Delta?.Content))
             {
                 hasReasoning = true;
                 yield return new AiChatStreamUpdate(string.Empty, IsReasoning: true);
@@ -429,14 +456,14 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
 
             foreach (var toolCallDelta in choice?.Delta?.ToolCalls ?? [])
             {
-                AccumulateToolCallDelta(toolCallBuilders, toolCallDelta);
+                AccumulateToolCallDelta(toolCallBuilders, toolCallDelta, ref lastToolSlot);
             }
         }
 
         if (!receivedDataEvent)
         {
             var responseBody = nonSseResponse.ToString().Trim();
-            if (TryGetStreamErrorMessage(responseBody) is { Length: > 0 } responseError)
+            if (TryGetErrorMessage(responseBody) is { Length: > 0 } responseError)
             {
                 var capabilityHint = hasNativeAttachments
                     ? NativeAttachmentCapabilityHint
@@ -498,22 +525,24 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
         var responseModel = selectedModel;
         var content = new StringBuilder();
         var toolCallBuilders = new Dictionary<int, StreamingToolCallBuilder>();
+        var lastToolSlot = 0;
         string? finishReason = null;
         var receivedChunk = false;
         var receivedDoneEvent = false;
         var hasReasoning = false;
 
-        var lines = NormalizeJsonResponseBody(responseBody)
-            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        foreach (var line in lines)
+        using var lines = new StringReader(NormalizeJsonResponseBody(responseBody));
+        while (lines.ReadLine() is { } raw)
         {
+            var line = raw.Trim();
+            if (line.Length == 0) continue;
             if (string.Equals(line, "[DONE]", StringComparison.Ordinal))
             {
                 receivedDoneEvent = true;
                 continue;
             }
 
-            if (TryGetStreamErrorMessage(line) is { Length: > 0 } streamError)
+            if (TryGetErrorMessage(line) is { Length: > 0 } streamError)
             {
                 var capabilityHint = hasNativeAttachments
                     ? NativeAttachmentCapabilityHint
@@ -531,6 +560,8 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
                 return false;
             }
 
+            if (receivedChunk && chunk?.Choices is { Length: 0 } &&
+                chunk.Usage is { ValueKind: JsonValueKind.Object }) continue;
             var choice = chunk?.Choices?.FirstOrDefault();
             if (choice is null ||
                 (choice.Delta is null &&
@@ -553,7 +584,7 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
             UpdateFinishReason(ref finishReason, choice.FinishReason);
 
             if (!string.IsNullOrEmpty(choice.Delta?.ReasoningContent) ||
-                !string.IsNullOrEmpty(choice.Delta?.Reasoning))
+                !string.IsNullOrEmpty(choice.Delta?.Reasoning) || HasReasoningBlock(choice.Delta?.Content))
             {
                 hasReasoning = true;
             }
@@ -571,7 +602,7 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
 
             foreach (var toolCallDelta in choice.Delta?.ToolCalls ?? [])
             {
-                AccumulateToolCallDelta(toolCallBuilders, toolCallDelta);
+                AccumulateToolCallDelta(toolCallBuilders, toolCallDelta, ref lastToolSlot);
             }
         }
 
@@ -637,7 +668,8 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
     }
 
     internal static bool IsIncompleteFinishReason(string? reason) => reason?.Trim().ToLowerInvariant() is
-        "length" or "max_tokens" or "content_filter" or "error" or "recitation" or "cancelled" or "canceled";
+        "length" or "max_tokens" or "content_filter" or "error" or "recitation" or "cancelled" or "canceled" or
+        "safety" or "malformed_function_call" or "blocked" or "prohibited_content";
 
     private static void UpdateFinishReason(ref string? current, string? incoming)
     {
@@ -647,23 +679,18 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
             return;
         }
 
-        if (string.Equals(current, "tool_calls", StringComparison.Ordinal) &&
+        if (current is "tool_calls" or "function_call" &&
             !IsIncompleteFinishReason(incoming))
         {
             return;
         }
 
-        current = incoming;
+        current = incoming.Trim().ToLowerInvariant();
     }
 
     private static void EnsureValidToolCallFinishReason(string? finishReason, bool receivedDoneEvent)
     {
-        if (string.Equals(finishReason, "tool_calls", StringComparison.Ordinal) ||
-            string.Equals(finishReason, "function_call", StringComparison.Ordinal) ||
-            string.Equals(finishReason, "stop", StringComparison.Ordinal))
-        {
-            return;
-        }
+        if (finishReason?.Trim().ToLowerInvariant() is "tool_calls" or "function_call" or "stop") return;
 
         if (receivedDoneEvent && string.IsNullOrWhiteSpace(finishReason))
         {
@@ -682,9 +709,10 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
 
     private static void AccumulateToolCallDelta(
         IDictionary<int, StreamingToolCallBuilder> builders,
-        ToolCallDelta toolCallDelta)
+        ToolCallDelta toolCallDelta,
+        ref int lastToolSlot)
     {
-        if (toolCallDelta.Index is < 0)
+        if (toolCallDelta == null || toolCallDelta.Index is < 0 or > 65535)
         {
             throw new InvalidDataException("AI 流式接口返回了缺少有效 index 的工具调用分片。");
         }
@@ -704,16 +732,18 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
         }
         else
         {
-            slotIndex = builders.Count == 0 ? 0 : builders.Keys.Max();
+            slotIndex = lastToolSlot;
         }
 
         if (!builders.TryGetValue(slotIndex, out var builder))
         {
+            if (builders.Count >= 128) throw new InvalidDataException("AI 返回了过多的工具调用。");
             builder = new StreamingToolCallBuilder();
             builders.Add(slotIndex, builder);
         }
 
         builder.Add(toolCallDelta);
+        lastToolSlot = slotIndex;
     }
 
     private async Task<HttpResponseMessage> SendWithTimeoutAsync(
@@ -737,14 +767,21 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
     }
 
     private static async Task<string> ReadAsStringWithTimeoutAsync(
-        HttpContent content,
+        HttpResponseMessage response,
         CancellationTokenSource timeoutCts,
         CancellationToken callerCancellationToken,
-        string timeoutMessage)
+        string timeoutMessage,
+        int limit = ControlLimit)
     {
         try
         {
-            return await content.ReadAsStringAsync(timeoutCts.Token);
+            var error = !response.IsSuccessStatusCode;
+            if (error) limit = ErrorLimit;
+            if (!error && response.Content.Headers.ContentLength > limit)
+                throw new InvalidDataException($"AI 响应超过 {limit / 1024} KiB，已停止读取。");
+            await using var input = await response.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
+            using var reader = new StreamReader(new LimitedResponseStream(input, limit, truncate: error));
+            return await reader.ReadToEndAsync(timeoutCts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException ex)
             when (!callerCancellationToken.IsCancellationRequested && timeoutCts.IsCancellationRequested)
@@ -756,18 +793,22 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
     private static async Task<string?> ReadLineWithIdleTimeoutAsync(
         StreamReader reader,
         TimeSpan idleTimeout,
+        CancellationToken deadline,
         CancellationToken callerCancellationToken)
     {
-        using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(callerCancellationToken);
+        using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(deadline);
         idleCts.CancelAfter(idleTimeout);
         try
         {
-            return await reader.ReadLineAsync(idleCts.Token);
+            idleCts.Token.ThrowIfCancellationRequested();
+            return await reader.ReadLineAsync(idleCts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException ex)
             when (!callerCancellationToken.IsCancellationRequested && idleCts.IsCancellationRequested)
         {
-            throw new TimeoutException("AI 流式响应长时间无数据返回，已中断连接。", ex);
+            throw new TimeoutException(deadline.IsCancellationRequested
+                ? "AI 流式响应超过总时限，已停止等待。"
+                : "AI 流式响应长时间无数据返回，已中断连接。", ex);
         }
     }
 
@@ -1021,6 +1062,12 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
         };
     }
 
+    private static bool HasReasoningBlock(JsonElement? content) =>
+        content is { ValueKind: JsonValueKind.Array } value && value.EnumerateArray().Any(item =>
+            item.ValueKind == JsonValueKind.Object &&
+            item.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String &&
+            type.GetString()?.ToLowerInvariant() is "thinking" or "reasoning");
+
     private static string? ExtractTextFromJsonElement(JsonElement? content)
     {
         if (content is null)
@@ -1048,14 +1095,21 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
 
                     var partType = item.TryGetProperty("type", out var typeProp) &&
                                    typeProp.ValueKind == JsonValueKind.String
-                        ? typeProp.GetString()
+                        ? typeProp.GetString()?.ToLowerInvariant()
                         : null;
                     if (partType is "thinking" or "reasoning")
                     {
                         continue;
                     }
 
-                    if ((partType is null || string.Equals(partType, "text", StringComparison.OrdinalIgnoreCase)) &&
+                    if (partType == "refusal" && item.TryGetProperty("refusal", out var refusal) &&
+                        refusal.ValueKind == JsonValueKind.String)
+                    {
+                        builder.Append(refusal.GetString());
+                        continue;
+                    }
+
+                    if (partType is null or "text" or "output_text" or "refusal" &&
                         item.TryGetProperty("text", out var textProp) &&
                         textProp.ValueKind == JsonValueKind.String)
                     {
@@ -1094,40 +1148,17 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
         return request;
     }
 
-    internal static Uri NormalizeBaseApiUri(string configuredUrl)
+    internal static Uri NormalizeBaseApiUri(string configuredUrl) => AiEndpoint.NormalizeBaseApiUri(configuredUrl);
+
+    internal Uri BuildEndpoint(string relativePath)
     {
-        var trimmed = (configuredUrl ?? string.Empty).Trim();
-        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var baseUri) ||
-            (baseUri.Scheme != Uri.UriSchemeHttp && baseUri.Scheme != Uri.UriSchemeHttps))
-        {
-            throw new InvalidOperationException("API 请求地址必须是有效的 HTTP 或 HTTPS 绝对地址。");
-        }
-
-        if (!string.IsNullOrEmpty(baseUri.Query) || !string.IsNullOrEmpty(baseUri.Fragment))
-        {
-            throw new InvalidOperationException("API 请求地址不能包含查询参数或片段。");
-        }
-
-        var path = baseUri.AbsolutePath.TrimEnd('/');
-        if (path.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
-        {
-            path = path[..^"/chat/completions".Length].TrimEnd('/');
-        }
-        else if (path.EndsWith("/models", StringComparison.OrdinalIgnoreCase))
-        {
-            path = path[..^"/models".Length].TrimEnd('/');
-        }
-
-        var builder = new UriBuilder(baseUri)
-        {
-            Path = string.IsNullOrEmpty(path) ? "/" : path + "/"
-        };
-        return builder.Uri;
-    }
-
-    private Uri BuildEndpoint(string relativePath)
-    {
-        return new Uri(NormalizeBaseApiUri(_configHandler.Data.AiApiUrl), relativePath);
+        var data = _configHandler.Data;
+        if (data.IsAiApiKeyUnavailable)
+            throw new InvalidOperationException("当前 Windows 账户无法读取 API Key，请在主设置中重新填写。");
+        var endpoint = NormalizeBaseApiUri(data.AiApiUrl);
+        if (AiEndpoint.IsRemoteHttp(endpoint) && endpoint.AbsoluteUri != data.ApprovedHttpEndpoint)
+            throw new InvalidOperationException("远程 HTTP 地址会明文传输密钥和对话，请先在主设置确认该地址的风险。");
+        return new Uri(endpoint, relativePath);
     }
 
     private static void EnsureSuccess(
@@ -1135,12 +1166,8 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
         string responseBody,
         bool hasNativeAttachments = false)
     {
-        if (response.IsSuccessStatusCode)
-        {
-            return;
-        }
-
-        var message = TryGetErrorMessage(responseBody);
+        var message = TryGetErrorMessage(NormalizeJsonResponseBody(responseBody));
+        if (response.IsSuccessStatusCode && message == null) return;
         if (string.IsNullOrWhiteSpace(message))
         {
             message = string.IsNullOrWhiteSpace(responseBody)
@@ -1153,76 +1180,34 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
             : string.Empty;
 
         throw new HttpRequestException(
-            $"AI 服务请求失败（{(int)response.StatusCode} {response.StatusCode}）：{message}{capabilityHint}",
+            $"AI 服务请求失败（{(int)response.StatusCode} {response.StatusCode}）：{ShortError(message)}{capabilityHint}",
             null,
             response.StatusCode);
     }
 
-    private static string? TryGetErrorMessage(string responseBody)
+    private static string ShortError(string? value)
     {
-        if (string.IsNullOrWhiteSpace(responseBody))
-        {
-            return null;
-        }
-
-        try
-        {
-            using var document = JsonDocument.Parse(responseBody);
-            if (document.RootElement.ValueKind != JsonValueKind.Object ||
-                !document.RootElement.TryGetProperty("error", out var error))
-            {
-                return null;
-            }
-
-            if (error.ValueKind == JsonValueKind.String)
-            {
-                return error.GetString();
-            }
-
-            if (error.ValueKind == JsonValueKind.Object &&
-                error.TryGetProperty("message", out var message) &&
-                message.ValueKind == JsonValueKind.String)
-            {
-                return message.GetString();
-            }
-        }
-        catch (JsonException)
-        {
-            // Non-JSON error bodies are handled by the caller.
-        }
-
-        return null;
+        var text = value?.Trim() ?? string.Empty;
+        return text.Length <= 500 ? text : text[..499] + "…";
     }
 
-    private static string? TryGetStreamErrorMessage(string eventData)
+    private static string? TryGetErrorMessage(string text)
     {
+        if (string.IsNullOrWhiteSpace(text)) return null;
         try
         {
-            using var document = JsonDocument.Parse(eventData);
+            using var document = JsonDocument.Parse(text);
             if (document.RootElement.ValueKind != JsonValueKind.Object ||
-                !document.RootElement.TryGetProperty("error", out var error))
-            {
-                return null;
-            }
-
+                !document.RootElement.TryGetProperty("error", out var error) ||
+                error.ValueKind is JsonValueKind.Null or JsonValueKind.False) return null;
             if (error.ValueKind == JsonValueKind.String)
-            {
-                return error.GetString();
-            }
-
+                return ShortError(error.GetString());
             if (error.ValueKind == JsonValueKind.Object &&
-                error.TryGetProperty("message", out var message) &&
-                message.ValueKind == JsonValueKind.String)
-            {
-                return message.GetString();
-            }
-
-            return error.GetRawText();
+                error.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String)
+                return ShortError(message.GetString());
+            return ShortError(error.GetRawText());
         }
-        catch (JsonException)
-        {
-            return null;
-        }
+        catch (JsonException) { return null; }
     }
 
     private sealed class ModelsResponse
@@ -1397,6 +1382,9 @@ public sealed class OpenAiCompatibleService : IOpenAiCompatibleService, IDisposa
 
         [JsonPropertyName("choices")]
         public ChatChunkChoice[]? Choices { get; init; }
+
+        [JsonPropertyName("usage")]
+        public JsonElement? Usage { get; init; }
 
     }
 

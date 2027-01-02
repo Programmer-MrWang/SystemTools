@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -61,7 +62,8 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
 
     private bool _isAuthProviderMutationInProgress;
     private bool _isEventsAttached;
-    private bool _hasBeenAttachedOnce;
+    private CancellationTokenSource? _aiRequest;
+    private FAContentDialog? _activeAiDialog;
     private int _suppressRestartPromptDepth;
 
     public SystemToolsSettingsViewModel ViewModel { get; }
@@ -72,22 +74,15 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
         AttachEventListeners();
         ViewModel.ActivateVoskWorkerUpdateSync();
 
-        if (_hasBeenAttachedOnce)
-        {
-            UpdateDownloadButtonStates();
-            if (!string.IsNullOrWhiteSpace(Config.AiModel) &&
-                !AvailableAiModels.Contains(Config.AiModel))
-            {
-                AvailableAiModels.Add(Config.AiModel);
-            }
-        }
-
-        _hasBeenAttachedOnce = true;
+        UpdateDownloadButtonStates();
+        if (!string.IsNullOrWhiteSpace(Config.AiModel) && !AvailableAiModels.Contains(Config.AiModel))
+            AvailableAiModels.Add(Config.AiModel);
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         DetachEventListeners();
+        CancelAiRequest();
         ViewModel.DeactivateVoskWorkerUpdateSync();
         ViewModel.IsFeatureDrawerOpen = false;
         ViewModel.FeatureDrawerContent = null;
@@ -146,38 +141,33 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
     }
 
 
-    private void OnFloatingFeatureToggleClick(object? sender, RoutedEventArgs e)
+    private void CancelAiRequest()
     {
-        RequestRestart();
+        _aiRequest?.Cancel();
+        try { _activeAiDialog?.Hide(); }
+        catch (InvalidOperationException) { }
     }
 
     private async void AiServiceToggle_OnClick(object? sender, RoutedEventArgs e)
     {
-        if (sender is not ToggleSwitch toggleSwitch)
+        if (sender is not ToggleSwitch toggle) return;
+        toggle.IsEnabled = false;
+        try
         {
-            return;
-        }
-
-        if (toggleSwitch.IsChecked != true)
-        {
-            RunWithoutRestartPrompt(() => Config.EnableAiService = false);
+            var enabled = toggle.IsChecked == true;
+            if (!enabled) CancelAiRequest();
+            if (enabled && !await ShowAiServiceAgreementAsync()) return;
+            if (!_isEventsAttached) return;
+            RunWithoutRestartPrompt(() => Config.EnableAiService = enabled);
             GlobalConstants.MainConfig?.Save();
             RequestRestart();
-            return;
         }
-
-        toggleSwitch.IsEnabled = false;
-        var accepted = await ShowAiServiceAgreementAsync();
-        toggleSwitch.IsEnabled = true;
-        if (!accepted)
+        catch (Exception ex) { await ShowAiMessageAsync("无法更改 AI 服务设置", ex.Message); }
+        finally
         {
-            toggleSwitch.IsChecked = false;
-            return;
+            toggle.SetCurrentValue(ToggleSwitch.IsCheckedProperty, Config.EnableAiService);
+            toggle.ClearValue(IsEnabledProperty);
         }
-
-        RunWithoutRestartPrompt(() => Config.EnableAiService = true);
-        GlobalConstants.MainConfig?.Save();
-        RequestRestart();
     }
 
     private async void VoiceWakeAiToggle_OnClick(object? sender, RoutedEventArgs e)
@@ -321,103 +311,129 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
         agreementCheckBox.IsCheckedChanged += (_, _) =>
             dialog.IsPrimaryButtonEnabled = agreementCheckBox.IsChecked == true;
 
-        return await dialog.ShowAsync(TopLevel.GetTopLevel(this)) == FAContentDialogResult.Primary;
+        return await ShowOwnedAiDialogAsync(dialog);
     }
 
-    private async void GetAiModelsButton_OnClick(object? sender, RoutedEventArgs e)
+    private async void HttpConsent_OnClick(object? sender, RoutedEventArgs e)
     {
-        if (sender is not Button button)
-        {
-            return;
-        }
-
-        var originalContent = button.Content;
-        button.IsEnabled = false;
-        button.Content = "正在获取...";
-
-        try
-        {
-            var service = IAppHost.GetService<IOpenAiCompatibleService>();
-            var models = await service.GetModelsAsync();
-            if (models.Count == 0)
-            {
-                await ShowAiMessageAsync("未找到模型", "供应商返回了空的模型列表。");
-                return;
-            }
-
-            var previousModel = Config.AiModel;
-            AvailableAiModels.Clear();
-            foreach (var model in models)
-            {
-                AvailableAiModels.Add(model);
-            }
-
-            Config.AiModel = models.Contains(previousModel, StringComparer.Ordinal)
-                ? previousModel
-                : models[0];
-            GlobalConstants.MainConfig?.Save();
-
-            await ShowAiMessageAsync("获取成功", $"已获取 {models.Count} 个可用模型。");
-        }
-        catch (Exception ex)
-        {
-            await ShowAiMessageAsync("获取模型失败", ex.Message);
-        }
-        finally
-        {
-            button.Content = originalContent;
-            button.IsEnabled = Config.EnableAiService;
-        }
+        if (_aiRequest != null) return;
+        try { await ConfirmHttpIfNeededAsync(); }
+        catch (Exception ex) { await ShowAiMessageAsync("无法确认请求地址", ex.Message); }
     }
 
-    private async void TestAiConnectionButton_OnClick(object? sender, RoutedEventArgs e)
+    private async Task<bool> ConfirmHttpIfNeededAsync()
     {
-        if (sender is not Button button)
-        {
-            return;
-        }
-
-        if (string.IsNullOrWhiteSpace(Config.AiModel))
-        {
-            await ShowAiMessageAsync("无法测试连接", "请先选择或手动输入模型 ID。");
-            return;
-        }
-
-        var originalContent = button.Content;
-        button.IsEnabled = false;
-        button.Content = "测试中...";
-
-        try
-        {
-            GlobalConstants.MainConfig?.Save();
-            var service = IAppHost.GetService<IOpenAiCompatibleService>();
-            var result = await service.TestConnectionAsync(Config.AiModel);
-            await ShowAiMessageAsync(
-                "连接成功",
-                $"模型：{result.Model}\n耗时：{result.ElapsedMilliseconds} ms\n回复预览：{result.ReplyPreview}");
-        }
-        catch (Exception ex)
-        {
-            await ShowAiMessageAsync("连接失败", ex.Message);
-        }
-        finally
-        {
-            button.Content = originalContent;
-            button.IsEnabled = Config.EnableAiService;
-        }
-    }
-
-    private static async Task ShowAiMessageAsync(string title, string message)
-    {
+        if (!Config.AiHttpConfirmationRequired) return true;
+        var shown = AiEndpoint.NormalizeBaseApiUri(Config.AiApiUrl);
         var dialog = new FAContentDialog
         {
+            Title = "允许向此地址发送未加密的请求？",
+            Content = new TextBlock
+            {
+                Text = $"{shown.AbsoluteUri}\n\n此地址使用明文 HTTP。网络中的其他人可能读取或改写 API Key、对话、课表档案和附件。建议改用 HTTPS。确认仅适用于当前地址。",
+                TextWrapping = Avalonia.Media.TextWrapping.Wrap, MaxWidth = 480
+            },
+            DefaultButton = FAContentDialogButton.Close,
+            CloseButtonText = "取消",
+            PrimaryButtonText = "我已了解风险，允许此地址"
+        };
+        if (!await ShowOwnedAiDialogAsync(dialog) || !_isEventsAttached || !Config.ConfirmHttpEndpoint(shown))
+            return false;
+        GlobalConstants.MainConfig?.Save();
+        return true;
+    }
+
+    private async void GetAiModelsButton_OnClick(object? sender, RoutedEventArgs e) =>
+        await RunAiRequestAsync(fetchModels: true);
+
+    private async void TestAiConnectionButton_OnClick(object? sender, RoutedEventArgs e) =>
+        await RunAiRequestAsync(fetchModels: false);
+
+    private async Task RunAiRequestAsync(bool fetchModels)
+    {
+        if (_aiRequest != null || _activeAiDialog != null || !_isEventsAttached || !Config.EnableAiService) return;
+        using var request = new CancellationTokenSource();
+        _aiRequest = request;
+        var button = fetchModels ? GetModelsButton : TestModelButton;
+        var label = button.Content;
+        GetModelsButton.IsEnabled = TestModelButton.IsEnabled = false;
+        try
+        {
+            if (!fetchModels && string.IsNullOrWhiteSpace(Config.AiModel))
+            {
+                await ShowAiMessageAsync("无法测试连接", "请先选择或手动输入模型 ID。");
+                return;
+            }
+            if (!await ConfirmHttpIfNeededAsync()) return;
+            request.Token.ThrowIfCancellationRequested();
+            var endpoint = Config.AiApiUrl;
+            var selected = Config.AiModel;
+            button.Content = fetchModels ? "正在获取…" : "测试中…";
+            var service = IAppHost.GetService<IOpenAiCompatibleService>();
+            if (fetchModels)
+            {
+                var models = await service.GetModelsAsync(request.Token);
+                if (request.IsCancellationRequested || !_isEventsAttached || endpoint != Config.AiApiUrl) return;
+                if (models.Count == 0)
+                {
+                    await ShowAiMessageAsync("未找到模型", "供应商返回了空的模型列表。");
+                    return;
+                }
+                var current = Config.AiModel;
+                AvailableAiModels.Clear();
+                foreach (var model in models) AvailableAiModels.Add(model);
+                Config.AiModel = current != selected || models.Contains(current, StringComparer.Ordinal) ? current : models[0];
+                GlobalConstants.MainConfig?.Save();
+                await ShowAiMessageAsync("获取成功", $"已获取 {models.Count} 个可用模型。");
+            }
+            else
+            {
+                GlobalConstants.MainConfig?.Save();
+                var result = await service.TestConnectionAsync(selected, request.Token);
+                if (request.IsCancellationRequested || !_isEventsAttached || endpoint != Config.AiApiUrl) return;
+                await ShowAiMessageAsync("连接成功",
+                    $"模型：{result.Model}\n耗时：{result.ElapsedMilliseconds} ms\n回复预览：{result.ReplyPreview}");
+            }
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (!request.IsCancellationRequested)
+                await ShowAiMessageAsync(fetchModels ? "获取模型失败" : "连接失败", ex.Message);
+        }
+        finally
+        {
+            button.Content = label;
+            GetModelsButton.ClearValue(IsEnabledProperty);
+            TestModelButton.ClearValue(IsEnabledProperty);
+            _aiRequest = null;
+        }
+    }
+
+    private Task<bool> ShowAiMessageAsync(string title, string message) =>
+        ShowOwnedAiDialogAsync(new FAContentDialog
+        {
             Title = title,
-            Content = message,
+            Content = new ScrollViewer
+            {
+                MaxHeight = 320,
+                Content = new TextBlock { Text = message, MaxWidth = 520, TextWrapping = Avalonia.Media.TextWrapping.Wrap }
+            },
             PrimaryButtonText = "确定",
             DefaultButton = FAContentDialogButton.Primary
-        };
+        });
 
-        await dialog.ShowAsync();
+    private async Task<bool> ShowOwnedAiDialogAsync(FAContentDialog dialog)
+    {
+        if (!_isEventsAttached || _activeAiDialog != null || TopLevel.GetTopLevel(this) is not { } owner) return false;
+        _activeAiDialog = dialog;
+        try { return await dialog.ShowAsync(owner) == FAContentDialogResult.Primary && _isEventsAttached; }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[SystemTools] 无法显示设置提示：{ex.GetType().Name}");
+            return false;
+        }
+        finally { _activeAiDialog = null; }
     }
 
     private async void OnFfmpegToggleClick(object? sender, RoutedEventArgs e)

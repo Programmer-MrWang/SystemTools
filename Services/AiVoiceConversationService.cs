@@ -1,3 +1,4 @@
+using SystemTools.Helpers;
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -1210,7 +1211,7 @@ public sealed class AiVoiceConversationService(
 
     private Task<bool> ConfirmProfileModificationAsync(ProfileModificationPreview preview)
     {
-        var operationText = string.Join(
+        var operationText = preview.ScheduledActionDetails + string.Join(
             Environment.NewLine + Environment.NewLine,
             preview.Operations.Select(operation =>
                 operation.Operation switch
@@ -1257,56 +1258,20 @@ public sealed class AiVoiceConversationService(
         string details,
         string warning)
     {
-        if (Dispatcher.UIThread.CheckAccess())
+        CancellationToken token;
+        lock (_syncRoot)
         {
-            return ShowToolConfirmationOnUiThreadAsync(
-                title,
-                summary,
-                details,
-                warning);
+            if (_conversationCancellation == null) return Task.FromResult(false);
+            token = _conversationCancellation.Token;
         }
-
-        var completion = new TaskCompletionSource<bool>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-        Dispatcher.UIThread.Post(async () =>
-        {
-            try
-            {
-                completion.SetResult(await ShowToolConfirmationOnUiThreadAsync(
-                    title,
-                    summary,
-                    details,
-                    warning));
-            }
-            catch (Exception ex)
-            {
-                completion.SetException(ex);
-            }
-        });
-        return completion.Task;
+        return AiUiOperation.RunAsync(linked =>
+            ShowToolConfirmationOnUiThreadAsync(title, summary, details, warning, linked), token);
     }
 
     private Task<bool> ShowToolConfirmationOnUiThreadAsync(
-        string title,
-        string summary,
-        string details,
-        string warning)
+        string title, string summary, string details, string warning, CancellationToken cancellationToken)
     {
-        if (_overlay is not { IsVisible: true } overlay)
-        {
-            return Task.FromResult(false);
-        }
-
-        CancellationToken cancellationToken;
-        lock (_syncRoot)
-        {
-            if (_conversationCancellation is null)
-            {
-                return Task.FromResult(false);
-            }
-
-            cancellationToken = _conversationCancellation.Token;
-        }
+        if (_overlay is not { IsVisible: true } overlay) return Task.FromResult(false);
 
         return overlay.RequestToolApprovalAsync(
             title,

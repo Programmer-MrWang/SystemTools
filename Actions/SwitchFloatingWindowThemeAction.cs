@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Threading.Tasks;
 using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Attributes;
@@ -15,7 +14,7 @@ namespace SystemTools.Actions;
 public class SwitchFloatingWindowThemeAction(ILogger<SwitchFloatingWindowThemeAction> logger) : ActionBase<SwitchFloatingWindowThemeSettings>
 {
     private readonly ILogger<SwitchFloatingWindowThemeAction> _logger = logger;
-    private static readonly ConcurrentDictionary<Guid, int> PreviousThemes = new();
+    private static readonly ActionSnapshots<int> PreviousThemes = new();
 
     protected override async Task OnInvoke()
     {
@@ -30,7 +29,7 @@ public class SwitchFloatingWindowThemeAction(ILogger<SwitchFloatingWindowThemeAc
             {
                 if (IsRevertable && config != null)
                 {
-                    PreviousThemes[ActionSet.Guid] = config.FloatingWindowTheme;
+                    PreviousThemes.Save(ActionSet, ActionItem, InterruptCancellationToken, config.FloatingWindowTheme);
                 }
 
                 service.SetWindowTheme(Settings.TargetTheme);
@@ -40,7 +39,7 @@ public class SwitchFloatingWindowThemeAction(ILogger<SwitchFloatingWindowThemeAc
             {
                 if (IsRevertable && config != null)
                 {
-                    PreviousThemes[ActionSet.Guid] = config.FloatingWindowTheme;
+                    PreviousThemes.Save(ActionSet, ActionItem, InterruptCancellationToken, config.FloatingWindowTheme);
                 }
 
                 service.ToggleWindowTheme();
@@ -64,7 +63,7 @@ public class SwitchFloatingWindowThemeAction(ILogger<SwitchFloatingWindowThemeAc
     {
         await base.OnRevert();
 
-        if (!PreviousThemes.TryRemove(ActionSet.Guid, out var previousTheme))
+        if (!PreviousThemes.TryTake(ActionSet, ActionItem, out var previousTheme))
         {
             _logger.LogInformation("未找到主题恢复快照，跳过悬浮窗主题恢复。ActionSet={ActionSetGuid}", ActionSet.Guid);
             return;

@@ -3,7 +3,6 @@ using ClassIsland.Core.Abstractions.Services;
 using ClassIsland.Core.Attributes;
 using Microsoft.Extensions.Logging;
 using System;
-using System.Collections.Concurrent;
 using System.Threading.Tasks;
 using SystemTools.Settings;
 using SystemTools.Services;
@@ -21,7 +20,7 @@ public class LoadTemporaryClassPlanAction(
     private readonly IProfileService _profileService = profileService;
     private readonly IExactTimeService _exactTimeService = exactTimeService;
 
-    private static readonly ConcurrentDictionary<Guid, TempClassPlanSnapshot> PreviousSnapshots = new();
+    private static readonly ActionSnapshots<TempClassPlanSnapshot> PreviousSnapshots = new();
 
     protected override async Task OnInvoke()
     {
@@ -39,9 +38,10 @@ public class LoadTemporaryClassPlanAction(
 
         if (IsRevertable)
         {
-            PreviousSnapshots[ActionSet.Guid] = new TempClassPlanSnapshot(
+            PreviousSnapshots.Save(ActionSet, ActionItem, InterruptCancellationToken, new TempClassPlanSnapshot(
+                _profileService.Profile.Id,
                 _profileService.Profile.TempClassPlanId,
-                _profileService.Profile.TempClassPlanSetupTime);
+                _profileService.Profile.TempClassPlanSetupTime));
         }
 
         _profileService.Profile.TempClassPlanId = classPlanId;
@@ -59,8 +59,10 @@ public class LoadTemporaryClassPlanAction(
     {
         await base.OnRevert();
 
-        if (PreviousSnapshots.TryRemove(ActionSet.Guid, out var snapshot))
+        if (PreviousSnapshots.TryTake(ActionSet, ActionItem, out var snapshot))
         {
+            if (snapshot.ProfileId != _profileService.Profile.Id ||
+                (snapshot.TempClassPlanId is { } old && !_profileService.Profile.ClassPlans.ContainsKey(old))) return;
             _profileService.Profile.TempClassPlanId = snapshot.TempClassPlanId;
             _profileService.Profile.TempClassPlanSetupTime = snapshot.TempClassPlanSetupTime;
             _profileService.SaveProfile();
@@ -68,10 +70,8 @@ public class LoadTemporaryClassPlanAction(
             return;
         }
 
-        _profileService.Profile.TempClassPlanId = null;
-        _profileService.SaveProfile();
-        _logger.LogInformation("未找到触发前状态，已清除临时课表。ActionSet={ActionSetGuid}", ActionSet.Guid);
+        _logger.LogDebug("当前行动项无需单独恢复临时课表。");
     }
 
-    private readonly record struct TempClassPlanSnapshot(Guid? TempClassPlanId, DateTime TempClassPlanSetupTime);
+    private readonly record struct TempClassPlanSnapshot(Guid ProfileId, Guid? TempClassPlanId, DateTime TempClassPlanSetupTime);
 }

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Threading.Tasks;
 using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Attributes;
@@ -17,8 +16,8 @@ public class SwitchSystemAccentColorAction(ILogger<SwitchSystemAccentColorAction
 {
     private readonly ILogger<SwitchSystemAccentColorAction> _logger = logger;
 
-    // 按行动集记录应用前的强调色状态，供恢复使用。
-    private static readonly ConcurrentDictionary<Guid, AccentColorSnapshot> Snapshots = new();
+    // 按行动项记录应用前的强调色状态，供恢复使用。
+    private static readonly ActionSnapshots<AccentColorSnapshot> Snapshots = new();
 
     protected override async Task OnInvoke()
     {
@@ -39,7 +38,7 @@ public class SwitchSystemAccentColorAction(ILogger<SwitchSystemAccentColorAction
         {
             if (IsRevertable)
             {
-                Snapshots[ActionSet.Guid] = WindowsAccentColor.Capture();
+                Snapshots.Save(ActionSet, ActionItem, InterruptCancellationToken, WindowsAccentColor.Capture());
             }
 
             WindowsAccentColor.Apply(color);
@@ -64,7 +63,7 @@ public class SwitchSystemAccentColorAction(ILogger<SwitchSystemAccentColorAction
     {
         await base.OnRevert();
 
-        if (!Snapshots.TryRemove(ActionSet.Guid, out var snapshot))
+        if (!Snapshots.TryTake(ActionSet, ActionItem, out var snapshot))
         {
             _logger.LogInformation("未找到系统强调色快照，跳过恢复。ActionSet={ActionSetGuid}", ActionSet.Guid);
             return;

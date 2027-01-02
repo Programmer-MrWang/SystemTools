@@ -45,8 +45,11 @@ public partial class LyricsDisplayComponent : ComponentBase<LyricsDisplaySetting
         get => _lyricsBitmap;
         set
         {
+            if (ReferenceEquals(_lyricsBitmap, value)) return;
+            var previous = _lyricsBitmap;
             _lyricsBitmap = value;
             OnPropertyChanged(nameof(LyricsBitmap));
+            if (previous != null) Dispatcher.UIThread.Post(previous.Dispose, DispatcherPriority.Background);
         }
     }
 
@@ -74,7 +77,8 @@ public partial class LyricsDisplayComponent : ComponentBase<LyricsDisplaySetting
 
     private void LyricsDisplayComponent_OnLoaded(object? sender, RoutedEventArgs e)
     {
-        _timer.Interval = TimeSpan.FromMilliseconds(Settings.RefreshRate);
+        Settings.PropertyChanged -= OnSettingsPropertyChanged;
+        _timer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(Settings.RefreshRate, 25, 1000));
         _timer.Start();
 
         UpdateBottomTimerState();
@@ -86,12 +90,15 @@ public partial class LyricsDisplayComponent : ComponentBase<LyricsDisplaySetting
         _timer.Stop();
         _bottomTimer.Stop();
         _isBottomTimerRunning = false;
-
+        _lyricsWindowHandle = IntPtr.Zero;
+        LyricsBitmap = null;
         Settings.PropertyChanged -= OnSettingsPropertyChanged;
     }
 
     private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(Settings.RefreshRate))
+            _timer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(Settings.RefreshRate, 25, 1000));
         if (e.PropertyName == nameof(Settings.KeepLyricsWindowBottom))
         {
             UpdateBottomTimerState();
@@ -183,8 +190,15 @@ public partial class LyricsDisplayComponent : ComponentBase<LyricsDisplaySetting
                 using (Graphics g = Graphics.FromImage(originalBmp))
                 {
                     IntPtr hdc = g.GetHdc();
-                    PInvoke.PrintWindow(new HWND(_targetWindowHandle), new HDC(hdc), (Windows.Win32.Storage.Xps.PRINT_WINDOW_FLAGS)0x2);
-                    g.ReleaseHdc(hdc);
+                    try
+                    {
+                        if (!PInvoke.PrintWindow(new HWND(_targetWindowHandle), new HDC(hdc), (Windows.Win32.Storage.Xps.PRINT_WINDOW_FLAGS)0x2))
+                        {
+                            LyricsBitmap = null;
+                            return;
+                        }
+                    }
+                    finally { g.ReleaseHdc(hdc); }
                 }
 
                 Rectangle cropArea;
@@ -207,11 +221,9 @@ public partial class LyricsDisplayComponent : ComponentBase<LyricsDisplaySetting
                 using (Bitmap croppedBmp = originalBmp.Clone(cropArea, PixelFormat.Format32bppArgb))
                 {
                     ProcessBlackPixels(croppedBmp);
-                    var oldBitmap = _lyricsBitmap;
-            LyricsBitmap = ConvertToAvaloniaBitmap(croppedBmp);
-            oldBitmap?.Dispose();
-            _originalWidth = croppedBmp.Width;
-            _originalHeight = croppedBmp.Height;
+                    _originalWidth = croppedBmp.Width;
+                    _originalHeight = croppedBmp.Height;
+                    LyricsBitmap = ConvertToAvaloniaBitmap(croppedBmp);
                 }
             }
 

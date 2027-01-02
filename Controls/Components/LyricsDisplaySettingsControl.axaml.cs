@@ -15,6 +15,8 @@ namespace SystemTools.Controls.Components;
 
 public partial class LyricsDisplaySettingsControl : ComponentBase<LyricsDisplaySettings>
 {
+    public bool IsExperimentalMode => GlobalConstants.MainConfig?.Data.EnableExperimentalFeatures == true;
+
     public LyricsDisplaySettingsControl()
     {
         InitializeComponent();

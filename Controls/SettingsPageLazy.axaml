@@ -11,7 +11,7 @@
                                       VerticalAlignment="Stretch"
                                       HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
                                       VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
-                    <ui:ProgressRing x:Name="PART_LoadingIndicator"
+                    <ui:ProgressRing x:Name="PART_LoadingIndicator" IsVisible="False" IsActive="False" IsHitTestVisible="False"
                                      Width="28"
                                      Height="28"
                                      Margin="8"

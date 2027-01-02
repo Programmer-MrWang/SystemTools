@@ -28,8 +28,8 @@ public partial class NetworkStatusComponent : ComponentBase<NetworkStatusSetting
     private readonly SemaphoreSlim _checkSemaphore = new(1, 1);
 
     private string _statusText = "--";
-    private IBrush _statusBrush = new SolidColorBrush(Colors.Gray);
-    private bool _autoModeForceHttpUntilRestart;
+    private IBrush _statusBrush = Brushes.Gray;
+    private long _nextIcmpProbe;
 
     public string StatusText
     {
@@ -77,7 +77,8 @@ public partial class NetworkStatusComponent : ComponentBase<NetworkStatusSetting
             return;
         }
 
-        _httpClient = new HttpClient
+        _nextIcmpProbe = 0;
+        _httpClient = new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2) })
         {
             Timeout = TimeSpan.FromSeconds(5)
         };
@@ -97,21 +98,25 @@ public partial class NetworkStatusComponent : ComponentBase<NetworkStatusSetting
         var httpClient = _httpClient;
         _loadCancellation = null;
         _httpClient = null;
-        cancellation?.Cancel();
-        httpClient?.Dispose();
-        cancellation?.Dispose();
+        if (cancellation != null)
+        {
+            cancellation.Cancel();
+            _ = DisposeAfterProbeAsync(httpClient, cancellation);
+        }
+    }
+
+    private async Task DisposeAfterProbeAsync(HttpClient? client, CancellationTokenSource cancellation)
+    {
+        await _checkSemaphore.WaitAsync().ConfigureAwait(false);
+        try { client?.Dispose(); cancellation.Dispose(); }
+        finally { _checkSemaphore.Release(); }
     }
 
     private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(Settings.DetectMode))
+        if (e.PropertyName is nameof(Settings.DetectMode) or nameof(Settings.PingUrl))
         {
-            _ = CheckNetworkStatusAsync();
-            return;
-        }
-
-        if (e.PropertyName == nameof(Settings.PingUrl))
-        {
+            _nextIcmpProbe = 0;
             _ = CheckNetworkStatusAsync();
         }
     }
@@ -158,7 +163,7 @@ public partial class NetworkStatusComponent : ComponentBase<NetworkStatusSetting
                     break;
                 case NetworkDetectMode.Auto:
                 default:
-                    if (!_autoModeForceHttpUntilRestart)
+                    if (Environment.TickCount64 >= _nextIcmpProbe)
                     {
                         var autoIcmpResult = await TryIcmpPingAsync(url, cancellationToken);
                         cancellationToken.ThrowIfCancellationRequested();
@@ -168,7 +173,7 @@ public partial class NetworkStatusComponent : ComponentBase<NetworkStatusSetting
                             break;
                         }
 
-                        _autoModeForceHttpUntilRestart = true;
+                        _nextIcmpProbe = Environment.TickCount64 + 60000;
                     }
 
                     delay = await TryHttpPingAsync(httpClient, url, cancellationToken);
@@ -220,17 +225,10 @@ public partial class NetworkStatusComponent : ComponentBase<NetworkStatusSetting
 
             if (reply.Status == IPStatus.Success)
             {
-                if (reply.RoundtripTime <= 0)
-                {
-                    return IcmpProbeResult.Fail("0ms");
-                }
-
                 return IcmpProbeResult.Ok(reply.RoundtripTime);
             }
 
-            return reply.Status == IPStatus.TimedOut
-                ? IcmpProbeResult.Fail("超时")
-                : IcmpProbeResult.Fail("超时");
+            return IcmpProbeResult.Fail(reply.Status == IPStatus.TimedOut ? "超时" : "不可达");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -282,17 +280,17 @@ public partial class NetworkStatusComponent : ComponentBase<NetworkStatusSetting
         StatusText = $"{delay}ms";
         StatusBrush = delay switch
         {
-            < 50 => new SolidColorBrush(Colors.LimeGreen),
-            < 100 => new SolidColorBrush(Colors.Green),
-            < 300 => new SolidColorBrush(Colors.Orange),
-            _ => new SolidColorBrush(Colors.Red)
+            < 50 => Brushes.LimeGreen,
+            < 100 => Brushes.Green,
+            < 300 => Brushes.Orange,
+            _ => Brushes.Red
         };
     }
 
     private void SetErrorStatus(string text)
     {
         StatusText = text;
-        StatusBrush = new SolidColorBrush(Colors.Red);
+        StatusBrush = Brushes.Red;
     }
 
     private sealed record IcmpProbeResult(bool Success, long Delay, string ErrorText)

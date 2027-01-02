@@ -71,7 +71,7 @@
                                                   IsChecked="{Binding ViewModel.Settings.ShowFloatingWindow, Mode=OneWay}"
                                                   IsEnabled="{Binding ViewModel.HasFloatingTriggerEntries}"
                                                   VerticalAlignment="Center"
-                                                  IsCheckedChanged="OnFloatingWindowVisibleToggleChanged" />
+                                                  Click="OnFloatingWindowVisibleToggleChanged" />
                                 </Grid>
 
 

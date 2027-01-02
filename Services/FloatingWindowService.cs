@@ -68,7 +68,6 @@ public class FloatingWindowService
     private Point _pointerDownPoint;
     private PixelPoint _dragStartScreenPoint;
     private PixelPoint _dragStartWindowPosition;
-    private PointerPressedEventArgs? _lastPressedArgs;
     private bool _isThemeSubscribed;
     private readonly Dictionary<string, double> _buttonWidthCache = new();
     // private int _lastButtonLayoutStyle = -1;
@@ -76,7 +75,31 @@ public class FloatingWindowService
     private bool _allowWindowClose;
     private bool _restoringFromMinimized;
     private bool _isStarted;
-    private bool _isStopped;
+    private volatile bool _isStopped;
+    private int _lifetime;
+    private FloatingWindowEntry[] _publishedEntries = [];
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static extern nint GetExtendedStyle(nint window, int index);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+    private static extern nint SetExtendedStyle(nint window, int index, nint value);
+
+    private static void ApplyToolWindowStyle(Window window)
+    {
+        if (!OperatingSystem.IsWindows() || window.TryGetPlatformHandle()?.Handle is not { } handle || handle == 0) return;
+        const int exStyle = -20;
+        const int noActivate = 0x08000000, toolWindow = 0x80;
+        var current = GetExtendedStyle(handle, exStyle);
+        SetExtendedStyle(handle, exStyle, current | noActivate | toolWindow);
+    }
+
+    private static bool PostToDispatcher(Action action)
+    {
+        if (Application.Current == null || Dispatcher.UIThread.CheckAccess()) return false;
+        Dispatcher.UIThread.Post(action);
+        return true;
+    }
     private bool _isTouchDeviceDetected;
     private bool _touchDragAllowed;
     private PixelPoint _touchDragStartScreenPoint;
@@ -134,12 +157,16 @@ public class FloatingWindowService
         _themeSampler = new FloatingWindowThemeSampler(backgroundCaptureService, UpdateAdaptiveBackgroundTheme);
     }
 
-    public IReadOnlyList<FloatingWindowEntry> Entries => _entries.Values.ToList();
+    public IReadOnlyList<FloatingWindowEntry> Entries =>
+        Application.Current == null || Dispatcher.UIThread.CheckAccess()
+            ? _entries.Values.ToArray()
+            : System.Threading.Volatile.Read(ref _publishedEntries);
 
     public FloatingWindowProfileManager ProfileManager => _profileManager;
 
     public void Start()
     {
+        if (PostToDispatcher(Start)) return;
         if (_isStarted)
         {
             return;
@@ -147,17 +174,14 @@ public class FloatingWindowService
 
         _isStarted = true;
         _isStopped = false;
+        var generation = ++_lifetime;
         Dispatcher.UIThread.Post(() =>
         {
-            if (_isStopped)
-            {
-                return;
-            }
+            if (_isStopped || generation != _lifetime) return;
 
             _profileManager.LoadProfile(_configHandler.Data.CurrentFloatingWindowProfile);
             EnsureWindow();
             EnsureLayerRecheckHooks();
-            EnsureGlobalInputHooks();
             SubscribeThemeChanged();
             _configHandler.Data.PropertyChanged += OnConfigPropertyChanged;
             RefreshRulesetStates();
@@ -170,6 +194,7 @@ public class FloatingWindowService
 
     public void Stop()
     {
+        if (PostToDispatcher(Stop)) return;
         if (!_isStarted)
         {
             return;
@@ -177,41 +202,40 @@ public class FloatingWindowService
 
         _isStarted = false;
         _isStopped = true;
-        Dispatcher.UIThread.Post(() =>
+        ++_lifetime;
+        if (_window != null)
         {
-            if (_window != null)
-            {
-                _allowWindowClose = true;
-                _window.Close();
-            }
+            _allowWindowClose = true;
+            _window.Close();
+        }
 
-            DiscardWindowState();
+        DiscardWindowState();
 
-            LayerRecheck50MsTimer.Stop();
-            LayerRecheck1MsTimer.Stop();
-            RemoveLayerRecheckHooks();
-            RemoveGlobalInputHooks();
-            UnsubscribeThemeChanged();
-            _configHandler.Data.PropertyChanged -= OnConfigPropertyChanged;
-            /*
-            _deferredButtonRefreshTimer.Stop();
-            StopLiquidGlassCapture();
-            */
-        });
+        LayerRecheck50MsTimer.Stop();
+        LayerRecheck1MsTimer.Stop();
+        RemoveLayerRecheckHooks();
+        RemoveGlobalInputHooks();
+        UnsubscribeThemeChanged();
+        _configHandler.Data.PropertyChanged -= OnConfigPropertyChanged;
+        /*
+        _deferredButtonRefreshTimer.Stop();
+        StopLiquidGlassCapture();
+        */
     }
 
     public void RegisterTrigger(FloatingWindowTrigger trigger)
     {
+        if (PostToDispatcher(() => RegisterTrigger(trigger))) return;
         // var isExistingTrigger = _entries.ContainsKey(trigger);
         _entries[trigger] = CreateEntry(trigger);
 
         PruneButtonWidthCache();
-        // NotifyEntriesChanged(isExistingTrigger);
         NotifyEntriesChanged();
     }
 
     public void EnsureUniqueButtonIds()
     {
+        if (PostToDispatcher(EnsureUniqueButtonIds)) return;
         var usedButtonIds = new HashSet<string>();
         var changed = false;
 
@@ -228,6 +252,7 @@ public class FloatingWindowService
             }
         }
 
+        System.Threading.Volatile.Write(ref _publishedEntries, _entries.Values.ToArray());
         if (changed)
         {
             PruneButtonWidthCache();
@@ -252,6 +277,7 @@ public class FloatingWindowService
 
     public void UnregisterTrigger(FloatingWindowTrigger trigger)
     {
+        if (PostToDispatcher(() => UnregisterTrigger(trigger))) return;
         if (_entries.Remove(trigger))
         {
             PruneButtonWidthCache();
@@ -261,10 +287,10 @@ public class FloatingWindowService
 
     public void UpdateWindowState()
     {
-        if (_isStopped) return;
+        if (_isStopped || !_isStarted) return;
         Dispatcher.UIThread.Post(() =>
         {
-            if (_isStopped) return;
+            if (_isStopped || !_isStarted) return;
             RefreshRulesetStates();
             ApplyVisibility();
             RefreshLayerRecheckMode();
@@ -276,11 +302,12 @@ public class FloatingWindowService
     // private void NotifyEntriesChanged(bool preserveGlassButtonAnimation = false)
     private void NotifyEntriesChanged()
     {
+        System.Threading.Volatile.Write(ref _publishedEntries, _entries.Values.ToArray());
         EntriesChanged?.Invoke(this, EventArgs.Empty);
-        if (_isStopped) return;
+        if (_isStopped || !_isStarted) return;
         Dispatcher.UIThread.Post(() =>
         {
-            if (_isStopped) return;
+            if (_isStopped || !_isStarted) return;
             RefreshRulesetStates();
             ApplyVisibility();
             RecheckWindowLayer();
@@ -376,6 +403,7 @@ public class FloatingWindowService
     /// <param name="theme">0=跟随 ClassIsland, 1=浅色, 2=深色, 3=自适应背景</param>
     public void SetWindowTheme(int theme)
     {
+        if (PostToDispatcher(() => SetWindowTheme(theme))) return;
         var normalized = theme is LightTheme or DarkTheme or AdaptiveBackgroundTheme
             ? theme
             : FollowClassIslandTheme;
@@ -393,6 +421,7 @@ public class FloatingWindowService
     /// </summary>
     public void ToggleWindowTheme()
     {
+        if (PostToDispatcher(ToggleWindowTheme)) return;
         var next = (_configHandler.Data.FloatingWindowTheme + 1) % 4;
         SetWindowTheme(next);
     }
@@ -454,6 +483,14 @@ public class FloatingWindowService
         _window.Loaded += OnWindowLoaded;
         _window.Opened += OnWindowOpened;
         _window.SizeChanged += OnWindowSizeChanged;
+        _window.PointerCaptureLost += (_, _) =>
+        {
+            if (_window == null || !_isDraggingWindow || _isStopped) return;
+            _dragInitiated = _pointerPressed = _touchDragAllowed = false;
+            EndWindowDragCapture();
+            _window.Position = ClampToVisibleScreen(_window.Position);
+            SavePosition(_window.Position);
+        };
         _window.AddHandler(InputElement.PointerPressedEvent, OnPointerPressed, RoutingStrategies.Tunnel, true);
         _window.AddHandler(InputElement.PointerMovedEvent, OnPointerMoved, RoutingStrategies.Tunnel, true);
         _window.AddHandler(InputElement.PointerReleasedEvent, OnPointerReleased, RoutingStrategies.Tunnel, true);
@@ -479,7 +516,9 @@ public class FloatingWindowService
             ApplyWindowAppearance();
         };
 
-        _window.Show();
+        _window.Position = new PixelPoint(_configHandler.Data.FloatingWindowPositionX, _configHandler.Data.FloatingWindowPositionY);
+        ApplyToolWindowStyle(_window);
+        ApplyWindowAppearance();
     }
 
     private void OnWindowSizeChanged(object? sender, SizeChangedEventArgs e)
@@ -522,11 +561,12 @@ public class FloatingWindowService
 
     private void OnWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
     {
-        if (_window == null || _restoringFromMinimized)
+        if (_window == null || _restoringFromMinimized || _isStopped)
         {
             return;
         }
 
+        if (e.Property == Visual.IsVisibleProperty) RefreshLayerRecheckMode();
         if (e.Property == Window.WindowStateProperty && _window.WindowState == WindowState.Minimized)
         {
             RestoreWindowFromMinimized();
@@ -594,14 +634,16 @@ public class FloatingWindowService
             return;
         }
 
-        // ApplyLiquidGlassAppearance();
+        ApplyToolWindowStyle(_window!);
         ApplyWindowAppearance();
-        // UpdateLiquidGlassCaptureLoop();
         UpdateAdaptiveThemeSampling();
     }
 
     private void OnConfigPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
+        if (_isStopped || PostToDispatcher(() => OnConfigPropertyChanged(sender, e))) return;
+        if (e.PropertyName is nameof(MainConfigData.ShowFloatingWindow) or nameof(MainConfigData.EnableFloatingWindowFeature))
+            ApplyVisibility();
         // if (e.PropertyName is nameof(MainConfigData.FloatingWindowTheme) or nameof(MainConfigData.FloatingWindowAppearanceStyle))
         if (e.PropertyName == nameof(MainConfigData.FloatingWindowTheme))
         {
@@ -715,6 +757,8 @@ public class FloatingWindowService
         var config = _configHandler.Data;
         bool light = IsLightTheme();
         _windowContainer.Background = CreateFallbackWindowBrush(light, Math.Clamp(config.FloatingWindowOpacity, 10, 100) / 100.0);
+        var gutter = config.FloatingWindowShadowEnabled ? 20 * Math.Clamp(config.FloatingWindowScale, 0.5, 2) : 0;
+        _windowContainer.Margin = new Thickness(gutter, gutter, gutter, gutter * 1.3);
         _windowContainer.BoxShadow = config.FloatingWindowShadowEnabled
             ? CreateFallbackShadow(light, Math.Clamp(config.FloatingWindowScale, 0.5, 2))
             : default;
@@ -829,16 +873,16 @@ public class FloatingWindowService
 
     private void ApplyVisibility()
     {
-        if (_isStopped) return;
+        if (_isStopped || !_isStarted) return;
         EnsureWindow();
         if (_window == null)
         {
             return;
         }
 
-        var profile = _profileManager.CurrentProfile;
-        var hasVisibleButtons = HasAnyVisibleButton();
-        var shouldShow = _configHandler.Data.ShowFloatingWindow && hasVisibleButtons && !_rulesetHidingWindow;
+        var shouldShow = _configHandler.Data.EnableFloatingWindowFeature && _configHandler.Data.ShowFloatingWindow &&
+                         !_rulesetHidingWindow && HasAnyVisibleButton();
+        if (shouldShow == _window.IsVisible) return;
 
         if (shouldShow)
         {
@@ -846,6 +890,8 @@ public class FloatingWindowService
             {
                 try
                 {
+                    RefreshWindowButtons();
+                    ApplyWindowAppearance();
                     _window.Show();
                 }
                 catch (InvalidOperationException)
@@ -879,7 +925,7 @@ public class FloatingWindowService
             }
         }
 
-        // UpdateLiquidGlassCaptureLoop();
+        RefreshLayerRecheckMode();
         UpdateAdaptiveThemeSampling();
     }
 
@@ -897,7 +943,6 @@ public class FloatingWindowService
         _pointerPressed = false;
         _dragInitiated = false;
         _isDraggingWindow = false;
-        _lastPressedArgs = null;
         _touchDragAllowed = false;
     }
 
@@ -1146,14 +1191,7 @@ public class FloatingWindowService
             .Select(x => x.ButtonId)
             .Distinct(StringComparer.Ordinal)
             .ToList();
-        var validButtonIdSet = validButtonIds.ToHashSet(StringComparer.Ordinal);
-
-        // 清理不存在的按钮ID
-        if (profile.PruneInvalidButtonIds(validButtonIdSet))
-        {
-            _profileManager.SaveProfile();
-        }
-
+        // Resolve against currently registered buttons without mutating saved layouts.
         var entriesById = _entries.Values
             .GroupBy(x => x.ButtonId, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
@@ -1226,7 +1264,6 @@ public class FloatingWindowService
         _pointerDownPoint = e.GetPosition(_window);
         _dragStartScreenPoint = _window.PointToScreen(_pointerDownPoint);
         _dragStartWindowPosition = _window.Position;
-        _lastPressedArgs = e;
     }
 
     private void OnPointerMoved(object? sender, PointerEventArgs e)
@@ -1272,22 +1309,11 @@ public class FloatingWindowService
             }
 
             _dragInitiated = true;
-            /*
-            if (!IsLiquidGlassRequested() &&
-                _configHandler.Data.FloatingWindowTheme != AdaptiveBackgroundTheme)
-            */
-            if (_configHandler.Data.FloatingWindowTheme != AdaptiveBackgroundTheme)
-            {
-                if (_lastPressedArgs != null)
-                {
-                    _window.BeginMoveDrag(_lastPressedArgs);
-                }
-
-                return;
-            }
-
+            // Capture the pointer in every theme. Native BeginMoveDrag may consume
+            // the release before Avalonia can persist the final position.
             e.Pointer.Capture(_window);
             BeginWindowDragCapture();
+            e.Handled = true;
         }
 
         if (_isDraggingWindow)
@@ -1313,7 +1339,6 @@ public class FloatingWindowService
         {
             _pointerPressed = false;
             _dragInitiated = false;
-            _lastPressedArgs = null;
             return;
         }
         */
@@ -1346,7 +1371,6 @@ public class FloatingWindowService
         _pointerPressed = false;
         var wasWindowDragging = _isDraggingWindow;
         _dragInitiated = false;
-        _lastPressedArgs = null;
         e.Pointer.Capture(null);
 
         if (wasWindowDragging)
@@ -1523,7 +1547,6 @@ public class FloatingWindowService
         EndWindowDragCapture();
         _pointerPressed = false;
         _dragInitiated = false;
-        _lastPressedArgs = null;
         _touchDragAllowed = false;
         Dispatcher.UIThread.Post(UpdateDragHandleVisibility);
     }
@@ -1574,6 +1597,16 @@ public class FloatingWindowService
             return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
         }
 
+        try
+        {
+            UpdateTouchFromHook(message, lParam);
+        }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex.Message); }
+        return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+    }
+
+    private void UpdateTouchFromHook(uint message, IntPtr lParam)
+    {
         var info = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
         var extra = unchecked((ulong)info.dwExtraInfo.ToInt64());
         var isTouchGenerated = (extra & MiWpSignatureMask) == MiWpSignature;
@@ -1587,8 +1620,6 @@ public class FloatingWindowService
         {
             SetTouchInputMode(false);
         }
-
-        return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -1659,12 +1690,8 @@ public class FloatingWindowService
             return position;
         }
 
-        var screen = screens.FirstOrDefault(s => s.WorkingArea.Contains(position))
-                     ?? _window.Screens?.Primary
-                     ?? screens[0];
-
-        var area = screen.WorkingArea;
         var size = GetWindowPixelSize();
+        var area = BestWorkArea(new PixelRect(position, size), screens.Select(screen => screen.WorkingArea));
         var width = size.Width;
         var height = size.Height;
 
@@ -1676,6 +1703,19 @@ public class FloatingWindowService
         return new PixelPoint(Math.Clamp(position.X, minX, maxX), Math.Clamp(position.Y, minY, maxY));
     }
 
+    internal static PixelRect BestWorkArea(PixelRect requested, IEnumerable<PixelRect> areas)
+    {
+        static long Overlap(PixelRect a, PixelRect b) =>
+            (long)Math.Max(0, Math.Min(a.Right, b.Right) - Math.Max(a.X, b.X)) *
+            Math.Max(0, Math.Min(a.Bottom, b.Bottom) - Math.Max(a.Y, b.Y));
+
+        var x = requested.X + requested.Width / 2d;
+        var y = requested.Y + requested.Height / 2d;
+        return areas.OrderByDescending(area => Overlap(area, requested))
+            .ThenBy(area => Math.Pow(Math.Clamp(x, area.X, area.Right) - x, 2) +
+                            Math.Pow(Math.Clamp(y, area.Y, area.Bottom) - y, 2)).First();
+    }
+
     private PixelSize GetWindowPixelSize()
     {
         if (_window == null)
@@ -1683,7 +1723,7 @@ public class FloatingWindowService
             return new PixelSize(1, 1);
         }
 
-        var scaling = Math.Max(0.1, _window.RenderScaling);
+        var scaling = double.IsFinite(_window.RenderScaling) && _window.RenderScaling > 0 ? _window.RenderScaling : 1;
         var dipSize = _window.ClientSize.Width > 0 && _window.ClientSize.Height > 0
             ? _window.ClientSize
             : new Size(_window.Bounds.Width, _window.Bounds.Height);
@@ -1787,6 +1827,16 @@ public class FloatingWindowService
 
     private void RefreshLayerRecheckMode()
     {
+        if (_isStopped || _window is not { IsVisible: true })
+        {
+            RemoveGlobalInputHooks();
+            RemoveForegroundHook();
+            RemoveReorderHook();
+            LayerRecheck50MsTimer.Stop();
+            LayerRecheck1MsTimer.Stop();
+            return;
+        }
+        EnsureGlobalInputHooks();
         var mode = _configHandler.Data.FloatingWindowLayerRecheckMode;
         var useReorderHook = mode == 0;
         var useForegroundHook = mode == 1;
@@ -1931,7 +1981,7 @@ public class FloatingWindowService
 
     private void RecheckWindowLayer()
     {
-        if (_window == null)
+        if (_isStopped || _window is not { IsVisible: true })
         {
             return;
         }
@@ -1961,11 +2011,13 @@ public class FloatingWindowService
 
     public void ToggleWindowLayer()
     {
+        if (PostToDispatcher(ToggleWindowLayer)) return;
         SetWindowLayer(_configHandler.Data.FloatingWindowLayer == 1 ? 0 : 1);
     }
 
     public void SetWindowLayer(int layer)
     {
+        if (PostToDispatcher(() => SetWindowLayer(layer))) return;
         _configHandler.Data.FloatingWindowLayer = layer == 1 ? 1 : 0;
         Dispatcher.UIThread.Post(() =>
         {
@@ -1980,6 +2032,7 @@ public class FloatingWindowService
 
     public void ToggleWindowProfile()
     {
+        if (PostToDispatcher(ToggleWindowProfile)) return;
         var names = _profileManager.GetProfileNames();
         if (names.Count <= 1)
         {
@@ -2008,12 +2061,13 @@ public class FloatingWindowService
 
     public void SwitchToProfile(string profileName)
     {
+        if (PostToDispatcher(() => SwitchToProfile(profileName))) return;
         if (!_profileManager.SwitchProfile(profileName))
         {
             return;
         }
 
-        _configHandler.Data.CurrentFloatingWindowProfile = profileName;
+        _configHandler.Data.CurrentFloatingWindowProfile = _profileManager.CurrentProfileName;
 
         Dispatcher.UIThread.Post(() =>
         {

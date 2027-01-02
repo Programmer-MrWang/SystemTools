@@ -57,6 +57,7 @@ public partial class Plugin : PluginBase
     private LegacyFaceDependencyCleanupResult _legacyFaceCleanupResult = new(false, 0, 0, false);
     private FaceCredentialCleanupResult _faceCredentialMigrationResult = FaceCredentialCleanupResult.None;
     private MediaPlaybackMonitorService? _mediaPlaybackMonitor;
+    private bool _stopping;
 
     public override void Initialize(HostBuilderContext context, IServiceCollection services)
     {
@@ -597,17 +598,22 @@ public partial class Plugin : PluginBase
     {
         _logger?.LogInformation("[SystemTools]正在注册实验性功能...");
 
-        IActionService.ActionMenuTree["SystemTools 行动"].Add(
-            new ActionMenuTreeGroup("实验性功能…", "\uE508")
-        );
-
-        IActionService.ActionMenuTree["SystemTools 行动"]["实验性功能…"].AddRange([
-            new ActionMenuTreeItem("SystemTools.DisableMouse", "禁用鼠标", "\uE5C7"),
-            new ActionMenuTreeItem("SystemTools.EnableMouse", "启用鼠标", "\uE5BF")
-        ]);
-
-        services.AddAction<DisableMouseAction, DisableMouseSettingsControl>();
-        services.AddAction<EnableMouseAction>();
+        var config = GlobalConstants.MainConfig!.Data;
+        var disable = config.IsActionEnabled("SystemTools.DisableMouse");
+        var enable = config.IsActionEnabled("SystemTools.EnableMouse");
+        if (!disable && !enable) return;
+        IActionService.ActionMenuTree["SystemTools 行动"].Add(new ActionMenuTreeGroup("实验性功能…", "\uE508"));
+        var menu = IActionService.ActionMenuTree["SystemTools 行动"]["实验性功能…"];
+        if (disable)
+        {
+            menu.Add(new ActionMenuTreeItem("SystemTools.DisableMouse", "禁用鼠标", "\uE5C7"));
+            services.AddAction<DisableMouseAction, DisableMouseSettingsControl>();
+        }
+        if (enable)
+        {
+            menu.Add(new ActionMenuTreeItem("SystemTools.EnableMouse", "启用鼠标", "\uE5BF"));
+            services.AddAction<EnableMouseAction>();
+        }
     }
 
     private void RegisterFfmpegFeatures(IServiceCollection services)
@@ -1090,6 +1096,11 @@ public partial class Plugin : PluginBase
 
     private void OnAppStopping(object? sender, EventArgs e)
     {
+        if (_stopping) return;
+        _stopping = true;
+        AppBase.Current.AppStopping -= OnAppStopping;
+        if (GlobalConstants.MainConfig?.Data is { } config)
+            config.PropertyChanged -= OnMainConfigDataPropertyChanged;
         AdvancedShutdownAction.CancelPlanOnAppStopping(isSessionEnding: false);
         IAppHost.GetService<AdaptiveThemeSyncService>().Stop();
         IAppHost.TryGetService<AiVoiceConversationService>()?.Dispose();
@@ -1105,10 +1116,8 @@ public partial class Plugin : PluginBase
         IAppHost.TryGetService<FaceRecognitionRuntimeHost>()?.Dispose();
         IAppHost.TryGetService<VoskSpeechService>()?.Dispose();
         IAppHost.TryGetService<KeywordSpeechService>()?.Dispose();
-        if (GlobalConstants.MainConfig?.Data.EnableFloatingWindowFeature == true)
-        {
-            IAppHost.GetService<FloatingWindowService>().Stop();
-        }
+        IAppHost.TryGetService<FloatingWindowService>()?.Stop();
+        IAppHost.TryGetService<MainWindowClickService>()?.Dispose();
         _mediaPlaybackMonitor?.Dispose();
         _mediaPlaybackMonitor = null;
         (IAppHost.TryGetService<IHotkeyService>() as IDisposable)?.Dispose();
@@ -1119,8 +1128,19 @@ public partial class Plugin : PluginBase
         GlobalConstants.MainConfig?.Dispose();
     }
 
+    private static System.Collections.Generic.IList<NativeMenuItemBase>? GetMoreOptions()
+    {
+        // The host exposes Items through a non-nullable property backed by its
+        // optional menu, which is unavailable before the main window is built.
+        var service = IAppHost.TryGetService<ITaskBarIconService>();
+        if (service == null) return null;
+        var menu = service.GetType().GetProperty("MoreOptionsMenu");
+        return menu != null && menu.GetValue(service) == null ? null : service.MoreOptionsMenuItems;
+    }
+
     private void RegisterOrUpdateFloatingWindowTrayMenu()
     {
+        if (_stopping) return;
         var config = GlobalConstants.MainConfig?.Data;
         if (config == null)
         {
@@ -1149,7 +1169,7 @@ public partial class Plugin : PluginBase
             };
 
             // 监听主配置变化以更新托盘菜单
-        config.PropertyChanged += OnMainConfigDataPropertyChanged;
+            config.PropertyChanged += OnMainConfigDataPropertyChanged;
         }
 
         if (!config.EnableFloatingWindowFeature)
@@ -1158,42 +1178,22 @@ public partial class Plugin : PluginBase
             return;
         }
 
-        var trayService = IAppHost.TryGetService<ITaskBarIconService>();
-        if (trayService == null)
-        {
-            return;
-        }
-
-        if (!trayService.MoreOptionsMenuItems.Contains(_toggleFloatingWindowMenuItem))
-        {
-            trayService.MoreOptionsMenuItems.Add(_toggleFloatingWindowMenuItem);
-        }
-
+        var menu = GetMoreOptions();
+        if (menu != null && !menu.Contains(_toggleFloatingWindowMenuItem))
+            menu.Add(_toggleFloatingWindowMenuItem);
         UpdateFloatingWindowTrayMenuHeader();
     }
 
     private void UnregisterFloatingWindowTrayMenu()
     {
-        var trayService = IAppHost.TryGetService<ITaskBarIconService>();
-        if (trayService == null || _toggleFloatingWindowMenuItem == null)
-        {
-            return;
-        }
-
-        if (trayService.MoreOptionsMenuItems.Contains(_toggleFloatingWindowMenuItem))
-        {
-            trayService.MoreOptionsMenuItems.Remove(_toggleFloatingWindowMenuItem);
-        }
+        if (_toggleFloatingWindowMenuItem != null) GetMoreOptions()?.Remove(_toggleFloatingWindowMenuItem);
     }
 
     private void OnMainConfigDataPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is not nameof(MainConfigData.EnableFloatingWindowFeature))
-        {
-            return;
-        }
-
-        Dispatcher.UIThread.Post(RegisterOrUpdateFloatingWindowTrayMenu);
+        if (_stopping) return;
+        if (e.PropertyName is nameof(MainConfigData.EnableFloatingWindowFeature) or nameof(MainConfigData.ShowFloatingWindow))
+            Dispatcher.UIThread.Post(RegisterOrUpdateFloatingWindowTrayMenu);
     }
 
     private void UpdateFloatingWindowTrayMenuHeader()

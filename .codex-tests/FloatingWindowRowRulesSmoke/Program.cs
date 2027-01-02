@@ -19,6 +19,7 @@ internal static class Program
         Console.OutputEncoding = Encoding.UTF8;
         Console.WriteLine("=== SystemTools FloatingWindow Row Rules Smoke Tests ===");
 
+        RunTest("Inactive button positions and rules survive editor refresh, row insertion and profile reload", TestInactiveButtons);
         RunTest("Empty row 0 hidden does not shift row 1 or hide floating window", TestEmptyRow0HiddenDoesNotShiftRow1);
         RunTest("Button-hidden row 0 double compression does not shift row 1", TestButtonHiddenRow0DoubleCompression);
         RunTest("Unconfigured missing button lands in original row 0 and obeys row 0 rule", TestMissingButtonLandsInOriginalRow0);
@@ -144,6 +145,35 @@ internal static class Program
         var service = new FloatingWindowService(config, profileManager, null!);
         var vm = new SystemToolsSettingsViewModel(config, service);
         return (config, profileManager, service, vm);
+    }
+
+    private static void TestInactiveButtons()
+    {
+        var dir = CreateTempDir("FwMissing");
+        var previous = GlobalConstants.MainConfig;
+        try
+        {
+            var (config, manager, _, vm) = CreateViewModelHarness(dir);
+            using (config)
+            using (vm)
+            {
+                config.Data.ShowFloatingWindow = true;
+                var profile = manager.CurrentProfile;
+                profile.FloatingWindowButtonRows = [[], ["offline", "another"]];
+                profile.FloatingWindowButtonRulesets["offline"] = new ButtonRulesetConfig { IsVisible = false };
+                profile.FloatingWindowButtonRulesets["manually-hidden"] = new ButtonRulesetConfig { HideOnRule = true };
+                vm.RefreshFloatingTriggers();
+                vm.InsertFloatingTriggerRow(0);
+                manager.SaveProfile();
+                Assert(manager.SwitchProfile("dEfAuLt"), "Case-insensitive lookup failed.");
+                var loaded = manager.CurrentProfile;
+                Assert(config.Data.ShowFloatingWindow && loaded.Name == "Default" &&
+                    loaded.FloatingWindowButtonRows[2].SequenceEqual(new[] { "offline", "another" }) &&
+                    !loaded.FloatingWindowButtonRulesets["offline"].IsVisible &&
+                    loaded.FloatingWindowButtonRulesets["manually-hidden"].HideOnRule, "Missing trigger lost state.");
+            }
+        }
+        finally { GlobalConstants.MainConfig = previous; CleanupTempDir(dir); }
     }
 
     private static void TestEmptyRow0HiddenDoesNotShiftRow1()

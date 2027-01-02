@@ -67,7 +67,7 @@ public static class FloatingWindowIconProvider
             return null;
         }
 
-        return int.TryParse(value[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var code)
+        return int.TryParse(value[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var code) && Rune.IsValid(code)
             ? char.ConvertFromUtf32(code)
             : null;
     }
@@ -164,9 +164,10 @@ public static class FloatingWindowIconProvider
         var glyph = tokenGlyph ?? DefaultFluentGlyph;
         string? kind = tokenGlyph != null ? "fluent" : null;
 
-        if (tokenGlyph == null && value is { Length: > 0 } && value.Length <= 2)
+        if (tokenGlyph == null && value is { Length: > 0 } && Rune.TryGetRuneAt(value, 0, out var rune) &&
+            rune.Utf16SequenceLength == value.Length)
         {
-            // 单个字形字符（或代理对），按 Fluent 处理
+            glyph = value;
             kind = "fluent";
         }
         else if (TryParseFunctionExpression(value, out var function, out var argument)
@@ -197,6 +198,8 @@ public static class FloatingWindowIconProvider
                     VerticalAlignment = VerticalAlignment.Center
                 };
             }
+            case "sfsymbols":
+                return CreateFontIcon(new SFSymbolsIcon(), glyph, size, foreground);
             case "lucide":
                 return CreateFontIcon(new LucideIcon(), glyph, size, foreground);
             default:

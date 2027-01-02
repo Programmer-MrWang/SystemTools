@@ -293,6 +293,13 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
             return;
         }
 
+        if (_currentDrawerRuleset != null || _drawerRulesetControl != null)
+        {
+            if (_drawerRulesetControl != null) CloseDrawer();
+            CleanupDrawerControls();
+            _currentButtonTarget = null;
+            _currentRowTarget = null;
+        }
         ReattachProfilePropertyChanged();
     }
 
@@ -309,23 +316,8 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
 
     private void OnFloatingWindowVisibleToggleChanged(object? sender, RoutedEventArgs e)
     {
-        if (sender is not ToggleSwitch toggle)
-        {
-            return;
-        }
-
-        var service = IAppHost.GetService<FloatingWindowService>();
-        var config = ViewModel.Settings;
-
-        var shouldShow = toggle.IsChecked == true && service.Entries.Count > 0;
-        config.ShowFloatingWindow = shouldShow;
-
-        if (toggle.IsChecked != shouldShow)
-        {
-            toggle.IsChecked = shouldShow;
-        }
-
-        service.UpdateWindowState();
+        if (!_isEventsAttached || sender is not ToggleSwitch toggle) return;
+        ViewModel.Settings.ShowFloatingWindow = toggle.IsChecked == true;
     }
 
     private void OnFloatingWindowProfileSelectionChanged(object? sender, SelectionChangedEventArgs e)
@@ -563,9 +555,6 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
                 break;
         }
 
-        SaveCurrentRulesetTarget();
-        IAppHost.GetService<FloatingWindowService>().UpdateWindowState();
-        NotifyRulesetStatusChanged();
     }
 
     private void OnDrawerHideOnRuleChanged(object? sender, RoutedEventArgs e)
@@ -585,9 +574,6 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
                 break;
         }
 
-        SaveCurrentRulesetTarget();
-        IAppHost.GetService<FloatingWindowService>().UpdateWindowState();
-        NotifyRulesetStatusChanged();
     }
 
     private void NotifyRulesetStatusChanged()
@@ -611,7 +597,12 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
         DetachRulesetListeners();
         _currentDrawerRuleset = ruleset;
 
-        AddRulesetPropertyListener(ruleset);
+        // The view model already owns the top-level rule notifications. Only
+        // subscribe here for a detached rule set and the nested groups/rules.
+        if (!ReferenceEquals(ruleset, _currentButtonTarget?.Config.HidingRules) &&
+            !ReferenceEquals(ruleset, _currentRowTarget?.RowRuleset.HidingRules) &&
+            !ReferenceEquals(ruleset, _subscribedHidingRules))
+            AddRulesetPropertyListener(ruleset);
         ruleset.Groups.CollectionChanged += OnRulesetGroupsCollectionChanged;
         _rulesetGroupCollections.Add(ruleset.Groups);
 
@@ -753,31 +744,6 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
         ViewModel.InsertFloatingTriggerRow(index + 1);
     }
 
-    private void OnAvailableItemSelectionChanged(object? sender, SelectionChangedEventArgs e)
-    {
-        if (sender is not ListBox listBox || listBox.SelectedItem is not FloatingTriggerItem item)
-        {
-            return;
-        }
-
-        var buttonId = item.ButtonId;
-        listBox.SelectedItem = null;
-
-        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-        {
-            if (!_isEventsAttached)
-            {
-                return;
-            }
-
-            if (ViewModel.FloatingTriggerRows.Count == 0)
-            {
-                ViewModel.AddFloatingTriggerRow();
-            }
-            ViewModel.AddTriggerFromPool(buttonId, 0, ViewModel.FloatingTriggerRows[0].Buttons.Count);
-        });
-    }
-
     private void OnFloatingTriggerItemPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (sender is not Border border || !e.GetCurrentPoint(border).Properties.IsLeftButtonPressed)
@@ -831,15 +797,24 @@ public partial class FloatingWindowEditorSettingsPage : SettingsPageBase
             return;
         }
 
-        var data = new DataTransfer();
-        data.Add(DataTransferItem.Create(FloatingTriggerButtonIdFormat, buttonId));
-
+        var pressed = _floatingDragPressedArgs;
         _floatingDragSourceBorder = null;
         _floatingDragStartPoint = null;
-        var isTouchOrPen = e.Pointer.Type is PointerType.Touch or PointerType.Pen;
-        await DragDrop.DoDragDropAsync(_floatingDragPressedArgs, data, DragDropEffects.Move);
         _floatingDragPressedArgs = null;
-        e.Handled = isTouchOrPen;
+        e.Handled = true;
+        try
+        {
+            e.Pointer.Capture(null);
+            var data = new DataTransfer();
+            data.Add(DataTransferItem.Create(FloatingTriggerButtonIdFormat, buttonId));
+            await DragDrop.DoDragDropAsync(pressed, data, DragDropEffects.Move);
+        }
+        catch (Exception ex) { Debug.WriteLine($"悬浮窗按钮拖放失败：{ex.Message}"); }
+        finally
+        {
+            if (ReferenceEquals(e.Pointer.Captured, border) && _floatingDragPressedArgs == null)
+                e.Pointer.Capture(null);
+        }
     }
 
     private static bool TryGetDragButtonId(DragEventArgs e, out string buttonId)

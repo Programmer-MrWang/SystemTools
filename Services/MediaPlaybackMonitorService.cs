@@ -4,6 +4,7 @@ using ClassIsland.Core.Abstractions.Services;
 using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using WinMedia = Windows.Media.Control;
@@ -23,242 +24,156 @@ internal interface IMediaPlaybackBackend : IDisposable
 
 internal sealed class WindowsSmtcMediaPlaybackBackend : IMediaPlaybackBackend
 {
-    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(5);
-
+    // A broker operation can block inside COM. Locks protect only local ownership,
+    // never the WinRT calls or event accessors. Old callbacks carry their generation.
     private readonly object _backendLock = new();
-    private readonly List<WinMedia.GlobalSystemMediaTransportControlsSession> _subscribedSessions = [];
-    private WinMedia.GlobalSystemMediaTransportControlsSessionManager? _sessionManager;
-    private bool _sessionsSubscribed;
-    private int _disposed;
-
+    private Subscription? _current;
+    private int _generation;
+    private bool _disposed;
     public event EventHandler<bool>? StateHintChanged;
 
-    public async Task EnsureInitializedAsync(CancellationToken cancellationToken)
+    private sealed class Subscription(WindowsSmtcMediaPlaybackBackend owner,
+        WinMedia.GlobalSystemMediaTransportControlsSessionManager manager)
+    {
+        internal WinMedia.GlobalSystemMediaTransportControlsSessionManager Manager => manager;
+        internal List<WinMedia.GlobalSystemMediaTransportControlsSession> Sessions = [];
+        internal void OnManager(WinMedia.GlobalSystemMediaTransportControlsSessionManager sender, WinMedia.SessionsChangedEventArgs args)
+            => owner.Hint(this, true);
+        internal void OnCurrent(WinMedia.GlobalSystemMediaTransportControlsSessionManager sender, WinMedia.CurrentSessionChangedEventArgs args)
+            => owner.Hint(this, true);
+        internal void OnPlayback(WinMedia.GlobalSystemMediaTransportControlsSession sender, WinMedia.PlaybackInfoChangedEventArgs args)
+            => owner.Hint(this, false);
+        internal void Detach()
+        {
+            try { manager.SessionsChanged -= OnManager; } catch { }
+            try { manager.CurrentSessionChanged -= OnCurrent; } catch { }
+            DetachSessions(Sessions);
+        }
+        internal void DetachSessions(IEnumerable<WinMedia.GlobalSystemMediaTransportControlsSession> sessions)
+        {
+            foreach (var session in sessions)
+            {
+                try { session.PlaybackInfoChanged -= OnPlayback; } catch { }
+            }
+        }
+    }
+
+    private void Hint(Subscription subscription, bool resync)
     {
         lock (_backendLock)
         {
-            if (_disposed != 0)
-            {
-                return;
-            }
+            if (_disposed || _current != subscription) return;
+        }
+        StateHintChanged?.Invoke(this, resync);
+    }
 
-            if (_sessionManager is not null)
-            {
-                return;
-            }
+    public async Task EnsureInitializedAsync(CancellationToken cancellationToken)
+    {
+        int generation;
+        lock (_backendLock)
+        {
+            if (_disposed || _current != null) return;
+            generation = _generation;
         }
 
         var manager = await WinMedia.GlobalSystemMediaTransportControlsSessionManager.RequestAsync()
-            .AsTask()
-            .WaitAsync(RequestTimeout, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (manager is null)
+            .AsTask(cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("无法获取 Windows 媒体会话管理器。");
+        var pending = new Subscription(this, manager);
+        var adopted = false;
+        try
         {
-            throw new InvalidOperationException("无法获取 Windows 媒体传输控制会话管理器。");
-        }
-
-        lock (_backendLock)
-        {
-            if (_disposed != 0 || _sessionManager is not null)
+            cancellationToken.ThrowIfCancellationRequested();
+            manager.SessionsChanged += pending.OnManager;
+            manager.CurrentSessionChanged += pending.OnCurrent;
+            lock (_backendLock)
             {
-                return;
+                if (_disposed || _current != null || generation != _generation || cancellationToken.IsCancellationRequested)
+                    return;
+                _current = pending;
+                adopted = true;
             }
-
-            _sessionManager = manager;
-            _sessionsSubscribed = false;
-            manager.SessionsChanged += OnSessionsChanged;
-            manager.CurrentSessionChanged += OnCurrentSessionChanged;
         }
+        finally { if (!adopted) pending.Detach(); }
     }
 
     public bool QueryIsPlaying(bool resyncSessions)
     {
-        WinMedia.GlobalSystemMediaTransportControlsSessionManager? manager;
+        Subscription context;
         lock (_backendLock)
         {
-            if (_disposed != 0)
-            {
-                return false;
-            }
-
-            manager = _sessionManager;
+            if (_disposed) return false;
+            context = _current ?? throw new InvalidOperationException("SMTC 会话管理器尚未初始化。");
         }
-
-        if (manager is null)
+        var sessions = context.Manager.GetSessions().Where(item => item != null).ToArray();
+        var previous = context.Sessions;
+        if (resyncSessions || !SameSessions(previous, sessions))
         {
-            throw new InvalidOperationException("SMTC 会话管理器尚未初始化。");
-        }
-
-        // GetSessions 自身抛错代表 Broker 断连或失效，向上抛出以触发复位与冷却。
-        var sessions = manager.GetSessions();
-        if (sessions is null)
-        {
-            return false;
-        }
-
-        lock (_backendLock)
-        {
-            if (_disposed != 0 || !ReferenceEquals(_sessionManager, manager))
+            var next = new List<WinMedia.GlobalSystemMediaTransportControlsSession>();
+            // Keep existing registrations for surviving objects, even when order changes.
+            var added = new List<WinMedia.GlobalSystemMediaTransportControlsSession>();
+            foreach (var session in sessions)
             {
-                return false;
-            }
-
-            if (resyncSessions || !_sessionsSubscribed || sessions.Count != _subscribedSessions.Count)
-            {
-                ResubscribeSessionsLocked(sessions);
-            }
-        }
-
-        foreach (var session in sessions)
-        {
-            if (session is null)
-            {
-                continue;
-            }
-
-            try
-            {
-                var playbackInfo = session.GetPlaybackInfo();
-                if (playbackInfo?.PlaybackStatus ==
-                    WinMedia.GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
+                if (!previous.Any(item => ReferenceEquals(item, session)))
                 {
-                    return true;
+                    try { session.PlaybackInfoChanged += context.OnPlayback; }
+                    catch { continue; }
+                    added.Add(session);
+                }
+                next.Add(session);
+            }
+
+            var active = false;
+            lock (_backendLock)
+            {
+                if (!_disposed && _current == context)
+                {
+                    context.Sessions = next;
+                    active = true;
                 }
             }
-            catch
+            if (!active)
             {
-                // 单个正在关闭的媒体会话可能抛 COMException，不能影响其他正常播放会话。
+                context.DetachSessions(added);
+                return false;
             }
+            context.DetachSessions(previous.Where(old => !next.Any(item => ReferenceEquals(old, item))));
         }
 
+        var readable = false;
+        foreach (var session in sessions)
+        {
+            try
+            {
+                var info = session.GetPlaybackInfo();
+                if (info == null) continue;
+                var playing = info.PlaybackStatus == WinMedia.GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+                readable = true;
+                if (playing) return true;
+            }
+            catch { /* A closing session cannot invalidate a different playing session. */ }
+        }
+        if (!readable && sessions.Length > 0) throw new InvalidOperationException("无法读取任何媒体会话。");
         return false;
     }
 
-    public void Reset()
+    internal static bool SameSessions<T>(IReadOnlyList<T> previous, IReadOnlyList<T> next) where T : class =>
+        previous.Count == next.Count && next.All(current => previous.Any(old => ReferenceEquals(old, current)));
+
+    public void Reset() => Detach(false);
+    public void Dispose() => Detach(true);
+
+    private void Detach(bool disposing)
     {
+        Subscription? previous;
         lock (_backendLock)
         {
-            ResetLocked();
+            if (disposing) _disposed = true;
+            _generation++;
+            previous = _current;
+            _current = null;
         }
-    }
-
-    public void Dispose()
-    {
-        lock (_backendLock)
-        {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0)
-            {
-                return;
-            }
-
-            ResetLocked();
-        }
-    }
-
-    private void ResubscribeSessionsLocked(IReadOnlyList<WinMedia.GlobalSystemMediaTransportControlsSession> sessions)
-    {
-        UnsubscribeSessionsLocked();
-
-        foreach (var session in sessions)
-        {
-            if (session is null)
-            {
-                continue;
-            }
-
-            try
-            {
-                session.PlaybackInfoChanged += OnPlaybackInfoChanged;
-                _subscribedSessions.Add(session);
-            }
-            catch
-            {
-                // 忽略瞬时失效会话。
-            }
-        }
-
-        _sessionsSubscribed = true;
-    }
-
-    private void ResetLocked()
-    {
-        UnsubscribeSessionsLocked();
-
-        var manager = _sessionManager;
-        _sessionManager = null;
-        _sessionsSubscribed = false;
-
-        if (manager is not null)
-        {
-            try
-            {
-                manager.SessionsChanged -= OnSessionsChanged;
-            }
-            catch
-            {
-            }
-
-            try
-            {
-                manager.CurrentSessionChanged -= OnCurrentSessionChanged;
-            }
-            catch
-            {
-            }
-        }
-    }
-
-    private void UnsubscribeSessionsLocked()
-    {
-        foreach (var session in _subscribedSessions)
-        {
-            try
-            {
-                session.PlaybackInfoChanged -= OnPlaybackInfoChanged;
-            }
-            catch
-            {
-            }
-        }
-
-        _subscribedSessions.Clear();
-    }
-
-    private void OnSessionsChanged(
-        WinMedia.GlobalSystemMediaTransportControlsSessionManager sender,
-        WinMedia.SessionsChangedEventArgs args)
-    {
-        if (Volatile.Read(ref _disposed) != 0)
-        {
-            return;
-        }
-
-        StateHintChanged?.Invoke(this, true);
-    }
-
-    private void OnCurrentSessionChanged(
-        WinMedia.GlobalSystemMediaTransportControlsSessionManager sender,
-        WinMedia.CurrentSessionChangedEventArgs args)
-    {
-        if (Volatile.Read(ref _disposed) != 0)
-        {
-            return;
-        }
-
-        StateHintChanged?.Invoke(this, true);
-    }
-
-    private void OnPlaybackInfoChanged(
-        WinMedia.GlobalSystemMediaTransportControlsSession sender,
-        WinMedia.PlaybackInfoChangedEventArgs args)
-    {
-        if (Volatile.Read(ref _disposed) != 0)
-        {
-            return;
-        }
-
-        StateHintChanged?.Invoke(this, false);
+        if (previous != null) _ = Task.Run(previous.Detach);
     }
 }
 
@@ -277,6 +192,9 @@ internal sealed class MediaPlaybackMonitorService : IDisposable
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly CancellationToken _disposeToken;
 
+    private readonly TimeSpan _requestTimeout = TimeSpan.FromSeconds(5);
+    private readonly System.Threading.Timer _retry;
+    private readonly SemaphoreSlim _brokerSlots = new(2, 2);
     private int _isPlaying;
     private int _disposed;
     private bool _refreshInFlight;
@@ -295,6 +213,7 @@ internal sealed class MediaPlaybackMonitorService : IDisposable
         _refreshThrottle = DefaultRefreshThrottle;
         _retryCooldown = DefaultRetryCooldown;
         _disposeToken = _disposeCts.Token;
+        _retry = new System.Threading.Timer(_ => RetryIfDue());
         _notifyStatusChanged = () => NotifyRulesetOnUiThread(rulesetService);
 
         if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17134))
@@ -310,15 +229,18 @@ internal sealed class MediaPlaybackMonitorService : IDisposable
         Func<DateTimeOffset>? utcNowProvider = null,
         TimeSpan? refreshThrottle = null,
         TimeSpan? retryCooldown = null,
-        ILogger<MediaPlaybackMonitorService>? logger = null)
+        ILogger<MediaPlaybackMonitorService>? logger = null,
+        TimeSpan? requestTimeout = null)
     {
         _backend = backend;
+        if (requestTimeout.HasValue) _requestTimeout = requestTimeout.Value;
         _notifyStatusChanged = notifyStatusChanged ?? throw new ArgumentNullException(nameof(notifyStatusChanged));
         _utcNowProvider = utcNowProvider ?? (static () => DateTimeOffset.UtcNow);
         _refreshThrottle = refreshThrottle ?? DefaultRefreshThrottle;
         _retryCooldown = retryCooldown ?? DefaultRetryCooldown;
         _logger = logger;
         _disposeToken = _disposeCts.Token;
+        _retry = new System.Threading.Timer(_ => RetryIfDue());
 
         if (_backend is not null)
         {
@@ -386,7 +308,12 @@ internal sealed class MediaPlaybackMonitorService : IDisposable
 
         try
         {
-            _disposeCts.Cancel();
+            lock (_stateLock) _retry.Dispose();
+            _ = _disposeCts.CancelAsync().ContinueWith(completed =>
+            {
+                _ = completed.Exception;
+                _disposeCts.Dispose();
+            }, TaskScheduler.Default);
         }
         catch
         {
@@ -399,6 +326,50 @@ internal sealed class MediaPlaybackMonitorService : IDisposable
         catch (Exception ex)
         {
             _logger?.LogDebug(ex, "释放媒体播放监控后端时出现异常");
+        }
+    }
+
+    private void RetryIfDue()
+    {
+        lock (_stateLock)
+        {
+            if (_disposed != 0 || _isInitialized) return;
+            var wait = _nextRetryUtc - _utcNowProvider();
+            if (wait > TimeSpan.Zero)
+            {
+                _retry.Change(wait < TimeSpan.FromMilliseconds(10) ? TimeSpan.FromMilliseconds(10) : wait,
+                    Timeout.InfiniteTimeSpan);
+                return;
+            }
+        }
+        RequestRefresh(true);
+    }
+
+    private async Task<bool> QueryWithTimeoutAsync(IMediaPlaybackBackend backend, bool initialize, bool resync)
+    {
+        // Bound abandoned synchronous WinRT calls. One replacement can recover
+        // while an old broker is stuck, without adding a worker on every retry.
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(_disposeToken);
+        if (!_brokerSlots.Wait(0)) throw new TimeoutException("媒体会话服务仍无响应。");
+        var token = request.Token;
+        var job = Task.Run(async () =>
+        {
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                if (initialize) await backend.EnsureInitializedAsync(token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                return backend.QueryIsPlaying(resync);
+            }
+            finally { _brokerSlots.Release(); }
+        });
+        try { return await job.WaitAsync(_requestTimeout, _disposeToken).ConfigureAwait(false); }
+        catch
+        {
+            _ = request.CancelAsync();
+            _ = job.ContinueWith(faulted => { _ = faulted.Exception; }, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            throw;
         }
     }
 
@@ -479,34 +450,16 @@ internal sealed class MediaPlaybackMonitorService : IDisposable
 
             try
             {
-                if (shouldInitialize)
-                {
-                    await backend.EnsureInitializedAsync(_disposeToken).ConfigureAwait(false);
-                    lock (_stateLock)
-                    {
-                        if (_disposed != 0)
-                        {
-                            _refreshInFlight = false;
-                            return;
-                        }
-
-                        _isInitialized = true;
-                    }
-                }
-
-                if (Volatile.Read(ref _disposed) != 0)
-                {
-                    lock (_stateLock)
-                    {
-                        _refreshInFlight = false;
-                    }
-
-                    return;
-                }
-
-                var isPlaying = backend.QueryIsPlaying(resync);
+                var isPlaying = await QueryWithTimeoutAsync(backend, shouldInitialize, resync).ConfigureAwait(false);
                 lock (_stateLock)
                 {
+                    if (_disposed != 0)
+                    {
+                        _refreshInFlight = false;
+                        return;
+                    }
+                    _isInitialized = true;
+                    _retry.Change(Timeout.Infinite, Timeout.Infinite);
                     _lastRefreshUtc = _utcNowProvider();
                     _nextRetryUtc = DateTimeOffset.MinValue;
                 }
@@ -551,6 +504,7 @@ internal sealed class MediaPlaybackMonitorService : IDisposable
                     _isInitialized = false;
                     _lastRefreshUtc = now;
                     _nextRetryUtc = now + _retryCooldown;
+                    if (_disposed == 0) _retry.Change(_retryCooldown, Timeout.InfiniteTimeSpan);
                     _refreshPending = false;
                     _resyncPending = false;
                 }

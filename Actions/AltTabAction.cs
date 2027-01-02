@@ -1,15 +1,14 @@
-﻿using ClassIsland.Core.Abstractions.Automation;
+﻿using System.Threading.Tasks;
+using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Attributes;
 using Microsoft.Extensions.Logging;
-using System;
-using System.Runtime.InteropServices;
-using System.Threading.Tasks;
-using Windows.Win32;
+using SystemTools.Services;
+using SystemTools.Settings;
 
 namespace SystemTools.Actions;
 
 [ActionInfo("SystemTools.AltTab", "按下 Alt+Tab", "\uEA0B", false)]
-public class AltTabAction(ILogger<AltTabAction> logger) : ActionBase
+public class AltTabAction(ILogger<AltTabAction> logger) : ActionBase<ShortcutKeyNotificationSettings>
 {
     private readonly ILogger<AltTabAction> _logger = logger;
 
@@ -18,35 +17,10 @@ public class AltTabAction(ILogger<AltTabAction> logger) : ActionBase
 
     protected override async Task OnInvoke()
     {
-        try
-        {
-            _logger.LogInformation("正在模拟按下 Alt+Tab");
-
-            // 按下 Alt
-            PInvoke.keybd_event(VK_MENU, 0, 0, UIntPtr.Zero);
-            await Task.Delay(20);
-
-            // 按下 Tab
-            PInvoke.keybd_event(VK_TAB, 0, 0, UIntPtr.Zero);
-            await Task.Delay(20);
-
-            // 释放 Tab
-            PInvoke.keybd_event(VK_TAB, 0, Windows.Win32.UI.Input.KeyboardAndMouse.KEYBD_EVENT_FLAGS.KEYEVENTF_KEYUP,
-                UIntPtr.Zero);
-            await Task.Delay(20);
-
-            // 释放 Alt
-            PInvoke.keybd_event(VK_MENU, 0, Windows.Win32.UI.Input.KeyboardAndMouse.KEYBD_EVENT_FLAGS.KEYEVENTF_KEYUP,
-                UIntPtr.Zero);
-
-            _logger.LogInformation("Alt+Tab 已成功发送");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "发送 Alt+Tab 失败");
-            throw;
-        }
-
+        await ShortcutKeys.PressAsync([VK_MENU, VK_TAB], InterruptCancellationToken);
+        _logger.LogDebug("已按下 Alt+Tab");
+        if (Settings?.NotifyOnExecute == true)
+            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已按下 Alt+Tab");
         await base.OnInvoke();
     }
 }

@@ -1,13 +1,9 @@
+using System.Threading.Tasks;
 using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Attributes;
 using Microsoft.Extensions.Logging;
 using SystemTools.Services;
 using SystemTools.Settings;
-using ClassIsland.Shared;
-using System;
-using System.Threading.Tasks;
-using Windows.Win32;
-using Windows.Win32.UI.Input.KeyboardAndMouse;
 
 namespace SystemTools.Actions;
 
@@ -21,31 +17,10 @@ public class ShowDesktopAction(ILogger<ShowDesktopAction> logger) : ActionBase<S
 
     protected override async Task OnInvoke()
     {
-        try
-        {
-            _logger.LogInformation("正在模拟按下 Win+D 显示桌面");
-
-            PInvoke.keybd_event(VK_LWIN, 0, 0, UIntPtr.Zero);
-            await Task.Delay(20);
-
-            PInvoke.keybd_event(VK_D, 0, 0, UIntPtr.Zero);
-            await Task.Delay(20);
-
-            PInvoke.keybd_event(VK_D, 0, KEYBD_EVENT_FLAGS.KEYEVENTF_KEYUP, UIntPtr.Zero);
-            await Task.Delay(20);
-
-            PInvoke.keybd_event(VK_LWIN, 0, KEYBD_EVENT_FLAGS.KEYEVENTF_KEYUP, UIntPtr.Zero);
-            _logger.LogInformation("Win+D 已成功发送");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "发送 Win+D 失败");
-            throw;
-        }
+        await ShortcutKeys.PressAsync([VK_LWIN, VK_D], InterruptCancellationToken);
+        _logger.LogDebug("已显示桌面");
         if (Settings?.NotifyOnExecute == true)
-            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已执行显示桌面操作");
-
-
+            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已显示桌面");
         await base.OnInvoke();
     }
 }

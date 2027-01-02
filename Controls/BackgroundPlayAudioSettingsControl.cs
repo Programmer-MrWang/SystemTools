@@ -14,7 +14,6 @@ public class BackgroundPlayAudioSettingsControl : ActionSettingsControlBase<Back
     private readonly CheckBox _notifyCheckBox;
     private readonly TextBox _audioPathBox;
     private readonly CheckBox _waitForCompletedCheckBox;
-    private readonly TextBlock _validationHintTextBlock;
 
     public BackgroundPlayAudioSettingsControl()
     {
@@ -50,14 +49,6 @@ public class BackgroundPlayAudioSettingsControl : ActionSettingsControlBase<Back
         pathPanel.Children.Add(browseButton);
 
         panel.Children.Add(pathPanel);
-
-        _validationHintTextBlock = new TextBlock
-        {
-            Text = "提示：不允许使用中文路径或中文文件名。",
-            Foreground = Avalonia.Media.Brushes.OrangeRed,
-            FontSize = 12
-        };
-        panel.Children.Add(_validationHintTextBlock);
 
         _notifyCheckBox = new CheckBox { Content = "当执行时发出提醒" };
 
@@ -118,15 +109,8 @@ public class BackgroundPlayAudioSettingsControl : ActionSettingsControlBase<Back
             var result = await topLevel.StorageProvider.OpenFilePickerAsync(options);
             if (result != null && result.Count > 0)
             {
-                var normalizedPath = NormalizePathForWindows(result[0].Path.LocalPath);
-                if (ContainsChinese(normalizedPath))
-                {
-                    var logger = IAppHost.TryGetService<ILogger<BackgroundPlayAudioSettingsControl>>();
-                    logger?.LogWarning("后台播放音频不支持中文路径或中文文件名：{Path}", normalizedPath);
-                    _audioPathBox.Text = "不支持中文路径或中文文件名，请重新选择。";
-                    return;
-                }
-
+                var normalizedPath = result[0].TryGetLocalPath();
+                if (string.IsNullOrWhiteSpace(normalizedPath)) return;
                 Settings.AudioFilePath = normalizedPath;
                 _audioPathBox.Text = normalizedPath;
             }
@@ -136,35 +120,5 @@ public class BackgroundPlayAudioSettingsControl : ActionSettingsControlBase<Back
             var logger = IAppHost.TryGetService<ILogger<BackgroundPlayAudioSettingsControl>>();
             logger?.LogError(ex, "选择音频文件失败");
         }
-    }
-
-    private static string NormalizePathForWindows(string path)
-    {
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            return path;
-        }
-
-        var normalized = Uri.UnescapeDataString(path);
-        if (OperatingSystem.IsWindows() && normalized.StartsWith("/") &&
-            normalized.Length > 2 && char.IsLetter(normalized[1]) && normalized[2] == ':')
-        {
-            normalized = normalized[1..];
-        }
-
-        return normalized;
-    }
-
-    private static bool ContainsChinese(string text)
-    {
-        foreach (var c in text)
-        {
-            if (c is >= '\u4E00' and <= '\u9FFF')
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 }

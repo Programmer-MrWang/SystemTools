@@ -3,11 +3,9 @@ using ClassIsland.Core.Attributes;
 using Microsoft.Extensions.Logging;
 using SystemTools.Services;
 using SystemTools.Settings;
-using ClassIsland.Shared;
 using System;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
-using Windows.Win32;
 
 namespace SystemTools.Actions;
 
@@ -17,26 +15,41 @@ public class SetVolumeAction(ILogger<SetVolumeAction> logger) : ActionBase<SetVo
     private readonly ILogger<SetVolumeAction> _logger = logger;
 
 
+    internal static float ToScalar(float percent) =>
+        float.IsFinite(percent) ? Math.Clamp(percent, 0f, 100f) / 100f
+            : throw new ArgumentOutOfRangeException(nameof(percent));
+
     protected override async Task OnInvoke()
     {
+        var scalar = ToScalar(Settings.VolumePercent);
+        IMMDeviceEnumerator? enumerator = null;
+        IMMDevice? device = null;
+        object? endpoint = null;
         try
         {
-            var deviceEnumerator = new MMDeviceEnumeratorWrapper();
-            var device = deviceEnumerator.GetDefaultAudioEndpoint(EDataFlow.eRender, ERole.eMultimedia);
+            enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+            var status = enumerator.GetDefaultAudioEndpoint(EDataFlow.eRender, ERole.eMultimedia, out device);
+            if (status == unchecked((int)0x80070490))
+                throw new InvalidOperationException("未检测到默认音频输出设备。");
+            Marshal.ThrowExceptionForHR(status);
+            if (device == null) throw new InvalidOperationException("无法访问默认音频输出设备。");
 
-            float volume = Settings.VolumePercent / 100f;
-            device.SetMasterVolumeLevelScalar(volume, Guid.Empty);
-
-            _logger.LogInformation($"音量设置为 {Settings.VolumePercent}%");
+            var iid = typeof(IAudioEndpointVolume).GUID;
+            Marshal.ThrowExceptionForHR(device.Activate(ref iid, CLSCTX.INPROC_SERVER, IntPtr.Zero, out endpoint));
+            if (endpoint is not IAudioEndpointVolume volume)
+                throw new InvalidOperationException("设备不支持系统音量控制。");
+            var context = Guid.Empty;
+            Marshal.ThrowExceptionForHR(volume.SetMasterVolumeLevelScalar(scalar, ref context));
+            _logger.LogInformation("音量已设置为 {Volume}%", scalar * 100);
         }
-        catch (Exception ex)
+        finally
         {
-            _logger.LogError(ex, "设置音量失败");
-            throw;
+            if (endpoint != null) Marshal.ReleaseComObject(endpoint);
+            if (device != null) Marshal.ReleaseComObject(device);
+            if (enumerator != null) Marshal.ReleaseComObject(enumerator);
         }
-
-        if (Settings?.NotifyOnExecute == true)
-            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已自动调整系统音量");
+        if (Settings.NotifyOnExecute) SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已自动调整系统音量");
+        await base.OnInvoke();
     }
 }
 
@@ -68,6 +81,7 @@ internal interface IMMDevice
         [MarshalAs(UnmanagedType.IUnknown)] out object interfacePointer);
 }
 
+[ComImport]
 [Guid("5CDF2C82-841E-4546-9722-0CF74078229A")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface IAudioEndpointVolume
@@ -82,43 +96,10 @@ internal interface IAudioEndpointVolume
     int GetChannelCount(out uint count);
 
     [PreserveSig]
-    int SetMasterVolumeLevel(float levelDB, Guid eventContext);
+    int SetMasterVolumeLevel(float levelDB, ref Guid eventContext);
 
     [PreserveSig]
-    int SetMasterVolumeLevelScalar(float level, Guid eventContext);
-
-    [PreserveSig]
-    int GetMasterVolumeLevel(out float levelDB);
-
-    [PreserveSig]
-    int GetMasterVolumeLevelScalar(out float level);
-
-    [PreserveSig]
-    int SetChannelVolumeLevel(uint channel, float levelDB, Guid eventContext);
-
-    [PreserveSig]
-    int GetChannelVolumeLevel(uint channel, out float levelDB);
-
-    [PreserveSig]
-    int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, Guid eventContext);
-
-    [PreserveSig]
-    int GetMute(out bool mute);
-
-    [PreserveSig]
-    int GetVolumeStepInfo(out uint step, out uint stepCount);
-
-    [PreserveSig]
-    int VolumeStepUp(Guid eventContext);
-
-    [PreserveSig]
-    int VolumeStepDown(Guid eventContext);
-
-    [PreserveSig]
-    int QueryHardwareSupport(out uint hardwareSupportMask);
-
-    [PreserveSig]
-    int GetVolumeRange(out float volumeMinDB, out float volumeMaxDB, out float volumeStepDB);
+    int SetMasterVolumeLevelScalar(float level, ref Guid eventContext);
 }
 
 internal enum EDataFlow
@@ -164,56 +145,4 @@ internal enum CLSCTX
     APPCONTAINER = 0x400000,
     ACTIVATE_AAA_AS_IU = 0x800000,
     PS_DLL = unchecked((int)0x80000000)
-}
-
-internal class MMDeviceEnumeratorWrapper
-{
-    private readonly IMMDeviceEnumerator _enumerator;
-
-    public MMDeviceEnumeratorWrapper()
-    {
-        var type = Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E"));
-        if (type == null)
-        {
-            throw new InvalidOperationException("无法获取 MMDeviceEnumerator 类型。");
-        }
-
-        var instance = Activator.CreateInstance(type);
-        if (instance == null)
-        {
-            throw new InvalidOperationException("无法创建 MMDeviceEnumerator 实例。");
-        }
-
-        _enumerator = (IMMDeviceEnumerator)instance;
-    }
-
-    public IMMDevice GetDefaultAudioEndpoint(EDataFlow dataFlow, ERole role)
-    {
-        _enumerator.GetDefaultAudioEndpoint(dataFlow, role, out var device);
-        return device;
-    }
-}
-
-internal static class MMDeviceExtensions
-{
-    private static Guid IID_IAudioEndpointVolume = new Guid("5CDF2C82-841E-4546-9722-0CF74078229A");
-
-    public static IAudioEndpointVolume GetAudioEndpointVolume(this IMMDevice device)
-    {
-        var iid = IID_IAudioEndpointVolume;
-        device.Activate(ref iid, CLSCTX.INPROC_SERVER, IntPtr.Zero, out var result);
-        return (IAudioEndpointVolume)result;
-    }
-
-    public static void SetMasterVolumeLevelScalar(this IMMDevice device, float level, Guid eventContext)
-    {
-        var volume = device.GetAudioEndpointVolume();
-        volume.SetMasterVolumeLevelScalar(level, eventContext);
-    }
-
-    public static void SetMute(this IMMDevice device, bool mute, Guid eventContext)
-    {
-        var volume = device.GetAudioEndpointVolume();
-        volume.SetMute(mute, eventContext);
-    }
 }

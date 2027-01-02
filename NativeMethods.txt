@@ -12,6 +12,7 @@ UnregisterHotKey
 GetForegroundWindow
 ShowWindow
 PostMessage
+GetClipboardSequenceNumber
 OpenClipboard
 CloseClipboard
 EmptyClipboard

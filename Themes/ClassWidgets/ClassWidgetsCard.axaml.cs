@@ -406,6 +406,7 @@ public partial class ClassWidgetsCard : UserControl, INotifyPropertyChanged
     {
         ClearGenericHostedContent();
         DetachHostedContent();
+        if (!_isAttached) return;
 
         _clockContent = IsComponent(HostedContent, "ClockComponent") ? HostedContent : null;
         _scheduleContent = IsComponent(HostedContent, "ScheduleComponent") ? HostedContent : null;

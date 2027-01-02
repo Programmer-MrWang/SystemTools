@@ -102,7 +102,7 @@ internal static class Program
         var pluginDll = Path.Combine(pluginDir, "SystemTools.dll");
         Assert(File.Exists(pluginDll), $"Release SystemTools.dll not found: {pluginDll}");
 
-        const string hostDir = @"E:\ClassIsland-git-misha\ClassIsland.Desktop\bin\Debug\net10.0-windows10.0.19041.0";
+        var hostDir = Environment.GetEnvironmentVariable("CLASSISLAND_SMOKE_HOST") ?? @"E:\ClassIsland-git-misha\ClassIsland.Desktop\bin\Debug\net10.0-windows10.0.19041.0";
         Assert(Directory.Exists(hostDir), $"ClassIsland host directory not found: {hostDir}");
 
         var openCvRequested = false;
@@ -871,7 +871,7 @@ internal static class Program
 
     private static void TestAiAppSettings2BWhitelistAgainstHostSettings()
     {
-        const string hostDir = @"E:\ClassIsland-git-misha\ClassIsland.Desktop\bin\Debug\net10.0-windows10.0.19041.0";
+        var hostDir = Environment.GetEnvironmentVariable("CLASSISLAND_SMOKE_HOST") ?? @"E:\ClassIsland-git-misha\ClassIsland.Desktop\bin\Debug\net10.0-windows10.0.19041.0";
         var hostDll = Path.Combine(hostDir, "ClassIsland.dll");
         Assert(File.Exists(hostDll), $"ClassIsland.dll not found: {hostDll}");
 
@@ -898,8 +898,16 @@ internal static class Program
                     System.Reflection.BindingFlags.DeclaredOnly)
                 .ToDictionary(p => p.Name, StringComparer.Ordinal);
 
-            // 1. Every extra 2B property name must exist, be writable, and not be [Obsolete].
-            foreach (var name in extraDict.Keys)
+            // The preview tag predates the independent color and theme controls.
+            // The runtime catalog intersects its allowlist with real host properties.
+            var optional = new[] { "MainWindowTheme", "IsMainWindowThemeOverrideEnabled",
+                "MainWindowColorSource", "IsMainWindowColorSourceOverrideEnabled" };
+            var missing = extraDict.Keys.Where(name => !props.ContainsKey(name)).ToArray();
+            var tag = System.Diagnostics.FileVersionInfo.GetVersionInfo(hostDll).ProductVersion?
+                .Contains("d62329d0", StringComparison.OrdinalIgnoreCase) == true;
+            Assert(tag ? missing.Order().SequenceEqual(optional.Order()) : missing.Length == 0,
+                $"Unexpected host settings contract: {string.Join(", ", missing)}");
+            foreach (var name in extraDict.Keys.Except(missing))
             {
                 Assert(props.TryGetValue(name, out var prop), $"2B whitelist property '{name}' does NOT exist on ClassIsland.Models.Settings!");
                 Assert(prop!.SetMethod != null && prop.SetMethod.IsPublic, $"2B whitelist property '{name}' does NOT have a public setter!");
@@ -951,7 +959,7 @@ internal static class Program
                 }
             }
 
-            Console.WriteLine($"       Verified {attributedProps.Length} official [SettingsInfo] + {extraDict.Count} curated 2B properties against host ClassIsland.Models.Settings ({props.Count} declared).");
+            Console.WriteLine($"       Verified {attributedProps.Length} official [SettingsInfo] + {extraDict.Count - missing.Length} curated 2B properties against host ClassIsland.Models.Settings ({props.Count} declared).");
         }
         finally
         {

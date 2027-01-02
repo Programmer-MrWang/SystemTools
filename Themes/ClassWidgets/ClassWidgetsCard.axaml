@@ -5,8 +5,6 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:local="clr-namespace:SystemTools.Themes.ClassWidgets"
-             xmlns:assists="clr-namespace:ClassIsland.Core.Assists;assembly=ClassIsland.Core"
-             xmlns:ci="http://classisland.tech/schemas/xaml/core"
              mc:Ignorable="d"
              d:DesignWidth="260"
              d:DesignHeight="84"
@@ -16,9 +14,6 @@
              TextElement.FontSize="{DynamicResource MainWindowEmphasizedFontSize}"
              ClipToBounds="False"
              Classes.hide-schedule-header="{Binding HideScheduleHeader, RelativeSource={RelativeSource Self}}">
-    <UserControl.Resources>
-        <ci:SizeDoubleToCornerRadiusConverter x:Key="ClassWidgetsCardCornerRadiusConverter" />
-    </UserControl.Resources>
     <UserControl.Styles>
         <Style Selector="local|ClassWidgetsCard.hide-schedule-header">
             <Style Selector="^ Grid#CardContentGrid">

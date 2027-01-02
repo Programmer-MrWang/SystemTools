@@ -1436,7 +1436,8 @@ public partial class AiChatSettingsViewModel : ObservableObject, IDisposable
                     {
                         AddAppSettingNames(toolResult, listedAppSettingNames);
                     }
-                    if (toolStatus is "denied" or "possibly_applied" or "rolled_back")
+                    if (toolCall.Name == ClassIslandProfileAiService.PatchProfileToolName &&
+                        toolStatus is "denied" or "possibly_applied" or "rolled_back")
                     {
                         blockedWriteStatus = toolStatus;
                     }

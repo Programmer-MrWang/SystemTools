@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -17,7 +18,8 @@ internal static class AiApprovalDialogHelper
         Func<bool> isDisposed,
         ProfileModificationPreview preview)
     {
-        return RunOnUiThreadAsync(() => ShowProfileModificationDialogAsync(getTopLevel, isDisposed, preview));
+        return AiUiOperation.RunAsync(token => ShowProfileModificationDialogAsync(getTopLevel, isDisposed, preview, token),
+            preview.CancellationToken);
     }
 
     public static Task<bool> ConfirmActionExecutionAsync(
@@ -25,35 +27,53 @@ internal static class AiApprovalDialogHelper
         Func<bool> isDisposed,
         ActionExecutionPreview preview)
     {
-        return RunOnUiThreadAsync(() => ShowActionExecutionDialogAsync(getTopLevel, isDisposed, preview));
+        return AiUiOperation.RunAsync(token => ShowActionExecutionDialogAsync(getTopLevel, isDisposed, preview, token),
+            preview.CancellationToken);
     }
 
-    private static Task<bool> RunOnUiThreadAsync(Func<Task<bool>> dialogFactory)
+    private static async Task<bool> ShowAsync(ContentDialog dialog, TopLevel owner, CancellationToken token)
     {
-        if (Dispatcher.UIThread.CheckAccess())
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
+        void Closed(object? sender, EventArgs args) => lifetime.Cancel();
+        void Hide()
         {
-            return dialogFactory();
+            try { dialog.Hide(); }
+            catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex.Message); }
         }
 
-        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Dispatcher.UIThread.Post(async () =>
+        var window = owner as Window;
+        if (window != null)
         {
-            try
+            window.Closing += Closed;
+            window.Closed += Closed;
+        }
+        try
+        {
+            using var registration = lifetime.Token.Register(() =>
             {
-                completion.SetResult(await dialogFactory());
-            }
-            catch (Exception ex)
+                if (Dispatcher.UIThread.CheckAccess()) Hide();
+                else Dispatcher.UIThread.Post(Hide);
+            });
+            lifetime.Token.ThrowIfCancellationRequested();
+            var result = await dialog.ShowAsync(owner).WaitAsync(lifetime.Token);
+            return !lifetime.IsCancellationRequested && result == ContentDialogResult.Primary;
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return false; }
+        finally
+        {
+            if (window != null)
             {
-                completion.SetException(ex);
+                window.Closing -= Closed;
+                window.Closed -= Closed;
             }
-        });
-        return completion.Task;
+        }
     }
 
     private static async Task<bool> ShowProfileModificationDialogAsync(
         Func<TopLevel?> getTopLevel,
         Func<bool> isDisposed,
-        ProfileModificationPreview preview)
+        ProfileModificationPreview preview,
+        CancellationToken token)
     {
         var topLevel = getTopLevel();
         if (topLevel is null || isDisposed())
@@ -61,7 +81,7 @@ internal static class AiApprovalDialogHelper
             return false;
         }
 
-        var operationText = string.Join(
+        var operationText = preview.ScheduledActionDetails + string.Join(
             Environment.NewLine + Environment.NewLine,
             preview.Operations.Select(operation =>
                 operation.Operation switch
@@ -116,13 +136,14 @@ internal static class AiApprovalDialogHelper
             DefaultButton = ContentDialogButton.Close
         };
 
-        return await dialog.ShowAsync(topLevel) == ContentDialogResult.Primary;
+        return await ShowAsync(dialog, topLevel, token) && !isDisposed();
     }
 
     private static async Task<bool> ShowActionExecutionDialogAsync(
         Func<TopLevel?> getTopLevel,
         Func<bool> isDisposed,
-        ActionExecutionPreview preview)
+        ActionExecutionPreview preview,
+        CancellationToken token)
     {
         var topLevel = getTopLevel();
         if (topLevel is null || isDisposed())
@@ -182,6 +203,6 @@ internal static class AiApprovalDialogHelper
             DefaultButton = ContentDialogButton.Close
         };
 
-        return await dialog.ShowAsync(topLevel) == ContentDialogResult.Primary;
+        return await ShowAsync(dialog, topLevel, token) && !isDisposed();
     }
 }

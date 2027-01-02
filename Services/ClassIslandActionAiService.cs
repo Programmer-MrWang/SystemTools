@@ -35,6 +35,7 @@ public sealed record ActionExecutionItemPreview(
 public sealed class ActionExecutionPreview
 {
     internal bool WasDispatched { get; set; }
+    internal CancellationToken CancellationToken { get; init; }
 
     public required string Summary { get; init; }
 
@@ -279,7 +280,7 @@ public sealed class ClassIslandActionAiService
 
     private readonly Func<ActionSet, Task> _invokeActionSetAsync;
     private readonly Func<ActionSet, Task> _interruptActionSetAsync;
-    private readonly IManagementService? _managementService;
+    private readonly Func<AuthorizeLevel, CancellationToken, Task<bool>>? _authorize;
     private readonly Func<bool> _isManagementEnabled;
     private readonly Func<ManagementPolicy> _getPolicy;
     private readonly Func<ManagementCredentialConfig> _getCredentialConfig;
@@ -300,7 +301,7 @@ public sealed class ClassIslandActionAiService
             () => managementService.Policy,
             () => managementService.CredentialConfig,
             logger,
-            managementService)
+            (level, token) => AiActionSecurityPolicy.AuthorizeOnUiThreadAsync(managementService, level, token))
     {
     }
 
@@ -311,7 +312,7 @@ public sealed class ClassIslandActionAiService
         Func<ManagementPolicy> getPolicy,
         Func<ManagementCredentialConfig> getCredentialConfig,
         ILogger<ClassIslandActionAiService> logger,
-        IManagementService? managementService = null)
+        Func<AuthorizeLevel, CancellationToken, Task<bool>>? authorize = null)
     {
         _invokeActionSetAsync = invokeActionSetAsync;
         _interruptActionSetAsync = interruptActionSetAsync;
@@ -319,7 +320,7 @@ public sealed class ClassIslandActionAiService
         _getPolicy = getPolicy;
         _getCredentialConfig = getCredentialConfig;
         _logger = logger;
-        _managementService = managementService;
+        _authorize = authorize;
     }
 
     public IReadOnlyList<AiToolDefinition> Tools => ActionTools;
@@ -614,11 +615,20 @@ public sealed class ClassIslandActionAiService
                 index,
                 listedAppSettingNames))
             .ToArray();
-        var securityDecision = AiActionSecurityPolicy.EvaluateBatch(
-            preparedActions.Select(action => action.Id),
-            _isManagementEnabled(),
-            _getPolicy(),
-            _getCredentialConfig());
+        var ids = preparedActions.Select(action => action.Id).ToArray();
+        var registry = GetActionRegistryStamp();
+        var managed = _isManagementEnabled();
+        var credentials = _getCredentialConfig();
+        var securityDecision = AiActionSecurityPolicy.EvaluateBatch(ids, managed, _getPolicy(), credentials);
+        var approval = AiActionSecurityPolicy.Approval.Capture(credentials, managed, securityDecision);
+        bool StillAllowed()
+        {
+            var now = _getCredentialConfig();
+            var server = _isManagementEnabled();
+            return registry == GetActionRegistryStamp() &&
+                   approval.IsCurrent(now, server, AiActionSecurityPolicy.EvaluateBatch(ids, server, _getPolicy(), now));
+        }
+
         if (securityDecision.IsBlocked)
         {
             return SerializeToolResult("error", securityDecision.BlockReason!);
@@ -627,6 +637,7 @@ public sealed class ClassIslandActionAiService
         var preview = new ActionExecutionPreview
         {
             Summary = request.Summary,
+            CancellationToken = cancellationToken,
             Items = preparedActions.Select(action => new ActionExecutionItemPreview(
                 action.Index + 1,
                 action.Id,
@@ -637,20 +648,16 @@ public sealed class ClassIslandActionAiService
         };
 
         cancellationToken.ThrowIfCancellationRequested();
-        if (!await confirmExecutionAsync(preview))
+        if (!await confirmExecutionAsync(preview).WaitAsync(cancellationToken).ConfigureAwait(false))
         {
             return SerializeToolResult("denied", "用户未允许执行，所有行动均未运行。");
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        if (securityDecision.RequiredAuthorizeLevel != AuthorizeLevel.None)
+        if (!StillAllowed()) return SerializeToolResult("denied", "审批期间权限、凭据或行动已变化，请重新确认。");
+        if (securityDecision.RequiresHostAuthorization)
         {
-            var hostAuthorized = _managementService is null
-                ? !AiActionSecurityPolicy.HasAnyCredentialConfigured(_getCredentialConfig())
-                : await AiActionSecurityPolicy.AuthorizeOnUiThreadAsync(
-                    _managementService,
-                    securityDecision.RequiredAuthorizeLevel,
-                    cancellationToken);
+            var hostAuthorized = _authorize is not null && await _authorize(securityDecision.RequiredAuthorizeLevel, cancellationToken).ConfigureAwait(false);
             if (!hostAuthorized)
             {
                 _logger.LogWarning(
@@ -676,6 +683,8 @@ public sealed class ClassIslandActionAiService
             });
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!StillAllowed()) return SerializeToolResult("denied", "验证期间权限、凭据或行动已变化，已取消执行。");
         preview.WasDispatched = true;
         var executionTask = _invokeActionSetAsync(actionSet);
         using var cancellationRegistration = cancellationToken.Register(() =>
@@ -695,7 +704,7 @@ public sealed class ClassIslandActionAiService
                 : item.IsCompleted
                     ? "completed"
                     : "not_executed",
-            error = item.Exception
+            error = item.Exception is null ? null : "行动执行失败，请查看本机日志。"
         }).ToArray();
         var completedCount = results.Count(result => result.status == "completed");
         var failedCount = results.Length - completedCount;
@@ -948,6 +957,36 @@ public sealed class ClassIslandActionAiService
         }, ToolJsonOptions);
     }
 
+    internal ActionExecutionItemPreview ValidateScheduledAction(ActionItem item, int index)
+    {
+        if (string.IsNullOrWhiteSpace(item.Id) || item.Id != item.Id.Trim() ||
+            !IActionService.ActionInfos.ContainsKey(item.Id) ||
+            IAppHost.Host?.Services.GetKeyedService<ActionBase>(item.Id) is not { } provider)
+            throw new InvalidOperationException($"无法识别或验证定时行动 {item.Id}，请先在 ClassIsland 中检查提供方。");
+
+        var settings = item.Settings is null ? (JsonElement?)null : JsonSerializer.SerializeToElement(item.Settings);
+        var known = new HashSet<string>(StringComparer.Ordinal);
+        if (item.Id == AppSettingsActionId && settings is { ValueKind: JsonValueKind.Object } obj &&
+            obj.TryGetProperty("Name", out var name) && name.ValueKind == JsonValueKind.String)
+            known.Add(name.GetString()!); // PrepareAction independently verifies the host whitelist and value.
+
+        var prepared = PrepareAction(new ExecuteActionRequest { Id = item.Id, Settings = settings }, index, known);
+        var type = FindActionSettingsType(provider.GetType());
+        if (type != GetActionCatalogSnapshot().ById[item.Id].SettingsType)
+            throw new InvalidOperationException($"定时行动 {item.Id} 的参数类型与提供方不一致。");
+
+        // The host will deserialize the saved JSON with its default options. Require
+        // identical effective parameters, including defaults and enum values.
+        if (type != null)
+        {
+            var hostValue = settings?.Deserialize(type) ?? Activator.CreateInstance(type);
+            if (prepared.Settings is not { } approved ||
+                !JsonElement.DeepEquals(approved, JsonSerializer.SerializeToElement(hostValue, type)))
+                throw new InvalidOperationException($"定时行动 {item.Id} 的实际参数与预览不一致。");
+        }
+        return new ActionExecutionItemPreview(index + 1, prepared.Id, prepared.Name, FormatJson(prepared.Settings));
+    }
+
     private PreparedAction PrepareAction(
         ExecuteActionRequest request,
         int index,
@@ -1005,6 +1044,8 @@ public sealed class ClassIslandActionAiService
         int index,
         IReadOnlySet<string> listedAppSettingNames)
     {
+        if (typedSettings.GetType().GetProperty("Mode")?.GetValue(typedSettings) is int mode && mode != 0)
+            throw new InvalidOperationException("AI 仅支持为应用设置指定明确的目标值。");
         var snapshot = GetAppSettingsSnapshot();
         var nameProperty = snapshot.NameProperty
                            ?? throw new InvalidOperationException(

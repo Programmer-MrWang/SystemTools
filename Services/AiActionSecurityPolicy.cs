@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Avalonia.Threading;
+using SystemTools.Helpers;
 using ClassIsland.Core.Abstractions.Services.Management;
 using ClassIsland.Shared.Enums;
 using ClassIsland.Shared.Models.Management;
@@ -52,7 +52,8 @@ public static class AiActionSecurityPolicy
         "SystemTools.Sleep",
         "SystemTools.LockScreen",
         "SystemTools.CameraCapture",
-        "SystemTools.ScreenShot"
+        "SystemTools.ScreenShot",
+        "SystemTools.TriggerCustomTrigger"
     };
 
     private static readonly HashSet<string> LowRiskActionIds = new(StringComparer.Ordinal)
@@ -63,27 +64,14 @@ public static class AiActionSecurityPolicy
         "SystemTools.ClearAllNotifications",
         "SystemTools.SetVolume",
         "SystemTools.AdjustScreenBrightness",
-        "SystemTools.BackgroundPlayAudio",
         "SystemTools.FullscreenClock",
         "SystemTools.ShowDesktop",
-        "SystemTools.BlackScreenHtml",
         "SystemTools.CloneDisplay",
         "SystemTools.ExtendDisplay",
         "SystemTools.InternalDisplay",
         "SystemTools.ExternalDisplay",
-        "SystemTools.ChangeWallpaper",
-        "SystemTools.SwitchTheme",
-        "SystemTools.SwitchSystemAccentColor",
-        "SystemTools.ShowFloatingWindow",
-        "SystemTools.ToggleFloatingWindowLayer",
-        "SystemTools.ToggleFloatingWindowProfile",
-        "SystemTools.SwitchFloatingWindowTheme",
-        "SystemTools.AutoSwitchClassIslandTheme",
-        "SystemTools.AutoHideMainWindowWhenOccluded",
-        "SystemTools.AutoOpenUsbDriveOnInsert",
         "SystemTools.CancelShutdown",
         "SystemTools.EnableMouse",
-        "SystemTools.EnableVoiceWakeAi",
         "SystemTools.WakeUpVoiceConversationAi",
         "SystemTools.ShowAiChatDialog",
         "SystemTools.OpenAppSettings",
@@ -248,10 +236,17 @@ public static class AiActionSecurityPolicy
             default:
                 if (HighRiskActionIds.Contains(id))
                 {
-                    if (isManagementEnabled && policy.DisableSettingsEditing)
+                    if (policy.DisableSettingsEditing)
                     {
                         return Blocked($"当前处于受限集控策略下，已禁止通过 AI 执行高危系统行动（{id}）。");
                     }
+                    // The host falls back to a user credential for an absent administrator.
+                    // Only an unmanaged, unrestricted, entirely credential-free PC may
+                    // use the detailed confirmation alone for immediate actions.
+                    if (string.IsNullOrWhiteSpace(credentialConfig.AdminCredential) &&
+                        (HasAnyCredentialConfigured(credentialConfig) || isManagementEnabled ||
+                         HasManagementRestrictions(policy)))
+                        return Blocked($"行动 {id} 需要管理员身份验证，当前未配置管理员凭据。");
                     level = AuthorizeLevel.Admin;
                 }
                 else if (LowRiskActionIds.Contains(id))
@@ -260,7 +255,7 @@ public static class AiActionSecurityPolicy
                 }
                 else
                 {
-                    if (isManagementEnabled && policy.DisableSettingsEditing)
+                    if (policy.DisableSettingsEditing)
                     {
                         return Blocked($"当前处于受限集控策略下，已禁止通过 AI 执行该自动化行动（{id}）。");
                     }
@@ -332,6 +327,11 @@ public static class AiActionSecurityPolicy
         _ => string.Empty
     };
 
+    private static bool HasManagementRestrictions(ManagementPolicy policy) =>
+        policy.DisableSettingsEditing || policy.DisableProfileEditing || policy.DisableProfileClassPlanEditing ||
+        policy.DisableProfileTimeLayoutEditing || policy.DisableProfileSubjectsEditing || policy.DisableDebugMenu ||
+        policy.DisableSplashCustomize || policy.DisableEasterEggs || !policy.AllowExitManagement;
+
     public static Task<bool> AuthorizeOnUiThreadAsync(
         IManagementService managementService,
         AuthorizeLevel level,
@@ -339,36 +339,30 @@ public static class AiActionSecurityPolicy
     {
         ArgumentNullException.ThrowIfNull(managementService);
         cancellationToken.ThrowIfCancellationRequested();
+        if (level == AuthorizeLevel.None) return Task.FromResult(true);
 
-        if (level == AuthorizeLevel.None || !HasAnyCredentialConfigured(managementService.CredentialConfig))
+        return AiUiOperation.RunAsync(token =>
         {
-            return Task.FromResult(true);
-        }
-
-        if (Dispatcher.UIThread.CheckAccess())
-        {
+            token.ThrowIfCancellationRequested();
+            var config = managementService.CredentialConfig;
+            if (!HasAnyCredentialConfigured(config) ||
+                (level == AuthorizeLevel.Admin && string.IsNullOrWhiteSpace(config.AdminCredential)))
+                return Task.FromResult(false);
             return managementService.AuthorizeByLevel(level);
-        }
+        }, cancellationToken);
+    }
 
-        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Dispatcher.UIThread.Post(async () =>
-        {
-            try
-            {
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    completion.TrySetCanceled(cancellationToken);
-                    return;
-                }
+    // Only compare credentials in memory. Never include their values in previews,
+    // exceptions, model messages or diagnostic records.
+    internal sealed class Approval(string? admin, string? user, bool managed, ActionSecurityDecision decision)
+    {
+        internal ActionSecurityDecision Decision { get; } = decision;
+        internal static Approval Capture(ManagementCredentialConfig config, bool managed,
+            ActionSecurityDecision decision) => new(config.AdminCredential, config.UserCredential, managed, decision);
 
-                completion.TrySetResult(await managementService.AuthorizeByLevel(level));
-            }
-            catch (Exception ex)
-            {
-                completion.TrySetException(ex);
-            }
-        });
-        return completion.Task;
+        internal bool IsCurrent(ManagementCredentialConfig config, bool isManaged, ActionSecurityDecision current) =>
+            !current.IsBlocked && current == Decision && managed == isManaged &&
+            admin == config.AdminCredential && user == config.UserCredential;
     }
 
     private static ActionSecurityDecision Blocked(string reason) =>

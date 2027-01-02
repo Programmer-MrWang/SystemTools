@@ -91,7 +91,7 @@ internal static class AiApprovalDialogHelper
                     _ => $"REPLACE {operation.Path}\n  原值：{operation.Before}\n  新值：{operation.After}"
                 }));
         var warningText =
-            "风险：AI 可能误解指令；课表、时间表或教师信息的错误修改可能立即影响显示、提醒和自动化。保存过程并非事务性，也不保证本次修改可由 .bak 完整撤销。请确认上方路径和值准确后再允许。";
+            "AI 可能误解指令。修改会立即影响显示、提醒和自动化。保存前会备份当前档案，请核对所有变更。";
         if (preview.RequiresHostAuthorization)
         {
             warningText +=

@@ -168,6 +168,9 @@ internal static partial class Program
         allowed = true;
         var ok = await Patch(add);
         Assert(authorization == 2 && saves == 1 && profile.TimeLayouts[layout].Layouts.Count == 1, ok);
+        var liveSet = profile.TimeLayouts[layout].Layouts[0].ActionSet;
+        Assert(liveSet != null && !ReferenceEquals(liveSet, preview!.CandidateProfile.TimeLayouts[layout].Layouts[0].ActionSet),
+            "The approval snapshot shares the live ActionSet.");
         var changeTime = new { op = "replace", path = path + "/0/StartTime", value = "10:45:00" };
         confirm = () => { policy.DisableSettingsEditing = true; return Task.FromResult(true); };
         await Patch(changeTime);

@@ -44,6 +44,8 @@ public sealed class ProfileModificationPreview
     internal string ScheduledActionDetails => ScheduledActions.Count == 0 ? string.Empty :
         "定时自动行动变更（需要管理员身份验证）\n" + string.Join("\n", ScheduledActions) + "\n\n";
 
+    internal Profile SourceProfile { get; init; } = null!;
+    internal string? OriginalDiskRevision { get; init; }
     internal string OriginalFingerprint { get; init; } = string.Empty;
 
     internal Profile OriginalProfile { get; init; } = null!;
@@ -417,16 +419,17 @@ public sealed partial class ClassIslandProfileAiService
         var managed = _isManagementEnabled();
         var profileAuthDecision = EvaluatePatch(managed, credentials, scheduled.Count > 0);
         if (profileAuthDecision.IsBlocked) throw new InvalidOperationException(profileAuthDecision.BlockReason);
+        var filePath = Path.Combine(CommonDirectories.AppRootFolderPath, "Profiles",
+            Path.GetFileName(_getCurrentProfilePath()));
         return new ProfileModificationPreview
         {
+            SourceProfile = _getProfile(),
+            OriginalDiskRevision = _saveProfile.Target is IProfileService ? ComputeRevision(File.ReadAllText(filePath)) : null,
             CancellationToken = token,
             ScheduledActions = scheduled,
             Approval = AiActionSecurityPolicy.Approval.Capture(credentials, managed, profileAuthDecision),
             ProfileFileName = _getCurrentProfilePath(),
-            ProfileFilePath = Path.Combine(
-                CommonDirectories.AppRootFolderPath,
-                "Profiles",
-                Path.GetFileName(_getCurrentProfilePath())),
+            ProfileFilePath = filePath,
             Summary = request.Summary,
             Operations = effectiveChanges,
             OriginalFingerprint = currentRevision,
@@ -441,7 +444,10 @@ public sealed partial class ClassIslandProfileAiService
     private void CommitPreview(ProfileModificationPreview preview)
     {
         EnsureApprovalCurrent(preview);
-        if (!string.Equals(_getCurrentProfilePath(), preview.ProfileFileName, StringComparison.Ordinal) ||
+        if (!ReferenceEquals(_getProfile(), preview.SourceProfile) ||
+            (preview.OriginalDiskRevision != null &&
+             preview.OriginalDiskRevision != ComputeRevision(File.ReadAllText(preview.ProfileFilePath))) ||
+            !string.Equals(_getCurrentProfilePath(), preview.ProfileFileName, StringComparison.Ordinal) ||
             !ReviewScheduledActions(preview.OriginalProfile, preview.CandidateProfile).SequenceEqual(preview.ScheduledActions))
             throw new InvalidOperationException("档案文件或定时行动已变化，请重新读取并确认。");
         preview.CancellationToken.ThrowIfCancellationRequested();
@@ -454,22 +460,34 @@ public sealed partial class ClassIslandProfileAiService
             throw new InvalidOperationException("等待确认期间档案已发生变化。为防止覆盖新内容，本次修改已取消，请让 AI 重新读取档案。");
         }
 
+        var host = _saveProfile.Target as IProfileService;
+        using var batch = PauseProfileAutoSave(preview.SourceProfile, host);
+        if (host != null)
+        {
+            if (batch == null)
+                throw new InvalidOperationException("当前宿主的档案保存方式不受支持，已取消修改。");
+            SaveBackup(SystemTools.Shared.GlobalConstants.PluginConfigFolder
+                ?? throw new IOException("无法确定备份目录。"), preview.OriginalProfile);
+        }
+
+        EnsureApprovalCurrent(preview);
+        preview.CancellationToken.ThrowIfCancellationRequested();
         try
         {
             SynchronizeProfileInPlace(preview.CandidateProfile, preview.TimePointOrigins);
-            _saveProfile();
+            SaveAndVerify(preview.CandidateProfile, preview.ProfileFilePath);
         }
         catch (Exception commitException)
         {
             try
             {
-                SynchronizeProfileInPlace(preview.OriginalProfile);
-                _saveProfile();
+                RestoreProfile(preview.OriginalProfile);
+                SaveAndVerify(preview.OriginalProfile, preview.ProfileFilePath);
             }
             catch (Exception rollbackException)
             {
                 throw new ProfileCommitException(
-                    "档案提交失败，自动回滚也未能完整保存。当前档案可能已经部分改变，请立即在档案编辑器中核对并手动保存或恢复备份。",
+                    "档案提交失败，自动回滚未能完整保存。请在档案编辑器中核对，必要时从插件配置目录的 ProfileBackups 恢复。",
                     mayHaveModifiedProfile: true,
                     new AggregateException(commitException, rollbackException));
             }
@@ -1614,38 +1632,33 @@ public sealed partial class ClassIslandProfileAiService
         IReadOnlyDictionary<Guid, IReadOnlyList<int?>>? timePointOrigins = null)
     {
         var target = _getProfile();
-        SynchronizeDictionaryInPlace(
-            target.TimeLayouts,
-            source.TimeLayouts,
-            (key, current, candidate) => SynchronizeTimeLayout(
-                current,
-                candidate,
-                timePointOrigins?.GetValueOrDefault(key)),
+        // Add dependencies before consumers, update live references, then remove
+        // consumers before dependencies. No reference to a deleted item is exposed.
+        SynchronizeDictionaryInPlace(target.Subjects, source.Subjects,
+            (_, current, candidate) => CopySerializableProperties(candidate, current), CloneViaJson);
+        SynchronizeDictionaryInPlace(target.ClassPlanGroups, source.ClassPlanGroups,
+            (_, current, candidate) => CopySerializableProperties(candidate, current), CloneViaJson);
+        SynchronizeDictionaryInPlace(target.TimeLayouts, source.TimeLayouts,
+            (key, current, candidate) => SynchronizeTimeLayout(current, candidate, timePointOrigins?.GetValueOrDefault(key)),
             CloneViaJson);
-        SynchronizeDictionaryInPlace(
-            target.Subjects,
-            source.Subjects,
-            (_, current, candidate) => CopySerializableProperties(candidate, current),
-            CloneViaJson);
-        SynchronizeDictionaryInPlace(
-            target.ClassPlanGroups,
-            source.ClassPlanGroups,
-            (_, current, candidate) => CopySerializableProperties(candidate, current),
-            CloneViaJson);
-        SynchronizeDictionaryInPlace(
-            target.ClassPlans,
-            source.ClassPlans,
-            (_, current, candidate) => SynchronizeClassPlan(current, candidate),
-            CloneViaJson);
-        SynchronizeDictionaryInPlace(
-            target.OrderedSchedules,
-            source.OrderedSchedules,
-            (_, current, candidate) => CopySerializableProperties(candidate, current),
-            CloneViaJson);
-        CopySerializableProperties(
-            source,
-            target,
-            DictionaryPropertyNames.Append(nameof(Profile.Id)).ToArray());
+        SynchronizeDictionaryInPlace(target.ClassPlans, source.ClassPlans,
+            (_, current, candidate) => SynchronizeClassPlan(current, candidate), CloneViaJson);
+        SynchronizeDictionaryInPlace(target.OrderedSchedules, source.OrderedSchedules,
+            (_, current, candidate) => CopySerializableProperties(candidate, current), CloneViaJson);
+        CopySerializableProperties(source, target, DictionaryPropertyNames.Append(nameof(Profile.Id)).ToArray());
+
+        RemoveMissing(target.OrderedSchedules, source.OrderedSchedules);
+        RemoveMissing(target.ClassPlans, source.ClassPlans);
+        RemoveMissing(target.TimeLayouts, source.TimeLayouts);
+        RemoveMissing(target.ClassPlanGroups, source.ClassPlanGroups);
+        RemoveMissing(target.Subjects, source.Subjects);
+    }
+
+    private static void RemoveMissing<TKey, TValue>(
+        ObservableDictionary<TKey, TValue> target,
+        ObservableDictionary<TKey, TValue> source) where TKey : notnull
+    {
+        foreach (var key in target.Keys.Where(key => !source.ContainsKey(key)).ToArray()) target.Remove(key);
     }
 
     private static void SynchronizeTimeLayout(
@@ -1787,11 +1800,6 @@ public sealed partial class ClassIslandProfileAiService
         Func<TValue, TValue> cloneForAdd)
         where TKey : notnull
     {
-        foreach (var key in target.Keys.Where(key => !source.ContainsKey(key)).ToArray())
-        {
-            target.Remove(key);
-        }
-
         foreach (var (key, candidateValue) in source)
         {
             if (!target.TryGetValue(key, out var currentValue))
@@ -1814,7 +1822,7 @@ public sealed partial class ClassIslandProfileAiService
         {
             if (!property.CanRead || !property.CanWrite ||
                 excluded.Contains(property.Name) ||
-                property.GetCustomAttribute<JsonIgnoreAttribute>() is not null)
+                property.GetCustomAttribute<JsonIgnoreAttribute>() is { Condition: JsonIgnoreCondition.Always })
             {
                 continue;
             }
@@ -1827,7 +1835,30 @@ public sealed partial class ClassIslandProfileAiService
                 continue;
             }
 
-            property.SetValue(target, newValue);
+            if (newValue is null or string or ValueType)
+            {
+                property.SetValue(target, newValue);
+                continue;
+            }
+
+            var copy = JsonSerializer.SerializeToElement(newValue, property.PropertyType, ProfileJsonOptions)
+                .Deserialize(property.PropertyType, ProfileJsonOptions);
+            if (currentValue is System.Collections.IList { IsReadOnly: false, IsFixedSize: false } currentItems &&
+                copy is System.Collections.IList newItems)
+            {
+                // Preserve the collection and its listeners. The values belong to a
+                // fresh snapshot, never to the mutable preview shown to the user.
+                for (var i = 0; i < newItems.Count; i++)
+                {
+                    if (i >= currentItems.Count) currentItems.Add(newItems[i]);
+                    else if (!Equals(currentItems[i], newItems[i])) currentItems[i] = newItems[i];
+                }
+                while (currentItems.Count > newItems.Count) currentItems.RemoveAt(currentItems.Count - 1);
+            }
+            else
+            {
+                property.SetValue(target, copy);
+            }
         }
     }
 

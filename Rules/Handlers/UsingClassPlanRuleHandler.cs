@@ -17,11 +17,18 @@ public partial class Plugin
         }
 
         var profile = IAppHost.TryGetService<IProfileService>()?.Profile;
-        if (profile == null || !profile.ClassPlans.TryGetValue(classPlanId, out var classPlan))
-        {
-            return false;
-        }
+        return profile != null && MatchesClassPlan(profile, classPlanId, ruleSettings.IncludeTemporaryCopies);
+    }
 
-        return classPlan.IsActivated;
+    internal static bool MatchesClassPlan(ClassIsland.Shared.Models.Profile.Profile profile, Guid id, bool includeCopies)
+    {
+        if (!profile.ClassPlans.TryGetValue(id, out var selected)) return false;
+        if (selected.IsActivated) return true;
+        if (includeCopies)
+        {
+            foreach (var item in profile.ClassPlans.Values)
+                if (item.IsActivated && item.IsOverlay && item.OverlaySourceId == id) return true;
+        }
+        return false;
     }
 }

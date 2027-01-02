@@ -10,7 +10,7 @@ using SystemTools.Triggers;
 
 namespace RulesetAndHotkeySmoke;
 
-internal static class Program
+internal static partial class Program
 {
     private const int ModAlt = 0x0001;
     private const int ModCtrl = 0x0002;
@@ -29,6 +29,10 @@ internal static class Program
         Console.OutputEncoding = Encoding.UTF8;
         Console.WriteLine("=== SystemTools Ruleset & Hotkey Smoke Tests ===");
 
+        RunTest("Hotkey allocation wraps and skips in-use IDs", TestIdWrap);
+        RunTest("Old trigger settings fan out to every matching subscriber and read auto.json once", TestCustomTriggers);
+        RunTest("Temporary profile copies only match on opt-in", TestTemporaryRules);
+        await RunAsyncTest("USB detection waits for readiness and window hits honor Z order", TestUsbAndWindowAsync);
         await RunAsyncTest("BUG1: Media monitor returns immediately while async init is blocked and notifies on completion",
             TestMediaNonBlockingInitAndNotify);
         await RunAsyncTest("BUG1: Media monitor deduplicates unchanged notifications and coalesces rapid events",

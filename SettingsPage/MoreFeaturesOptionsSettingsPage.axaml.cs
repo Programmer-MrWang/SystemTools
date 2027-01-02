@@ -145,7 +145,7 @@ public partial class MoreFeaturesOptionsSettingsPage : SettingsPageBase
             Directory.CreateDirectory(folder);
             foreach (var file in files)
             {
-                await File.WriteAllBytesAsync(Path.Combine(folder, file.FileName), file.Content);
+                await Task.Run(() => AtomicConfigFile.WriteBytesAtomically(Path.Combine(folder, file.FileName), file.Content));
             }
 
             return folder;
@@ -170,7 +170,7 @@ public partial class MoreFeaturesOptionsSettingsPage : SettingsPageBase
         }
 
         var content = await Task.Run(() => exporter.BuildWorkbook(source, options));
-        await File.WriteAllBytesAsync(path, content);
+        await Task.Run(() => AtomicConfigFile.WriteBytesAtomically(path, content));
         return path;
     }
 

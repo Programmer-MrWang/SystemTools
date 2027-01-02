@@ -26,6 +26,7 @@ internal static class SpeechDependencyInstaller
     public const string VoskWorkerSizeDisplay = "51 MB";
     internal const string WorkerVersionMarkerFileName = ".voskworker-package-md5";
 
+    internal static readonly SemaphoreSlim ActivationGate = new(1, 1);
     internal static readonly SemaphoreSlim WorkerInstallGate = new(1, 1);
 
     // VoskWorker self-contained release contains ~202 files (~132 MB).
@@ -358,13 +359,15 @@ internal static class SpeechDependencyInstaller
         var movedExistingToBackup = false;
         var movedNewToTarget = false;
         var keepBackup = false;
+        var gateHeld = false;
 
         try
         {
             SafeZipExtractor.ExtractToDirectorySafely(archivePath, stagingPath, limits, cancellationToken);
             var sourcePath = locateAndValidateSource(stagingPath);
 
-            cancellationToken.ThrowIfCancellationRequested();
+            ActivationGate.Wait(cancellationToken);
+            gateHeld = true;
             if (canSwapNow is not null && !canSwapNow())
             {
                 throw new SpeechWorkerBusyException("语音识别服务正在使用中，已延后覆盖更新。");
@@ -414,6 +417,7 @@ internal static class SpeechDependencyInstaller
         }
         finally
         {
+            if (gateHeld) ActivationGate.Release();
             FaceDependencyInstaller.TryDeleteDirectory(stagingPath);
             if (!keepBackup)
             {

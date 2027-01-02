@@ -1,7 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Threading;
+using Microsoft.Win32.SafeHandles;
 
 namespace SystemTools.Services;
 
@@ -14,13 +14,9 @@ internal sealed class ChildProcessJob : IDisposable
     private const uint JobObjectLimitKillOnJobClose = 0x00002000;
     private const int JobObjectExtendedLimitInformationClass = 9;
 
-    private IntPtr _handle;
-    private bool _disposed;
+    private readonly SafeFileHandle _handle;
 
-    private ChildProcessJob(IntPtr handle)
-    {
-        _handle = handle;
-    }
+    private ChildProcessJob(SafeFileHandle handle) => _handle = handle;
 
     public static ChildProcessJob? TryCreate()
     {
@@ -30,8 +26,9 @@ internal sealed class ChildProcessJob : IDisposable
         }
 
         var handle = CreateJobObjectW(IntPtr.Zero, null);
-        if (handle == IntPtr.Zero)
+        if (handle.IsInvalid)
         {
+            handle.Dispose();
             return null;
         }
 
@@ -46,7 +43,7 @@ internal sealed class ChildProcessJob : IDisposable
         var length = (uint)Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>();
         if (!SetInformationJobObject(handle, JobObjectExtendedLimitInformationClass, ref info, length))
         {
-            CloseHandle(handle);
+            handle.Dispose();
             return null;
         }
 
@@ -55,30 +52,18 @@ internal sealed class ChildProcessJob : IDisposable
 
     public bool TryAssignProcess(Process process)
     {
-        if (_disposed || _handle == IntPtr.Zero || process.HasExited)
-        {
-            return false;
-        }
-
         try
         {
-            return AssignProcessToJobObject(_handle, process.Handle);
+            return !_handle.IsClosed && !process.HasExited &&
+                   AssignProcessToJobObject(_handle, process.SafeHandle);
         }
-        catch
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
             return false;
         }
     }
 
-    public void Dispose()
-    {
-        _disposed = true;
-        var handle = Interlocked.Exchange(ref _handle, IntPtr.Zero);
-        if (handle != IntPtr.Zero)
-        {
-            CloseHandle(handle);
-        }
-    }
+    public void Dispose() => _handle.Dispose();
 
     [StructLayout(LayoutKind.Sequential)]
     private struct JOBOBJECT_BASIC_LIMIT_INFORMATION
@@ -117,21 +102,17 @@ internal sealed class ChildProcessJob : IDisposable
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string? lpName);
+    private static extern SafeFileHandle CreateJobObjectW(IntPtr lpJobAttributes, string? lpName);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetInformationJobObject(
-        IntPtr hJob,
+        SafeFileHandle hJob,
         int jobObjectInfoClass,
         ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION lpJobObjectInfo,
         uint cbJobObjectInfoLength);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CloseHandle(IntPtr hObject);
+    private static extern bool AssignProcessToJobObject(SafeFileHandle hJob, SafeProcessHandle hProcess);
 }

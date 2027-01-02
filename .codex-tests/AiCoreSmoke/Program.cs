@@ -24,8 +24,56 @@ internal static partial class Program
     private static int _passed;
     private static int _failed;
 
-    public static async Task<int> Main()
+    private static async Task TestWorkerLifecycleAsync()
     {
+        using var service = new VoskSpeechService(NullLogger<VoskSpeechService>.Instance);
+        var errors = new List<string>();
+        using var startup = new CancellationTokenSource();
+        var waiting = service.TryAcquireModelAsync(errors.Add, startup.Token);
+        var joining = service.TryAcquireModelAsync(errors.Add);
+        startup.Cancel();
+        using var canceled = await waiting;
+        canceled?.Dispose();
+        using var first = await joining;
+        Assert(first is not null && service.IsModelLoaded, "Worker did not start. " + string.Join(" | ", errors));
+        Assert(!service.CanSwapWorker, "An active worker must block the automatic update.");
+        var owned = (VoskSpeechService.WorkerSession)typeof(VoskSpeechService)
+            .GetField("_worker", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(service)!;
+        Assert(Path.GetFullPath(owned.Process.StartInfo.FileName).StartsWith(
+            Path.GetFullPath("Cache") + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase),
+            "Lifecycle test must use the isolated cache.");
+        owned.Process.Kill();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (service.IsModelLoaded) await Task.Delay(10, deadline.Token);
+        await using var reservation = await service.TryAcquireConversationAsync(errors.Add);
+        Assert(reservation is not null && service.IsDictationActive, "Worker reservation failed. " + string.Join(" | ", errors));
+        first!.Dispose();
+        Assert(service.IsModelLoaded, "Stale lease stopped a new worker.");
+        await reservation!.DisposeAsync();
+        await service.StopAndUnloadWorkerAsync();
+        Assert(service.CanSwapWorker, "After exit the worker may be updated.");
+        Assert(!service.IsDictationActive && !service.IsModelLoaded && errors.Count == 0, "Worker release failed.");
+    }
+
+    public static async Task<int> Main(string[] args)
+    {
+        if (args is ["--worker-lifecycle", var isolatedRoot])
+        {
+            Directory.SetCurrentDirectory(Path.GetFullPath(isolatedRoot));
+            await RunAsyncTest("Real worker can load, reserve and unload without microphone access", TestWorkerLifecycleAsync);
+            return _failed == 0 ? 0 : 1;
+        }
+
+        await RunAsyncTest("Cancel followed by DisposeAsync joins the actual cancellation", async () =>
+        {
+            var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var session = new VoskSpeechService.DictationSession(() => Task.CompletedTask, () => signal.Task);
+            session.Cancel();
+            var dispose = session.DisposeAsync().AsTask();
+            Assert(!dispose.IsCompleted, "Dispose must not skip a pending cancellation.");
+            signal.SetResult();
+            await dispose.WaitAsync(TimeSpan.FromSeconds(2));
+        });
         await RunAsyncTest("Retry preserves committed history and attachments until success", () => TestRegenerationAsync(false));
         await RunAsyncTest("Edit preserves committed history, attachments and draft until success", () => TestRegenerationAsync(true));
         await RunAsyncTest("Replacement preserves prefix on missing file, automatic save and window close", TestRegenerationBoundariesAsync);

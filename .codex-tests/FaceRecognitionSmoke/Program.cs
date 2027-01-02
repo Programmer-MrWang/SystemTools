@@ -32,6 +32,7 @@ internal static class Program
             : null;
 
         RunTest("PluginService type discovery loads SystemTools without OpenCvSharp", () => TestPluginAssemblyLoadsWithoutOpenCvSharp(sdkOnly));
+        RunTest("OpenCV frame types stay out of fields, closures and inlineable signatures", TestOpenCvBoundaries);
         RunTest("CameraDeviceService.BuildDisplayNames deduplicates names", TestCameraDisplayNames);
         RunTest("CameraDeviceService.ResolvePreferredCamera rules", TestResolvePreferredCamera);
         RunTest("CameraCaptureSettingsControl.BuildCameraOptions preserves legacy names", TestCameraCaptureLegacyOptions);
@@ -174,6 +175,16 @@ internal static class Program
             Assert(currentFrameField.FieldType == typeof(IDisposable),
                 $"_currentFrame must be IDisposable to isolate OpenCvSharp.Mat, got {currentFrameField.FieldType.FullName}");
 
+            // Even an unused camera or a missing-model configuration must be releasable
+            // before the dependency installer has provided the optional binaries.
+            var cameraType = asm.GetType("SystemTools.Services.CameraCaptureService", true)!;
+            using ((IDisposable)Activator.CreateInstance(cameraType)!) { }
+            var engineType = asm.GetType("SystemTools.Services.FaceRecognitionService", true)!;
+            using (var idle = (IDisposable)Activator.CreateInstance(engineType, Path.Combine(pluginDir, "missing-model"))!)
+            {
+                Assert(engineType.GetMethod("Initialize")!.Invoke(idle, null) is false,
+                    "A missing model should leave the engine inactive.");
+            }
             Assert(!alc.OpenCvRequested, "OpenCvSharp must NOT be requested during PluginService type discovery, Plugin/Settings instantiation, or Authorizer field inspection");
             Console.WriteLine($"       Loaded {allTypes.Length} types ({exported.Length} exported), instantiated {pluginType!.FullName} & {settingsType.FullName} with 0 OpenCvSharp loads.");
         }
@@ -181,6 +192,39 @@ internal static class Program
         {
             alc.Unload();
         }
+    }
+
+    private static void TestOpenCvBoundaries()
+    {
+        // Inspect metadata in the normal smoke-test context where the managed package is
+        // available. The preceding discovery test independently rejects any OpenCV request.
+        static bool ContainsNativeValue(Type type)
+        {
+            if (type.IsGenericParameter) return false;
+            if (type.HasElementType) return ContainsNativeValue(type.GetElementType()!);
+            return type == typeof(Mat) || (type.IsValueType && type.Assembly == typeof(Mat).Assembly) ||
+                   (type.IsGenericType && type.GetGenericArguments().Any(ContainsNativeValue));
+        }
+
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Public |
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly |
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Instance;
+        var references = new List<string>();
+        foreach (var type in typeof(SystemTools.Plugin).Assembly.GetTypes())
+        {
+            foreach (var field in type.GetFields(flags))
+                if (ContainsNativeValue(field.FieldType)) references.Add($"{type.Name}.{field.Name}");
+            foreach (var property in type.GetProperties(flags))
+                if (ContainsNativeValue(property.PropertyType)) references.Add($"{type.Name}.{property.Name}");
+            foreach (var method in type.GetMethods(flags).Cast<System.Reflection.MethodBase>().Concat(type.GetConstructors(flags)))
+            {
+                if ((method.MethodImplementationFlags & System.Reflection.MethodImplAttributes.NoInlining) != 0) continue;
+                if ((method is System.Reflection.MethodInfo info && ContainsNativeValue(info.ReturnType)) ||
+                    method.GetParameters().Any(p => ContainsNativeValue(p.ParameterType)))
+                    references.Add($"{type.Name}.{method.Name}()");
+            }
+        }
+        Assert(references.Count == 0, "Unisolated OpenCV types: " + string.Join(", ", references));
     }
 
     private static IReadOnlyList<CameraDeviceInfo> InvokeBuildDisplayNames(
@@ -981,6 +1025,31 @@ internal static class Program
         }
     }
 
+    private static void TestFrameOwnership(Mat sample)
+    {
+        using var camera = new CameraCaptureService();
+        var deliver = typeof(CameraCaptureService).GetMethod("DeliverFrame",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        var calls = 0;
+        void Consume(object? sender, Mat frame)
+        {
+            using (frame)
+            {
+                Assert(ReferenceEquals(sender, camera) && !frame.Empty() && frame.Data != sample.Data,
+                    "Expected an independent clone for each subscriber.");
+                calls++;
+            }
+        }
+        camera.FrameCaptured += Consume;
+        camera.FrameCaptured += Consume;
+        deliver.Invoke(camera, [sample]);
+        camera.FrameCaptured -= Consume;
+        deliver.Invoke(camera, [sample]);
+        camera.FrameCaptured -= Consume;
+        deliver.Invoke(camera, [sample]);
+        Assert(calls == 3 && !sample.Empty(), "Incorrect event lifetime or shared frame disposal.");
+    }
+
     private static async Task TestRealOnnxChinesePathAsync(string zipPath, string? faceImagePath)
     {
         var tempRoot = Path.Combine(Path.GetTempPath(), $"SystemTools_测试中文路径_{Guid.NewGuid():N}", "人脸识别依赖");
@@ -1029,6 +1098,7 @@ internal static class Program
 
             // Blank frame -> NoFace
             using var blank = new Mat(480, 640, MatType.CV_8UC3, Scalar.Black);
+            TestFrameOwnership(blank);
             var blankResult = service.ExtractFace(blank);
             Assert(blankResult.Status == FaceExtractStatus.NoFace, $"Expected NoFace on blank frame, got {blankResult.Status}");
 

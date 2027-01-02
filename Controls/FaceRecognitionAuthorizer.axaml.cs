@@ -618,6 +618,13 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AttachCameraEvents(CameraCaptureService camera)
+    {
+        camera.FrameCaptured += OnFrameCaptured;
+        camera.CaptureFailed += OnCameraCaptureFailed;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private void DetachCameraEvents(CameraCaptureService camera)
     {
         camera.FrameCaptured -= OnFrameCaptured;
@@ -922,14 +929,12 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
         UpdateCaptureButtonText();
 
         var cameraService = new CameraCaptureService();
-        cameraService.FrameCaptured += OnFrameCaptured;
-        cameraService.CaptureFailed += OnCameraCaptureFailed;
+        AttachCameraEvents(cameraService);
 
         var started = await cameraService.StartAsync(device.Index, 640, 480);
         if (!started || !IsCurrentGeneration(generation))
         {
-            cameraService.FrameCaptured -= OnFrameCaptured;
-            cameraService.CaptureFailed -= OnCameraCaptureFailed;
+            DetachCameraEvents(cameraService);
             _ = Task.Run(() =>
             {
                 cameraService.Stop();
@@ -949,8 +954,7 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
         {
             if (!IsCurrentGenerationLocked(generation) || _cameraService != null)
             {
-                cameraService.FrameCaptured -= OnFrameCaptured;
-                cameraService.CaptureFailed -= OnCameraCaptureFailed;
+                DetachCameraEvents(cameraService);
                 _ = Task.Run(() =>
                 {
                     cameraService.Stop();
@@ -1012,8 +1016,7 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
 
         if (oldCamera != null)
         {
-            oldCamera.FrameCaptured -= OnFrameCaptured;
-            oldCamera.CaptureFailed -= OnCameraCaptureFailed;
+            DetachCameraEvents(oldCamera);
             await oldCamera.StopAsync();
             oldCamera.Dispose();
         }
@@ -1052,8 +1055,7 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
 
         if (sender is CameraCaptureService failedService)
         {
-            failedService.FrameCaptured -= OnFrameCaptured;
-            failedService.CaptureFailed -= OnCameraCaptureFailed;
+            DetachCameraEvents(failedService);
             _ = Task.Run(failedService.Dispose);
         }
 
@@ -1073,33 +1075,29 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
         });
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private void OnFrameCaptured(object? sender, Mat frame)
     {
         FaceRecognitionService? faceService;
+        IDisposable? oldFrame;
         int generation;
         lock (_resourceLock)
         {
-            if (!IsCurrentGenerationActiveLocked() || !ReferenceEquals(sender, _cameraService))
+            faceService = _runtimeLease?.Service;
+            if (faceService == null || !IsCurrentGenerationActiveLocked() || !ReferenceEquals(sender, _cameraService))
             {
                 frame.Dispose();
                 return;
             }
 
-            faceService = _runtimeLease?.Service;
+            // Deactivation cannot clear the preview between validating the session
+            // and handing off its last frame.
             generation = _lifecycleGeneration;
-        }
-
-        if (faceService == null)
-        {
-            frame.Dispose();
-            return;
-        }
-
-        IDisposable? oldFrame;
-        lock (_frameLock)
-        {
-            oldFrame = _currentFrame;
-            _currentFrame = frame;
+            lock (_frameLock)
+            {
+                oldFrame = _currentFrame;
+                _currentFrame = frame;
+            }
         }
         oldFrame?.Dispose();
 
@@ -1117,7 +1115,7 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
                     return;
                 }
 
-                using var previewFrame = CloneCurrentFrame();
+                using var previewFrame = (Mat?)CloneCurrentFrame();
                 if (!IsCurrentGeneration(generation) || previewFrame == null || previewFrame.Empty())
                 {
                     return;
@@ -1135,28 +1133,43 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
                     if (now - Volatile.Read(ref _lastVerifyTickMs) >= VerifyThrottleMs &&
                         _verifySemaphore.Wait(0))
                     {
-                        Volatile.Write(ref _lastVerifyTickMs, now);
-                        CancellationToken token;
-                        lock (_resourceLock)
+                        var verificationStarted = false;
+                        try
                         {
-                            if (!IsCurrentGenerationLocked(generation))
+                            Volatile.Write(ref _lastVerifyTickMs, now);
+                            CancellationToken token;
+                            lock (_resourceLock)
                             {
-                                _verifySemaphore.Release();
-                                return;
+                                if (!IsCurrentGenerationLocked(generation))
+                                {
+                                    return;
+                                }
+
+                                if (_verifyCts == null || _verifyCts.IsCancellationRequested)
+                                {
+                                    _verifyCts?.Dispose();
+                                    _verifyCts = new CancellationTokenSource();
+                                }
+                                token = _verifyCts.Token;
                             }
 
-                            if (_verifyCts == null || _verifyCts.IsCancellationRequested)
-                            {
-                                _verifyCts?.Dispose();
-                                _verifyCts = new CancellationTokenSource();
-                            }
-                            token = _verifyCts.Token;
+                            var processMat = previewFrame.Clone();
+                            _ = DoVerifyAsync(processMat, token, faceService, generation);
+                            verificationStarted = true;
                         }
-
-                        var processMat = previewFrame.Clone();
-                        _ = DoVerifyAsync(processMat, token, faceService, generation);
+                        finally
+                        {
+                            // DoVerifyAsync owns the slot once scheduled. Until then, a
+                            // stale session or failed native clone must return it here.
+                            if (!verificationStarted) _verifySemaphore.Release();
+                        }
                     }
                 }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[SystemTools] 人脸预览失败：{ex.Message}");
+                if (IsCurrentGeneration(generation)) SetStatus("画面处理失败，正在重试…", true);
             }
             finally
             {
@@ -1166,7 +1179,7 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private Mat? CloneCurrentFrame()
+    private IDisposable? CloneCurrentFrame()
     {
         lock (_frameLock)
         {
@@ -1179,6 +1192,7 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
         }
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private void UpdatePreview(Mat frame)
     {
         if (_bitmap == null ||
@@ -1424,7 +1438,7 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
         }
 
         using var snapshot = CloneCurrentFrame();
-        if (snapshot == null || snapshot.Empty())
+        if (snapshot == null)
         {
             Settings.OperationFinished = true;
             SetStatus("尚未获取到摄像头画面，请稍后重试。", true);
@@ -1446,7 +1460,7 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
 
         try
         {
-            var result = await Task.Run(() => faceService.ExtractFace(snapshot, rejectMultipleFaces: true));
+            var result = await Task.Run(() => ExtractFrame(faceService, snapshot, rejectMultipleFaces: true));
             if (!IsCurrentGeneration(generation))
             {
                 return;
@@ -1506,8 +1520,13 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
         }
     }
 
+    // Only IDisposable crosses a task or an await. Mat stays inside the native boundary.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static FaceExtractResult ExtractFrame(FaceRecognitionService service, IDisposable frame, bool rejectMultipleFaces)
+        => service.ExtractFace((Mat)frame, rejectMultipleFaces);
+
     private async Task DoVerifyAsync(
-        Mat mat,
+        IDisposable mat,
         CancellationToken cancellationToken,
         FaceRecognitionService faceService,
         int generation)
@@ -1540,7 +1559,7 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
                 }
 
                 var extractResult = await Task.Run(
-                    () => faceService.ExtractFace(mat, rejectMultipleFaces: false),
+                    () => ExtractFrame(faceService, mat, rejectMultipleFaces: false),
                     cancellationToken);
 
                 cancellationToken.ThrowIfCancellationRequested();

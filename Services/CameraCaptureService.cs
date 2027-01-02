@@ -2,6 +2,7 @@ using OpenCvSharp;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -18,7 +19,8 @@ public class CameraCaptureService : IDisposable
     private static readonly Dictionary<int, TaskCompletionSource> CameraReservations = [];
 
     private readonly object _lifecycleLock = new();
-    private VideoCapture? _capture;
+    // Stopping an unused service must not require the optional OpenCV assembly.
+    private IDisposable? _capture;
     private CancellationTokenSource? _cts;
     private Task? _captureTask;
     private int? _reservedCameraIndex;
@@ -53,7 +55,19 @@ public class CameraCaptureService : IDisposable
 
     public CameraCaptureBackend ActiveBackend { get; private set; } = CameraCaptureBackend.Auto;
 
-    public event EventHandler<Mat>? FrameCaptured;
+    // Preserve the public event without an EventHandler<Mat> backing field.
+    // The host may inspect the plugin before optional assemblies are available.
+    private readonly object _handlerLock = new();
+    private Delegate? _frameCaptured;
+
+    public event EventHandler<Mat>? FrameCaptured
+    {
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        add { lock (_handlerLock) _frameCaptured = Delegate.Combine(_frameCaptured, value); }
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        remove { lock (_handlerLock) _frameCaptured = Delegate.Remove(_frameCaptured, value); }
+    }
+
     public event EventHandler<string>? CaptureFailed;
 
     public async Task<bool> StartAsync(
@@ -76,6 +90,7 @@ public class CameraCaptureService : IDisposable
             cancellationToken).ConfigureAwait(false);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public bool Start(
         int cameraIndex = 0,
         int width = 640,
@@ -139,6 +154,7 @@ public class CameraCaptureService : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static (VideoCapture? Capture, CameraCaptureBackend Backend) OpenCapture(
         int cameraIndex,
         CameraCaptureBackend preferredBackend,
@@ -187,6 +203,7 @@ public class CameraCaptureService : IDisposable
         return (null, CameraCaptureBackend.Auto);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void TryApplyCaptureDimensions(VideoCapture capture, int width, int height)
     {
         try
@@ -206,14 +223,36 @@ public class CameraCaptureService : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void DeliverFrame(Mat frame)
+    {
+        Delegate? handlers;
+        lock (_handlerLock) handlers = _frameCaptured;
+        if (handlers == null) return;
+
+        // Each subscriber owns its own copy. One preview can dispose a frame
+        // immediately without invalidating the frame for the next subscriber.
+        foreach (EventHandler<Mat> handler in handlers.GetInvocationList())
+        {
+            var copy = frame.Clone();
+            try { handler(this, copy); }
+            catch
+            {
+                copy.Dispose();
+                throw;
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private void CaptureLoop(VideoCapture capture, CancellationToken cancellationToken, long sessionId)
     {
-        using var frame = new Mat();
         var consecutiveFailures = 0;
         string? failureReason = null;
 
         try
         {
+            using var frame = new Mat();
             while (!cancellationToken.IsCancellationRequested)
             {
                 var readOk = capture.Read(frame);
@@ -225,21 +264,7 @@ public class CameraCaptureService : IDisposable
                 if (readOk && !frame.Empty())
                 {
                     consecutiveFailures = 0;
-                    var handler = FrameCaptured;
-                    if (handler != null)
-                    {
-                        var capturedFrame = frame.Clone();
-                        try
-                        {
-                            // 订阅方接管克隆帧的所有权并负责释放。
-                            handler(this, capturedFrame);
-                        }
-                        catch
-                        {
-                            capturedFrame.Dispose();
-                            throw;
-                        }
-                    }
+                    DeliverFrame(frame);
                 }
                 else
                 {
@@ -265,7 +290,7 @@ public class CameraCaptureService : IDisposable
 
         if (failureReason != null && !cancellationToken.IsCancellationRequested)
         {
-            VideoCapture? ownedCapture = null;
+            IDisposable? ownedCapture = null;
             CancellationTokenSource? ownedCts = null;
             int? ownedIndex = null;
             TaskCompletionSource? ownedReservationTcs = null;
@@ -340,17 +365,18 @@ public class CameraCaptureService : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ReleaseCapture(
-        VideoCapture? capture,
+        IDisposable? capture,
         CancellationTokenSource? cts,
         int? cameraIndex,
         TaskCompletionSource? reservationTcs)
     {
         try
         {
-            if (capture?.IsOpened() == true)
+            if (capture is VideoCapture video && video.IsOpened())
             {
-                capture.Release();
+                video.Release();
             }
         }
         catch (Exception ex)

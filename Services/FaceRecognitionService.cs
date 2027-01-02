@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SystemTools.Shared;
 
@@ -90,30 +91,33 @@ public class FaceRecognitionService : IDisposable
     {
         lock (_nativeLock)
         {
-            return InitializeCore();
+            if (_isInitialized) return true;
+            if (!IsModelAvailable)
+            {
+                LastError = "缺少完整的 YuNet 或 SFace ONNX 模型文件。";
+                return false;
+            }
+
+            // Assembly resolution can fail before execution reaches InitializeCore's
+            // try block. Leave the engine inactive so the repair UI remains usable.
+            try { return InitializeCore(); }
+            catch (Exception ex) when (ex is FileNotFoundException or FileLoadException or BadImageFormatException or TypeLoadException)
+            {
+                LastError = "人脸识别依赖不可用，请重新下载或导入模型包。";
+                System.Diagnostics.Debug.WriteLine(ex.Message);
+                return false;
+            }
         }
     }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private bool InitializeCore()
     {
-        if (_isInitialized)
-        {
-            return true;
-        }
-
         LastError = null;
         try
         {
             var detectorPath = Path.Combine(_modelDir, DependencyPaths.FaceDetectionModelFileName);
             var recognizerPath = Path.Combine(_modelDir, DependencyPaths.FaceRecognitionModelFileName);
-
-            if (!FileHasMinSize(detectorPath, DependencyPaths.MinFaceDetectionModelBytes) ||
-                !FileHasMinSize(recognizerPath, DependencyPaths.MinFaceRecognitionModelBytes))
-            {
-                LastError = "缺少完整的 YuNet 或 SFace ONNX 模型文件。";
-                return false;
-            }
 
             // 以字节数组反序列化 ONNX 模型，避免 Windows 中文/非 ASCII 路径问题。
             var detectorBytes = FaceDependencyInstaller.ReadVerifiedModel(detectorPath);
@@ -146,6 +150,7 @@ public class FaceRecognitionService : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public FaceExtractResult ExtractFace(
         Mat bgrFrame,
         bool rejectMultipleFaces = false,
@@ -158,6 +163,7 @@ public class FaceRecognitionService : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public float[]? ExtractEmbeddingFromAligned112(Mat alignedBgr112)
     {
         lock (_nativeLock)
@@ -171,6 +177,7 @@ public class FaceRecognitionService : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private FaceExtractResult ExtractFaceCore(
         Mat bgrFrame,
         bool rejectMultipleFaces,
@@ -253,6 +260,7 @@ public class FaceRecognitionService : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private List<DetectedFace> DetectFacesCore(Mat bgrFrame, float scoreThreshold, float nmsThreshold)
     {
         var origW = bgrFrame.Width;
@@ -435,10 +443,19 @@ public class FaceRecognitionService : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static Mat AlignFace112(Mat bgrFrame, DetectedFace face)
     {
-        var srcPoints = face.Landmarks.Select(p => new Point2f(p.X, p.Y)).ToArray();
-        var dstPoints = StandardLandmarks112.Select(p => new Point2f(p.X, p.Y)).ToArray();
+        // LINQ would emit static Func<..., Point2f> fields on a compiler-generated type.
+        var srcPoints = new Point2f[StandardLandmarks112.Length];
+        var dstPoints = new Point2f[StandardLandmarks112.Length];
+        for (var i = 0; i < srcPoints.Length; i++)
+        {
+            var source = face.Landmarks[i];
+            var target = StandardLandmarks112[i];
+            srcPoints[i] = new Point2f(source.X, source.Y);
+            dstPoints[i] = new Point2f(target.X, target.Y);
+        }
         using var srcMat = Mat.FromArray(srcPoints);
         using var dstMat = Mat.FromArray(dstPoints);
         using var inliers = new Mat();
@@ -475,6 +492,7 @@ public class FaceRecognitionService : IDisposable
         return fallback;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private float[]? ExtractEmbeddingCore(Mat alignedBgr112)
     {
         // SFace 要求输入为 112x112 RGB（swapRB: true），不做像素缩放。
@@ -520,6 +538,7 @@ public class FaceRecognitionService : IDisposable
         return normalized;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static float[] CopyToFloatArray(Mat mat)
     {
         if (mat.Empty())
@@ -677,12 +696,13 @@ public class FaceRecognitionService : IDisposable
     {
         lock (_nativeLock)
         {
-            DisposeNativeObjects();
+            if (_isInitialized) DisposeNativeObjects();
         }
 
         GC.SuppressFinalize(this);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private void DisposeNativeObjects()
     {
         _detectorNet?.Dispose();

@@ -66,7 +66,6 @@ public static class DependencyPaths
     private static bool _initialized;
     private static readonly object SyncRoot = new();
     private static readonly HashSet<Assembly> RegisteredNativeResolverAssemblies = [];
-    private static string[] _activeNativeSearchDirectories = [];
 
     public static string GetDependencyRoot(string pluginFolder)
     {
@@ -139,6 +138,7 @@ public static class DependencyPaths
         }
 
         return Directory.EnumerateDirectories(root)
+            .Where(path => !Path.GetFileName(path).StartsWith(".", StringComparison.Ordinal))
             .FirstOrDefault(IsSpeechRecognitionModelDirectory);
     }
 
@@ -151,19 +151,6 @@ public static class DependencyPaths
         if (IsSpeechRecognitionWorkerInstallation(rootCandidate))
         {
             return rootCandidate;
-        }
-
-        var modelDirectory = FindSpeechRecognitionModelDirectory();
-        if (modelDirectory is not null)
-        {
-            var modelCandidate = Path.Combine(
-                modelDirectory,
-                "VoskWorker",
-                "SystemTools.VoskWorker.exe");
-            if (IsSpeechRecognitionWorkerInstallation(modelCandidate))
-            {
-                return modelCandidate;
-            }
         }
 
         var pluginCandidate = Path.Combine(
@@ -538,6 +525,12 @@ public static class DependencyPaths
 
     public static LegacyFaceDependencyCleanupResult CleanupLegacyDlibDependencies(string? overrideRoot = null)
     {
+        lock (FaceDependencyInstaller.FileChangeLock)
+            return CleanupLegacyDlibDependenciesCore(overrideRoot);
+    }
+
+    private static LegacyFaceDependencyCleanupResult CleanupLegacyDlibDependenciesCore(string? overrideRoot)
+    {
         var roots = new List<string>();
         if (!string.IsNullOrWhiteSpace(overrideRoot))
         {
@@ -590,8 +583,9 @@ public static class DependencyPaths
             foreach (var dir in Directory.EnumerateDirectories(root))
             {
                 var name = Path.GetFileName(dir);
-                if (name.StartsWith(".FaceModels.extracting-", StringComparison.OrdinalIgnoreCase) ||
-                    name.StartsWith(".FaceModels.backup-", StringComparison.OrdinalIgnoreCase))
+                // A backup can contain the only remaining copy after a failed rollback.
+                if (name.StartsWith(".FaceModels.extracting-", StringComparison.OrdinalIgnoreCase) &&
+                    !File.GetAttributes(dir).HasFlag(FileAttributes.ReparsePoint))
                 {
                     try
                     {
@@ -631,9 +625,12 @@ public static class DependencyPaths
             return true;
         }
 
-        var result = RemoveFaceRecognitionDependenciesCore(root, writeMarkerOnLocked: true);
-        requiresRestartForLockedNativeFiles = result.HasLockedFiles;
-        return result.Success;
+        lock (FaceDependencyInstaller.FileChangeLock)
+        {
+            var result = RemoveFaceRecognitionDependenciesCore(root, writeMarkerOnLocked: true);
+            requiresRestartForLockedNativeFiles = result.HasLockedFiles;
+            return result.Success;
+        }
     }
 
     private static (bool Success, int RemovedCount, long FreedBytes, bool HasLockedFiles)
@@ -678,7 +675,7 @@ public static class DependencyPaths
             }
             catch
             {
-                // 忽略标记写入失败。
+                return (false, removedCount, freedBytes, true);
             }
         }
 
@@ -876,6 +873,39 @@ public static class DependencyPaths
         ];
     }
 
+    internal static void CleanupAbandonedDownloads(string root)
+    {
+        // Never delete backups. A failed rollback may have left the only good copy there.
+        if (!Directory.Exists(root)) return;
+        var before = DateTime.UtcNow.AddDays(-1);
+        string[] names = ["VoskWorker", "ffmpeg", FaceDependencyInstaller.FaceZipFileName,
+            .. SystemToolsSettingsViewModel.SpeechRecognitionModels.Select(o => o.ModelName)];
+        try
+        {
+            foreach (var entry in new DirectoryInfo(root).EnumerateFileSystemInfos(".*"))
+            {
+                try
+                {
+                    if (entry.LastWriteTimeUtc > before || (entry.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                    foreach (var name in names)
+                    {
+                        var prefix = "." + name + (entry is DirectoryInfo ? ".extracting-" : ".");
+                        var suffix = entry is DirectoryInfo ? "" : ".downloading";
+                        if (!entry.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+                            !entry.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) ||
+                            entry.Name.Length != prefix.Length + 32 + suffix.Length ||
+                            !Guid.TryParseExact(entry.Name.AsSpan(prefix.Length, 32), "N", out _)) continue;
+                        if (entry is DirectoryInfo dir) dir.Delete(recursive: true);
+                        else entry.Delete();
+                        break;
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
     public static void EnsureDependencyDirectories()
     {
         Directory.CreateDirectory(GetDependencyRoot());
@@ -885,44 +915,23 @@ public static class DependencyPaths
     {
         lock (SyncRoot)
         {
-            if (_initialized)
-            {
-                RefreshResolversCore();
-                return;
-            }
-
+            if (_initialized) return;
             EnsureDependencyDirectories();
             AppDomain.CurrentDomain.AssemblyResolve += ResolveManagedAssembly;
-            RefreshResolversCore();
             _initialized = true;
         }
     }
 
-    public static void RefreshResolvers()
+    public static void RefreshResolvers() => InitializeResolvers();
+
+    internal static void UnregisterResolvers()
     {
         lock (SyncRoot)
         {
-            if (!_initialized)
-            {
-                InitializeResolvers();
-                return;
-            }
-
-            RefreshResolversCore();
+            if (!_initialized) return;
+            AppDomain.CurrentDomain.AssemblyResolve -= ResolveManagedAssembly;
+            _initialized = false;
         }
-    }
-
-    private static void RefreshResolversCore()
-    {
-        var dependencyRoot = GetDependencyRoot();
-        var searchDirectories = GetFaceRecognitionNativeDirectories(dependencyRoot)
-            .Where(Directory.Exists)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-
-        _activeNativeSearchDirectories = searchDirectories;
-        PreloadManagedAssemblies(dependencyRoot);
-        RegisterNativeResolversForLoadedAssemblies();
     }
 
     private static Assembly? ResolveManagedAssembly(object? sender, ResolveEventArgs args)
@@ -934,64 +943,26 @@ public static class DependencyPaths
             return null;
         }
 
+        if (args.RequestingAssembly != null && args.RequestingAssembly != typeof(DependencyPaths).Assembly)
+            return null;
         var candidate = Path.Combine(GetDependencyRoot(), "OpenCvSharp.dll");
         if (!File.Exists(candidate))
         {
             return null;
         }
 
-        var loaded = LoadAssembly(candidate);
-        TryRegisterNativeResolver(loaded);
-        return loaded;
-    }
-
-    private static void PreloadManagedAssemblies(string dependencyRoot)
-    {
-        var openCvPath = Path.Combine(dependencyRoot, "OpenCvSharp.dll");
-        if (File.Exists(openCvPath))
-        {
-            var assembly = LoadAssembly(openCvPath);
-            TryRegisterNativeResolver(assembly);
-        }
-    }
-
-    private static void RegisterNativeResolversForLoadedAssemblies()
-    {
-        foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
-        {
-            var name = assembly.GetName().Name;
-            if (string.Equals(name, "OpenCvSharp", StringComparison.OrdinalIgnoreCase))
-            {
-                TryRegisterNativeResolver(assembly);
-            }
-        }
-    }
-
-    private static void TryRegisterNativeResolver(Assembly assembly)
-    {
-        var name = assembly.GetName().Name;
-        if (!string.Equals(name, "OpenCvSharp", StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
-
         lock (SyncRoot)
         {
-            if (!RegisteredNativeResolverAssemblies.Add(assembly))
+            // Keep the verified file read-locked through activation. Do not register
+            // resolvers for other plugins or change the process-wide PATH.
+            using var file = TrustedPackages.OpenVerified(candidate, FaceDependencyInstaller.GetExpectedHash("OpenCvSharp.dll"));
+            var loaded = LoadAssembly(candidate);
+            if (!RegisteredNativeResolverAssemblies.Contains(loaded))
             {
-                return;
+                NativeLibrary.SetDllImportResolver(loaded, ResolveNativeLibrary);
+                RegisteredNativeResolverAssemblies.Add(loaded);
             }
-        }
-
-        try
-        {
-            NativeLibrary.SetDllImportResolver(assembly, ResolveNativeLibrary);
-        }
-        catch (InvalidOperationException)
-        {
-            // 若宿主或其他模块已注册过解析器，仅将原生运行库子目录追加到 PATH 末尾兜底，
-            // 绝不将缓存根目录前置写入 PATH。
-            AppendNativeFallbackPath(GetDependencyRoot());
+            return loaded;
         }
     }
 
@@ -1004,29 +975,13 @@ public static class DependencyPaths
             return IntPtr.Zero;
         }
 
-        var dirs = _activeNativeSearchDirectories;
-        if (dirs.Length == 0)
-        {
-            return IntPtr.Zero;
-        }
-
-        var candidateFileNames = libraryName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
-            ? new[] { libraryName }
-            : new[] { libraryName + ".dll", libraryName };
-
-        foreach (var dir in dirs)
-        {
-            foreach (var fileName in candidateFileNames)
-            {
-                var fullPath = Path.Combine(dir, fileName);
-                if (File.Exists(fullPath) && NativeLibrary.TryLoad(fullPath, out var handle))
-                {
-                    return handle;
-                }
-            }
-        }
-
-        return IntPtr.Zero;
+        var relativeName = $"runtimes/{GetCurrentRuntimeIdentifier()}/native/OpenCvSharpExtern.dll";
+        var expected = FaceDependencyInstaller.GetExpectedHash(relativeName);
+        var path = GetFaceRecognitionNativeDirectories(GetDependencyRoot())
+            .Select(dir => Path.Combine(dir, "OpenCvSharpExtern.dll"))
+            .FirstOrDefault(File.Exists) ?? throw new DllNotFoundException("缺少 OpenCvSharpExtern.dll，请修复人脸依赖。");
+        using var file = TrustedPackages.OpenVerified(path, expected);
+        return NativeLibrary.Load(path);
     }
 
     private static Assembly LoadAssembly(string path)
@@ -1037,22 +992,5 @@ public static class DependencyPaths
         return targetContext.Assemblies.FirstOrDefault(a =>
                    string.Equals(a.Location, fullPath, StringComparison.OrdinalIgnoreCase))
                ?? targetContext.LoadFromAssemblyPath(fullPath);
-    }
-
-    private static void AppendNativeFallbackPath(string dependencyRoot)
-    {
-        var nativeDir = Path.Combine(dependencyRoot, "runtimes", GetCurrentRuntimeIdentifier(), "native");
-        if (!Directory.Exists(nativeDir))
-        {
-            return;
-        }
-
-        var current = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
-        var pathEntries = current.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries).ToList();
-        if (!pathEntries.Any(x => string.Equals(x, nativeDir, StringComparison.OrdinalIgnoreCase)))
-        {
-            pathEntries.Add(nativeDir);
-            Environment.SetEnvironmentVariable("PATH", string.Join(Path.PathSeparator, pathEntries));
-        }
     }
 }

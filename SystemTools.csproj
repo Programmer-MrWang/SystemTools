@@ -137,6 +137,7 @@
     </Target>
 
     <ItemGroup>
+        <EmbeddedResource Include="Shared\TrustedPackages.json" LogicalName="SystemTools.TrustedPackages.json" />
         <None Update="manifest.yml">
             <CopyToOutputDirectory>Always</CopyToOutputDirectory>
         </None>

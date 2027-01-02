@@ -852,7 +852,7 @@ public partial class SystemToolsSettingsPage : SettingsPageBase
         var dialog = new FAContentDialog
         {
             Title = "错误",
-            Content = "下载文件MD5校验错误，请重新下载！",
+            Content = "下载文件 SHA-256 校验失败，请重新下载。",
             PrimaryButtonText = "确定",
             DefaultButton = FAContentDialogButton.Primary
         };

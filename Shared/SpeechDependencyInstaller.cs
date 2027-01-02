@@ -1,8 +1,6 @@
 using System;
 using System.IO;
 using System.Linq;
-using System.Net.Http;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -271,59 +269,10 @@ internal static class SpeechDependencyInstaller
         {
             progress?.Report(new SpeechDownloadProgress(0, $"正在连接下载服务器…", IsIndeterminate: true, CanCancel: true));
 
-            using (var httpClient = new HttpClient { Timeout = timeout })
-            using (var response = await httpClient.GetAsync(
-                       url,
-                       HttpCompletionOption.ResponseHeadersRead,
-                       cancellationToken).ConfigureAwait(false))
-            {
-                response.EnsureSuccessStatusCode();
-                var totalBytes = response.Content.Headers.ContentLength ?? -1L;
-                var downloadedBytes = 0L;
-                var lastUiTick = 0L;
-                var lastReportedPercent = -1;
-
-                await using var contentStream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-                await using var fileStream = new FileStream(tempZipPath, FileMode.Create, FileAccess.Write, FileShare.None);
-
-                var buffer = new byte[512 * 1024];
-                int bytesRead;
-                while ((bytesRead = await contentStream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
-                {
-                    await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken).ConfigureAwait(false);
-                    downloadedBytes += bytesRead;
-
-                    var now = Environment.TickCount64;
-                    var percent = totalBytes > 0
-                        ? (int)Math.Clamp(downloadedBytes * 100L / totalBytes, 0, 100)
-                        : -1;
-                    if (now - lastUiTick >= 100 || (percent == 100 && percent != lastReportedPercent))
-                    {
-                        lastUiTick = now;
-                        lastReportedPercent = percent;
-                        var downloadedMb = downloadedBytes / (1024.0 * 1024.0);
-                        var status = totalBytes > 0
-                            ? $"正在下载 {displayLabel} - {percent}%（{downloadedMb:F1} / {totalBytes / (1024.0 * 1024.0):F1} MB）"
-                            : $"正在下载 {displayLabel} - {downloadedMb:F1} MB";
-                        var progressValue = totalBytes > 0 ? (double)downloadedBytes / totalBytes * 100.0 : 0.0;
-                        progress?.Report(new SpeechDownloadProgress(
-                            progressValue,
-                            status,
-                            IsIndeterminate: totalBytes <= 0,
-                            CanCancel: true));
-                    }
-                }
-            }
-
-            if (!string.IsNullOrWhiteSpace(expectedMd5))
-            {
-                progress?.Report(new SpeechDownloadProgress(100, $"正在校验 {displayLabel} MD5…", IsIndeterminate: true, CanCancel: true));
-                var actualMd5 = await CalculateMd5Async(tempZipPath, cancellationToken).ConfigureAwait(false);
-                if (!string.Equals(actualMd5, expectedMd5, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new SpeechPackageChecksumException($"{displayLabel} MD5 校验失败，请重新下载。");
-                }
-            }
+            await TrustedPackages.DownloadAsync(url, expectedMd5, tempZipPath, timeout,
+                percent => progress?.Report(new SpeechDownloadProgress(percent,
+                    $"正在下载 {displayLabel} - {percent:F0}%", IsIndeterminate: false, CanCancel: true)),
+                cancellationToken).ConfigureAwait(false);
 
             progress?.Report(new SpeechDownloadProgress(100, $"正在安全解压并安装 {displayLabel}…", IsIndeterminate: true, CanCancel: false));
             await Task.Run(() => installArchive(tempZipPath), cancellationToken).ConfigureAwait(false);
@@ -442,12 +391,5 @@ internal static class SpeechDependencyInstaller
                 Thread.Sleep(MoveRetryDelaysMs[attempt]);
             }
         }
-    }
-
-    private static async Task<string> CalculateMd5Async(string filePath, CancellationToken cancellationToken)
-    {
-        await using var stream = File.OpenRead(filePath);
-        var hash = await MD5.HashDataAsync(stream, cancellationToken).ConfigureAwait(false);
-        return Convert.ToHexString(hash);
     }
 }

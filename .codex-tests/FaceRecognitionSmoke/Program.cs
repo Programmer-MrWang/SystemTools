@@ -967,6 +967,35 @@ internal static class Program
             InvokeInstallArchive(zipPath, tempRoot);
             Assert(DependencyPaths.HasFaceRecognitionDependencies(tempRoot), "Installed archive missing required files");
 
+            var marker = Path.Combine(tempRoot, DependencyPaths.PendingFaceCleanupMarkerFileName);
+            var managed = Path.Combine(tempRoot, "OpenCvSharp.dll");
+            var model = Path.Combine(tempRoot, "Models", DependencyPaths.FaceDetectionModelFileName);
+            using (var mapped = File.OpenRead(managed))
+            {
+                Assert(DependencyPaths.RemoveFaceRecognitionDependencies(out var pending, tempRoot) && pending,
+                    "A mapped DLL must schedule cleanup.");
+                Assert(File.Exists(marker) && !File.Exists(model), "Cleanup marker or model state incorrect.");
+                using (var lockedMarker = File.OpenRead(marker))
+                {
+                    try
+                    {
+                        InvokeInstallArchive(zipPath, tempRoot);
+                        throw new InvalidOperationException("Installer succeeded with a locked pending marker.");
+                    }
+                    catch (IOException) { }
+                    Assert(File.Exists(marker) && !File.Exists(model), "Failed install did not roll back.");
+                }
+                InvokeInstallArchive(zipPath, tempRoot);
+                Assert(!File.Exists(marker), "Reinstall did not clear pending deletion.");
+            }
+            DependencyPaths.CleanupLegacyDlibDependencies(tempRoot);
+            Assert(DependencyPaths.HasFaceRecognitionDependencies(tempRoot), "Startup deleted the repaired installation.");
+            using (var damaged = File.OpenWrite(model)) damaged.WriteByte(0xFF);
+            using (var invalidModel = new FaceRecognitionService(tempRoot))
+                Assert(!invalidModel.Initialize() && invalidModel.LastError?.Contains("完整性") == true,
+                    "Modified model must fail before inference.");
+            InvokeInstallArchive(zipPath, tempRoot);
+
             var sizeMb = DependencyPaths.GetFaceRecognitionInstalledBytes(tempRoot) / (1024.0 * 1024.0);
             Console.WriteLine($"       Installed ONNX bundle size: {sizeMb:F2} MB into {tempRoot}");
 

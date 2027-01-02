@@ -572,6 +572,7 @@ public sealed class VoskSpeechService(ILogger<VoskSpeechService> logger) : IDisp
         if (modelPath is null || workerPath is null)
             throw new FileNotFoundException("语音识别模型或工作进程不存在。");
 
+        TrustedPackages.VerifyWorker(workerPath);
         var startInfo = new ProcessStartInfo
         {
             FileName = workerPath,

@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
-using System.Net.Http;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
@@ -40,6 +39,26 @@ internal static class FaceDependencyInstaller
             "AD9ADAC9DF511CD0328FCD0CDE128B37F2F63C5290318A6B0E51A260D4DD75B5"
     };
 
+    // Only the short commit phase shares this lock with uninstall and startup cleanup.
+    internal static readonly object FileChangeLock = new();
+
+    internal static string GetExpectedHash(string relativePath) =>
+        AllowedFileSha256.TryGetValue(relativePath, out var hash)
+            ? hash : throw new InvalidDataException($"不支持的人脸依赖文件或架构：{relativePath}");
+
+    internal static byte[] ReadVerifiedModel(string path)
+    {
+        using var file = File.OpenRead(path);
+        if (file.Length > MaxSingleEntryBytes)
+            throw new InvalidDataException("人脸识别模型大小异常。");
+        var bytes = new byte[(int)file.Length];
+        file.ReadExactly(bytes);
+        if (!string.Equals(Convert.ToHexString(SHA256.HashData(bytes)),
+                GetExpectedHash("Models/" + Path.GetFileName(path)), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException($"模型 {Path.GetFileName(path)} 完整性校验失败，请重新安装。");
+        return bytes;
+    }
+
     private static readonly SemaphoreSlim InstallSemaphore = new(1, 1);
 
     public static async Task DownloadAndInstallAsync(
@@ -60,57 +79,16 @@ internal static class FaceDependencyInstaller
             tempZipPath = Path.Combine(dependencyRoot, $".{FaceZipFileName}.{Guid.NewGuid():N}.downloading");
             progress?.Report(new FaceDownloadProgress(0, "正在连接下载服务器…", IsIndeterminate: true));
 
-            using var httpClient = new HttpClient
+            try
             {
-                Timeout = TimeSpan.FromHours(1)
-            };
-            using var response = await httpClient.GetAsync(
-                FaceModelsUrl,
-                HttpCompletionOption.ResponseHeadersRead,
-                cancellationToken);
-            response.EnsureSuccessStatusCode();
-
-            var totalBytes = response.Content.Headers.ContentLength ?? -1L;
-            var downloadedBytes = 0L;
-            var lastUiTick = 0L;
-            var lastReportedPercent = -1;
-
-            await using (var contentStream = await response.Content.ReadAsStreamAsync(cancellationToken))
-            await using (var fileStream = new FileStream(tempZipPath, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                var buffer = new byte[256 * 1024];
-                int bytesRead;
-                while ((bytesRead = await contentStream.ReadAsync(buffer, cancellationToken)) > 0)
-                {
-                    await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken);
-                    downloadedBytes += bytesRead;
-
-                    var now = Environment.TickCount64;
-                    var percent = totalBytes > 0
-                        ? (int)Math.Clamp(downloadedBytes * 100L / totalBytes, 0, 100)
-                        : -1;
-                    if (now - lastUiTick >= 100 || (percent >= 0 && percent != lastReportedPercent && percent == 100))
-                    {
-                        lastUiTick = now;
-                        lastReportedPercent = percent;
-                        var downloadedMb = downloadedBytes / (1024.0 * 1024.0);
-                        var status = totalBytes > 0
-                            ? $"正在下载人脸识别模型 - {percent}%（{downloadedMb:F1} / {totalBytes / (1024.0 * 1024.0):F1} MB）"
-                            : $"正在下载人脸识别模型 - {downloadedMb:F1} MB";
-                        var progressValue = totalBytes > 0 ? (double)downloadedBytes / totalBytes * 100.0 : 0.0;
-                        progress?.Report(new FaceDownloadProgress(progressValue, status, IsIndeterminate: totalBytes <= 0));
-                    }
-                }
+                await TrustedPackages.DownloadAsync(FaceModelsUrl, FaceModelsMd5, tempZipPath, TimeSpan.FromHours(1),
+                    percent => progress?.Report(new FaceDownloadProgress(percent,
+                        $"正在下载人脸识别模型 - {percent:F0}%", IsIndeterminate: false)),
+                    cancellationToken).ConfigureAwait(false);
             }
-
-            if (!string.IsNullOrWhiteSpace(FaceModelsMd5))
+            catch (SpeechPackageChecksumException ex)
             {
-                progress?.Report(new FaceDownloadProgress(100, "正在校验模型包完整性…", IsIndeterminate: true));
-                var actualMd5 = await CalculateMd5Async(tempZipPath, cancellationToken);
-                if (!string.Equals(actualMd5, FaceModelsMd5, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new FacePackageChecksumException("人脸识别模型包 MD5 校验失败。");
-                }
+                throw new FacePackageChecksumException(ex.Message);
             }
 
             progress?.Report(new FaceDownloadProgress(100, "正在校验白名单并安装 YuNet + SFace 模型…", IsIndeterminate: true));
@@ -172,9 +150,10 @@ internal static class FaceDependencyInstaller
                 ?? throw new InvalidDataException("压缩包中找不到完整的新版人脸识别依赖（YuNet/SFace ONNX 与 OpenCvSharp 运行时）。");
 
             var validatedFiles = ValidateExtractedPackage(stagingPath, sourceRoot);
-            InstallFiles(sourceRoot, dependencyRoot, validatedFiles);
-            DependencyPaths.CleanupLegacyDlibDependencies(dependencyRoot);
-            DependencyPaths.RefreshResolvers();
+            lock (FileChangeLock)
+            {
+                InstallFiles(sourceRoot, dependencyRoot, validatedFiles);
+            }
         }
         finally
         {
@@ -339,6 +318,15 @@ internal static class FaceDependencyInstaller
                 var hadExisting = File.Exists(destination);
                 if (hadExisting)
                 {
+                    // A matching runtime can still be mapped by OpenCV after uninstall.
+                    // Reuse it without moving the locked DLL. Never reuse a different build.
+                    using (var existing = File.OpenRead(destination))
+                    {
+                        if (existing.Length == new FileInfo(source).Length &&
+                            string.Equals(Convert.ToHexString(SHA256.HashData(existing)),
+                                GetExpectedHash(normalizedRelativePath), StringComparison.OrdinalIgnoreCase))
+                            continue;
+                    }
                     Directory.CreateDirectory(Path.GetDirectoryName(backup)!);
                     File.Move(destination, backup);
                 }
@@ -353,6 +341,9 @@ internal static class FaceDependencyInstaller
                 throw new InvalidDataException("安装后人脸识别依赖文件不完整。");
             }
 
+            // The pending deletion belongs to the old installation. Failure to clear
+            // it must roll back this install, or next startup would erase the new files.
+            File.Delete(Path.Combine(dependencyRoot, DependencyPaths.PendingFaceCleanupMarkerFileName));
             canDeleteBackup = true;
         }
         catch (Exception installError)
@@ -441,13 +432,6 @@ internal static class FaceDependencyInstaller
                 createdDirectories.Add(dir);
             }
         }
-    }
-
-    private static async Task<string> CalculateMd5Async(string filePath, CancellationToken cancellationToken)
-    {
-        await using var stream = File.OpenRead(filePath);
-        var hash = await MD5.HashDataAsync(stream, cancellationToken);
-        return Convert.ToHexString(hash);
     }
 
     internal static void TryDeleteFile(string? path)

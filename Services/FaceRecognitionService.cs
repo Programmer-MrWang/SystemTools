@@ -94,6 +94,7 @@ public class FaceRecognitionService : IDisposable
         }
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private bool InitializeCore()
     {
         if (_isInitialized)
@@ -115,8 +116,8 @@ public class FaceRecognitionService : IDisposable
             }
 
             // 以字节数组反序列化 ONNX 模型，避免 Windows 中文/非 ASCII 路径问题。
-            var detectorBytes = File.ReadAllBytes(detectorPath);
-            var recognizerBytes = File.ReadAllBytes(recognizerPath);
+            var detectorBytes = FaceDependencyInstaller.ReadVerifiedModel(detectorPath);
+            var recognizerBytes = FaceDependencyInstaller.ReadVerifiedModel(recognizerPath);
 
             _detectorNet = CvDnn.ReadNetFromOnnx(detectorBytes);
             _recognizerNet = CvDnn.ReadNetFromOnnx(recognizerBytes);

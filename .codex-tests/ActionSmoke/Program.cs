@@ -20,6 +20,7 @@ internal static partial class Program
         }
         if (args is ["--block"]) { await Task.Delay(TimeSpan.FromSeconds(30)); return 0; }
 
+        await Run("Version metadata migrates to config and only notifies once", VersionTest);
         await Run("Per-item undo works with repeated targets and cloned action-set IDs", SnapshotTest);
         await Run("Workflow lookup survives sorting, deletion, duplicate names and older settings", LookupTest);
         await Run("Shortcut cancellation releases modifiers and clipboard failures stop typing", InputTest);

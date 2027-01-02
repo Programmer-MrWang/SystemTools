@@ -24,7 +24,7 @@ public class CameraCaptureService : IDisposable
     private int? _reservedCameraIndex;
     private TaskCompletionSource? _reservationTcs;
     private long _sessionId;
-    private bool _isStopping;
+    private Task _stopTask = Task.CompletedTask;
     private bool _disposed;
 
     public bool IsRunning
@@ -34,9 +34,8 @@ public class CameraCaptureService : IDisposable
             lock (_lifecycleLock)
             {
                 return !_disposed &&
-                       !_isStopping &&
-                       _captureTask is { IsCompleted: false } &&
-                       (_capture?.IsOpened() ?? false);
+                       _stopTask.IsCompleted &&
+                       _captureTask is { IsCompleted: false };
             }
         }
     }
@@ -84,10 +83,12 @@ public class CameraCaptureService : IDisposable
         CameraCaptureBackend preferredBackend = CameraCaptureBackend.DirectShow,
         bool allowBackendFallback = true)
     {
+        if (!RequestStop().Wait(DefaultStopWaitMs)) return false;
         lock (_lifecycleLock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (!StopCore() || !TryReserveCamera(cameraIndex, out var reservationTcs))
+            if (!_stopTask.IsCompleted || _captureTask != null ||
+                !TryReserveCamera(cameraIndex, out var reservationTcs))
             {
                 return false;
             }
@@ -292,80 +293,51 @@ public class CameraCaptureService : IDisposable
                 ReleaseCapture(ownedCapture, ownedCts, ownedIndex, ownedReservationTcs);
             }
 
-            CaptureFailed?.Invoke(this, failureReason);
+            if (ownedCapture != null) CaptureFailed?.Invoke(this, failureReason);
         }
     }
 
-    public void Stop()
+    public void Stop() => RequestStop().Wait(DefaultStopWaitMs);
+
+    public async Task StopAsync()
+    {
+        try { await RequestStop().WaitAsync(TimeSpan.FromMilliseconds(DefaultStopWaitMs)).ConfigureAwait(false); }
+        catch (TimeoutException) { /* The background task retains ownership of the camera. */ }
+    }
+
+    private Task RequestStop()
     {
         lock (_lifecycleLock)
         {
-            StopCore();
-        }
-    }
+            if (_captureTask == null) return _stopTask;
 
-    public Task StopAsync() => Task.Run(Stop);
+            var cts = _cts;
+            var captureTask = _captureTask;
+            var capture = _capture;
+            var cameraIndex = _reservedCameraIndex;
+            var reservationTcs = _reservationTcs;
+            _cts = null;
+            _captureTask = null;
+            _capture = null;
+            _reservedCameraIndex = null;
+            _reservationTcs = null;
+            _sessionId++;
+            ActiveBackend = CameraCaptureBackend.Auto;
+            cts?.Cancel();
 
-    private bool StopCore()
-    {
-        if (_isStopping)
-        {
-            return false;
-        }
-
-        if (_capture == null && _captureTask == null && _cts == null)
-        {
-            return true;
-        }
-
-        var cts = _cts;
-        var captureTask = _captureTask;
-        var capture = _capture;
-        var cameraIndex = _reservedCameraIndex;
-        var reservationTcs = _reservationTcs;
-
-        _cts = null;
-        _captureTask = null;
-        _capture = null;
-        _reservedCameraIndex = null;
-        _reservationTcs = null;
-        _sessionId++;
-        ActiveBackend = CameraCaptureBackend.Auto;
-
-        cts?.Cancel();
-
-        var captureTaskCompleted = captureTask == null;
-        try
-        {
-            // 等待 Read() 与帧回调完成后再释放原生 VideoCapture，避免访问已释放对象。
-            captureTaskCompleted = captureTask?.Wait(DefaultStopWaitMs) ?? true;
-        }
-        catch (AggregateException ex)
-        {
-            captureTaskCompleted = true;
-            if (ex.InnerExceptions.Any(inner => inner is not OperationCanceledException))
+            // A failing read may itself need the lifecycle lock. Keep the reservation
+            // until Read and all callbacks have unwound, even after a timed-out Stop.
+            return _stopTask = Task.Run(async () =>
             {
-                System.Diagnostics.Debug.WriteLine($"[SystemTools] 停止摄像头采集时发生异常: {ex.Flatten().Message}");
-            }
-        }
-
-        if (!captureTaskCompleted && captureTask != null)
-        {
-            _isStopping = true;
-            _ = captureTask.ContinueWith(completedTask =>
-            {
-                _ = completedTask.Exception;
-                ReleaseCapture(capture, cts, cameraIndex, reservationTcs);
-                lock (_lifecycleLock)
+                try { await captureTask.ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+                catch (Exception ex)
                 {
-                    _isStopping = false;
+                    System.Diagnostics.Debug.WriteLine($"[SystemTools] 停止摄像头采集时发生异常：{ex.Message}");
                 }
-            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            return false;
+                finally { ReleaseCapture(capture, cts, cameraIndex, reservationTcs); }
+            });
         }
-
-        ReleaseCapture(capture, cts, cameraIndex, reservationTcs);
-        return true;
     }
 
     private static void ReleaseCapture(
@@ -387,7 +359,8 @@ public class CameraCaptureService : IDisposable
         }
         finally
         {
-            capture?.Dispose();
+            try { capture?.Dispose(); }
+            catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex.Message); }
             cts?.Dispose();
             if (cameraIndex is { } index)
             {
@@ -468,8 +441,8 @@ public class CameraCaptureService : IDisposable
             }
 
             _disposed = true;
-            StopCore();
         }
+        _ = RequestStop();
 
         GC.SuppressFinalize(this);
     }

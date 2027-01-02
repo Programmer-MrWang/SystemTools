@@ -49,7 +49,7 @@
                          IsVisible="{Binding Settings.Operating}" />
 
             <StackPanel IsVisible="{Binding IsEditingMode}" Spacing="10">
-                <TextBlock Text="人脸模板由 Windows 安全保管，SystemTools 不会读取或保存人脸数据。"
+                <TextBlock Text="请使用系统提供的验证方式。SystemTools 只接收验证结果。"
                            FontSize="12"
                            Opacity="0.7"
                            TextWrapping="Wrap"
@@ -79,7 +79,7 @@
                         <TextBlock Text="再次调用 Windows Hello" />
                     </StackPanel>
                 </Button>
-                <TextBlock Text="系统可能根据 Windows Hello 配置回退到指纹或 PIN。"
+                <TextBlock Text="可用的验证方式由 Windows 安全界面决定。"
                            FontSize="12"
                            Opacity="0.65"
                            TextAlignment="Center"

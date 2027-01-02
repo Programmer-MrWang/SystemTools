@@ -1,3 +1,4 @@
+using System.IO;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
@@ -469,7 +470,7 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
             {
                 Settings.OperationFinished = true;
                 Settings.CameraPlaceholderText = "人脸识别不可用";
-                SetStatus("人脸识别模型初始化失败，请在主设置检查模型依赖。", true);
+                ShowDependencyError("人脸识别模型初始化失败，请重新下载或导入完整的依赖包。");
                 return;
             }
 
@@ -510,7 +511,9 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
             {
                 Settings.OperationFinished = true;
                 Settings.CameraPlaceholderText = "人脸识别不可用";
-                SetStatus($"人脸识别初始化失败：{ex.Message}", true, true);
+                if (ex is InvalidDataException or BadImageFormatException or DllNotFoundException or FileLoadException)
+                    ShowDependencyError("人脸依赖加载失败，请重新下载或导入完整的依赖包。");
+                else SetStatus($"人脸识别初始化失败：{ex.Message}", true, true);
             }
         }
         finally
@@ -520,6 +523,14 @@ public partial class FaceRecognitionAuthorizer : AuthorizeProviderControlBase<Fa
                 Settings.Operating = false;
             }
         }
+    }
+
+    private void ShowDependencyError(string message)
+    {
+        ShowMissingDependenciesCard = true;
+        RepairHasError = true;
+        RepairStatusText = message;
+        UpdateModeVisibility();
     }
 
     private void DeactivateSessionAsync()

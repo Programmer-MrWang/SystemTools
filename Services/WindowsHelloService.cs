@@ -32,7 +32,7 @@ public static class WindowsHelloService
     private const uint WinBioTypeFacialFeatures = 0x00000002;
     private const int SecurityMaxSidSize = 68;
 
-    public static async Task<WindowsHelloSupportResult> CheckSupportAsync(bool requireFaceEnrollment = true)
+    public static async Task<WindowsHelloSupportResult> CheckSupportAsync(bool requireFaceEnrollment = false)
     {
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, MinimumWindowsBuild))
         {
@@ -110,7 +110,7 @@ public static class WindowsHelloService
         {
             Process.Start(new ProcessStartInfo
             {
-                FileName = "ms-settings:signinoptions-launchfaceenrollment",
+                FileName = "ms-settings:signinoptions",
                 UseShellExecute = true
             });
             return true;

@@ -2,7 +2,6 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Labs.Input;
-using Avalonia.Threading;
 using Avalonia.VisualTree;
 using ClassIsland.Core.Abstractions.Controls;
 using ClassIsland.Core.Attributes;
@@ -32,6 +31,10 @@ public partial class WindowsHelloAuthorizer : AuthorizeProviderControlBase<Windo
     protected override async void OnLoaded(RoutedEventArgs e)
     {
         base.OnLoaded(e);
+        _selectionSubscription?.Dispose();
+        _selectionSubscription = null;
+        Interlocked.Exchange(ref _isSelected, 0);
+        Interlocked.Increment(ref _selectionGeneration);
         Interlocked.Exchange(ref _isLoaded, 1);
 
         if (IsEditingMode)
@@ -96,34 +99,31 @@ public partial class WindowsHelloAuthorizer : AuthorizeProviderControlBase<Windo
 
     private async Task CheckConfigurationAsync()
     {
+        var generation = Volatile.Read(ref _selectionGeneration);
         Settings.Operating = true;
         Settings.HasError = false;
-        Settings.StatusMessage = "正在检查 Windows Hello 人脸配置…";
+        Settings.StatusMessage = "正在检查 Windows Hello 配置…";
 
         try
         {
-            var support = await WindowsHelloService.CheckSupportAsync(requireFaceEnrollment: true);
-            if (Volatile.Read(ref _isLoaded) == 0)
+            var support = await WindowsHelloService.CheckSupportAsync();
+            if (!IsCurrentLoad(generation))
             {
                 return;
             }
 
             Settings.HasError = !support.IsAvailable;
             Settings.StatusMessage = support.Message;
-            if (!support.IsAvailable)
-            {
-                Settings.IsConfigured = false;
-            }
         }
         catch (Exception ex)
         {
+            if (!IsCurrentLoad(generation)) return;
             Settings.HasError = true;
             Settings.StatusMessage = $"检查 Windows Hello 时发生错误：{ex.Message}";
-            Settings.IsConfigured = false;
         }
         finally
         {
-            Settings.Operating = false;
+            if (IsCurrentLoad(generation)) Settings.Operating = false;
         }
     }
 
@@ -134,22 +134,21 @@ public partial class WindowsHelloAuthorizer : AuthorizeProviderControlBase<Windo
             return;
         }
 
-        var wasConfigured = Settings.IsConfigured;
+        var generation = Volatile.Read(ref _selectionGeneration);
         Settings.Operating = true;
         Settings.HasError = false;
-        Settings.StatusMessage = "正在检查 Windows Hello 人脸配置…";
+        Settings.StatusMessage = "正在检查 Windows Hello 配置…";
 
         try
         {
-            var support = await WindowsHelloService.CheckSupportAsync(requireFaceEnrollment: true);
-            if (Volatile.Read(ref _isLoaded) == 0)
+            var support = await WindowsHelloService.CheckSupportAsync();
+            if (!IsCurrentLoad(generation))
             {
                 return;
             }
 
             if (!support.IsAvailable)
             {
-                Settings.IsConfigured = false;
                 Settings.HasError = true;
                 Settings.StatusMessage = support.Message;
                 return;
@@ -160,7 +159,7 @@ public partial class WindowsHelloAuthorizer : AuthorizeProviderControlBase<Windo
             var result = await WindowsHelloService.RequestVerificationAsync(
                 windowHandle,
                 "请使用 Windows Hello 验证，以绑定 ClassIsland 认证方式");
-            if (Volatile.Read(ref _isLoaded) == 0)
+            if (!IsCurrentLoad(generation))
             {
                 return;
             }
@@ -168,45 +167,38 @@ public partial class WindowsHelloAuthorizer : AuthorizeProviderControlBase<Windo
             if (result == UserConsentVerificationResult.Verified)
             {
                 Settings.IsConfigured = true;
-                Settings.StatusMessage = "Windows Hello 验证器已配置。人脸数据仍由 Windows 安全保管。";
+                Settings.StatusMessage = "Windows Hello 验证器已配置。";
                 return;
             }
 
-            Settings.IsConfigured = wasConfigured;
             Settings.HasError = true;
             Settings.StatusMessage = GetVerificationFailureMessage(result);
         }
         catch (Exception ex)
         {
-            Settings.IsConfigured = wasConfigured;
+            if (!IsCurrentLoad(generation)) return;
             Settings.HasError = true;
             Settings.StatusMessage = $"配置 Windows Hello 时发生错误：{ex.Message}";
         }
         finally
         {
-            Settings.Operating = false;
+            if (IsCurrentLoad(generation)) Settings.Operating = false;
             Interlocked.Exchange(ref _verificationRunning, 0);
         }
     }
 
     private async Task VerifyAsync(int selectionGeneration)
     {
-        if (Interlocked.CompareExchange(ref _verificationRunning, 1, 0) != 0)
-        {
-            return;
-        }
+        if (!IsCurrentSelection(selectionGeneration) ||
+            Interlocked.CompareExchange(ref _verificationRunning, 1, 0) != 0) return;
 
         Settings.Operating = true;
         Settings.HasError = false;
         Settings.StatusMessage = "请在 Windows 安全窗口中完成验证…";
-
         try
         {
-            var support = await WindowsHelloService.CheckSupportAsync(requireFaceEnrollment: true);
-            if (!IsCurrentSelection(selectionGeneration))
-            {
-                return;
-            }
+            var support = await WindowsHelloService.CheckSupportAsync();
+            if (!IsCurrentSelection(selectionGeneration)) return;
             if (!support.IsAvailable)
             {
                 Settings.HasError = true;
@@ -216,67 +208,28 @@ public partial class WindowsHelloAuthorizer : AuthorizeProviderControlBase<Windo
 
             var windowHandle = TopLevel.GetTopLevel(this)?.TryGetPlatformHandle()?.Handle ?? 0;
             var result = await WindowsHelloService.RequestVerificationAsync(
-                windowHandle,
-                "请使用 Windows Hello 验证，以继续 ClassIsland 操作");
-            if (!IsCurrentSelection(selectionGeneration))
+                windowHandle, "请使用 Windows Hello 验证，以继续 ClassIsland 操作");
+            if (!IsCurrentSelection(selectionGeneration)) return;
+            if (result != UserConsentVerificationResult.Verified)
             {
+                Settings.HasError = true;
+                Settings.StatusMessage = GetVerificationFailureMessage(result);
                 return;
             }
 
-            switch (result)
+            // The Windows dialog can outlive its original selection or window.
+            if (AuthorizeProviderControlBase.CompleteAuthorizeCommand is RoutedCommand command &&
+                command.CanExecute(null, this) && IsCurrentSelection(selectionGeneration))
             {
-                case UserConsentVerificationResult.Verified:
-                    var authorizeCommandExecuted = await Dispatcher.UIThread.InvokeAsync(() =>
-                    {
-                        if (AuthorizeProviderControlBase.CompleteAuthorizeCommand is not RoutedCommand command ||
-                            !command.CanExecute(null, this))
-                        {
-                            return false;
-                        }
-
-                        // 自动验证没有焦点元素，明确从当前控件开始路由，确保命令到达认证窗口。
-                        command.Execute(null, this);
-                        return true;
-                    });
-
-                    if (!authorizeCommandExecuted)
-                    {
-                        Settings.HasError = true;
-                        Settings.StatusMessage = "Windows Hello 已验证，但认证窗口未能完成放行，请重试。";
-                    }
-                    break;
-                case UserConsentVerificationResult.Canceled:
-                    Settings.HasError = true;
-                    Settings.StatusMessage = "已取消 Windows Hello 验证。";
-                    break;
-                case UserConsentVerificationResult.RetriesExhausted:
-                    Settings.HasError = true;
-                    Settings.StatusMessage = "验证尝试次数过多，请稍后重试。";
-                    break;
-                case UserConsentVerificationResult.DeviceBusy:
-                    Settings.HasError = true;
-                    Settings.StatusMessage = "Windows Hello 设备正忙，请稍后重试。";
-                    break;
-                case UserConsentVerificationResult.DeviceNotPresent:
-                    Settings.HasError = true;
-                    Settings.StatusMessage = "Windows Hello 设备当前不可用。";
-                    break;
-                case UserConsentVerificationResult.DisabledByPolicy:
-                    Settings.HasError = true;
-                    Settings.StatusMessage = "Windows Hello 已被系统策略禁用。";
-                    break;
-                case UserConsentVerificationResult.NotConfiguredForUser:
-                    Settings.HasError = true;
-                    Settings.StatusMessage = "当前用户尚未配置 Windows Hello。";
-                    break;
-                default:
-                    Settings.HasError = true;
-                    Settings.StatusMessage = GetVerificationFailureMessage(result);
-                    break;
+                command.Execute(null, this);
+                return;
             }
+            Settings.HasError = true;
+            Settings.StatusMessage = "Windows Hello 已验证，但认证窗口未能完成放行，请重试。";
         }
         catch (Exception ex)
         {
+            if (!IsCurrentSelection(selectionGeneration)) return;
             Settings.HasError = true;
             Settings.StatusMessage = $"调用 Windows Hello 时发生错误：{ex.Message}";
         }
@@ -284,16 +237,13 @@ public partial class WindowsHelloAuthorizer : AuthorizeProviderControlBase<Windo
         {
             Settings.Operating = false;
             Interlocked.Exchange(ref _verificationRunning, 0);
-
-            // If selection changed while the system dialog was open, start the newly selected
-            // Windows Hello item after the previous request has fully completed.
-            var currentGeneration = Volatile.Read(ref _selectionGeneration);
-            if (currentGeneration != selectionGeneration && IsCurrentSelection(currentGeneration))
-            {
-                _ = VerifyAsync(currentGeneration);
-            }
+            var current = Volatile.Read(ref _selectionGeneration);
+            if (current != selectionGeneration && IsCurrentSelection(current)) _ = VerifyAsync(current);
         }
     }
+
+    private bool IsCurrentLoad(int generation) =>
+        Volatile.Read(ref _isLoaded) != 0 && Volatile.Read(ref _selectionGeneration) == generation;
 
     private bool IsCurrentSelection(int selectionGeneration) =>
         Volatile.Read(ref _isLoaded) != 0 &&

@@ -3,11 +3,9 @@ using ClassIsland.Core.Attributes;
 using Microsoft.Extensions.Logging;
 using System;
 using System.Diagnostics;
-using System.Net.Http;
 using System.Threading.Tasks;
 using SystemTools.Settings;
 using SystemTools.Services;
-using ClassIsland.Shared;
 
 namespace SystemTools.Actions;
 
@@ -33,6 +31,7 @@ public class KillProcessAction(ILogger<KillProcessAction> logger) : ActionBase<K
             processName = processName[..^4]; //等价于processName.Remove(processName.Length - 4)
         }
 
+        ArgumentException.ThrowIfNullOrWhiteSpace(processName);
         _logger.LogInformation("正在终止进程: {ProcessName}", processName);
         Process[] pses;
         try
@@ -44,44 +43,27 @@ public class KillProcessAction(ILogger<KillProcessAction> logger) : ActionBase<K
             _logger.LogError(ex, "获取相关联的进程列表失败");
             throw;
         }
-        foreach (var ps in pses)
+        try
         {
-            try
+            var failed = 0;
+            foreach (var process in pses)
             {
-                ps.Kill();
+                InterruptCancellationToken.ThrowIfCancellationRequested();
+                try { process.Kill(); }
+                catch (InvalidOperationException) when (process.HasExited) { }
+                catch (Exception ex)
+                {
+                    failed++;
+                    _logger.LogError(ex, "终止进程 {ProcessName} 失败", processName);
+                }
             }
-            catch(Exception ex)
-            {
-                _logger.LogError(ex, "终止进程 {ProcessName} (PID: {PID}) 失败", ps.ProcessName, ps.Id);
-                continue;
-            }
+            if (failed > 0) throw new InvalidOperationException($"有 {failed} 个进程未能退出。");
+        }
+        finally
+        {
+            foreach (var process in pses) process.Dispose();
         }
 
-        //var psi = new ProcessStartInfo
-        //{
-        //    FileName = "taskkill",
-        //    Arguments = $"/f /im \"{processName}\"",
-        //    CreateNoWindow = true,
-        //    UseShellExecute = false,
-        //    RedirectStandardOutput = true,
-        //    RedirectStandardError = true,
-        //    WindowStyle = ProcessWindowStyle.Hidden
-        //};
-
-        //using var process = Process.Start(psi) ?? throw new Exception("无法启动 taskkill 进程");
-        //string output = await process.StandardOutput.ReadToEndAsync();
-        //string error = await process.StandardError.ReadToEndAsync();
-        //await process.WaitForExitAsync();
-
-        //if (process.ExitCode == 0)
-        //{
-        //    _logger.LogInformation("进程终止成功: {ProcessName}", processName);
-        //}
-        //else
-        //{
-        //    _logger.LogWarning("终止进程 {ProcessName} 可能失败，退出码: {ExitCode}, 错误: {Error}",
-        //        processName, process.ExitCode, error);
-        //}
         if (Settings?.NotifyOnExecute == true)
             SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已执行退出进程操作");
 

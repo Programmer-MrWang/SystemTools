@@ -10,8 +10,18 @@ internal static partial class Program
     private static int _passed;
     private static int _failed;
 
-    public static async Task<int> Main()
+    public static async Task<int> Main(string[] args)
     {
+        if (args is ["--pipe-test"])
+        {
+            Console.Error.Write(new string('e', 512 * 1024) + "err-end");
+            Console.Out.Write(new string('o', 512 * 1024) + "out-end");
+            return 7;
+        }
+        if (args is ["--block"]) { await Task.Delay(TimeSpan.FromSeconds(30)); return 0; }
+
+        await Run("External processes drain large pipes, limit diagnostics and stop on timeout", ProcessTest);
+        await Run("Camera and PnP device names stay independent arguments", CommandTest);
         await Run("Old copy/move settings merge by default", Defaults);
         await Run("Directory merge preserves target-only files, nested and empty folders", Merge);
         await Run("Move skip and rename retain skipped data and remove only verified originals", Conflicts);

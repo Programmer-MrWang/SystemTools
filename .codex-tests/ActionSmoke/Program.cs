@@ -20,6 +20,8 @@ internal static partial class Program
         }
         if (args is ["--block"]) { await Task.Delay(TimeSpan.FromSeconds(30)); return 0; }
 
+        await Run("Shortcut cancellation releases modifiers and clipboard failures stop typing", InputTest);
+        await Run("Volume clamps and audio paths preserve Chinese and literal escapes", AudioTest);
         await Run("Stopping a workflow waits for cancellation without joining itself", FlowStopTest);
         await Run("Advanced shutdown handles extension, cancellation, exit and one-shot deadlines", ShutdownTest);
         await Run("External processes drain large pipes, limit diagnostics and stop on timeout", ProcessTest);

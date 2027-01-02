@@ -1,15 +1,14 @@
-﻿using System;
-using System.Runtime.InteropServices;
-using System.Threading.Tasks;
+﻿using System.Threading.Tasks;
 using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Attributes;
 using Microsoft.Extensions.Logging;
-using Windows.Win32;
+using SystemTools.Services;
+using SystemTools.Settings;
 
 namespace SystemTools.Actions;
 
 [ActionInfo("SystemTools.AltF4", "按下 Alt+F4", "\uEA0B", false)]
-public class AltF4Action(ILogger<AltF4Action> logger) : ActionBase
+public class AltF4Action(ILogger<AltF4Action> logger) : ActionBase<ShortcutKeyNotificationSettings>
 {
     private readonly ILogger<AltF4Action> _logger = logger;
 
@@ -18,35 +17,10 @@ public class AltF4Action(ILogger<AltF4Action> logger) : ActionBase
 
     protected override async Task OnInvoke()
     {
-        try
-        {
-            _logger.LogInformation("正在模拟按下 Alt+F4");
-
-            // 按下 Alt
-            PInvoke.keybd_event(VK_MENU, 0, 0, UIntPtr.Zero);
-            await Task.Delay(20);
-
-            // 按下 F4
-            PInvoke.keybd_event(VK_F4, 0, 0, UIntPtr.Zero);
-            await Task.Delay(20);
-
-            // 释放 F4
-            PInvoke.keybd_event(VK_F4, 0, Windows.Win32.UI.Input.KeyboardAndMouse.KEYBD_EVENT_FLAGS.KEYEVENTF_KEYUP,
-                UIntPtr.Zero);
-            await Task.Delay(20);
-
-            // 释放 Alt
-            PInvoke.keybd_event(VK_MENU, 0, Windows.Win32.UI.Input.KeyboardAndMouse.KEYBD_EVENT_FLAGS.KEYEVENTF_KEYUP,
-                UIntPtr.Zero);
-
-            _logger.LogInformation("Alt+F4 已成功发送");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "发送 Alt+F4 失败");
-            throw;
-        }
-
+        await ShortcutKeys.PressAsync([VK_MENU, VK_F4], InterruptCancellationToken);
+        _logger.LogDebug("已按下 Alt+F4");
+        if (Settings?.NotifyOnExecute == true)
+            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已按下 Alt+F4");
         await base.OnInvoke();
     }
 }

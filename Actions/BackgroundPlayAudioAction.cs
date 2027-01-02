@@ -32,12 +32,6 @@ public class BackgroundPlayAudioAction(ILogger<BackgroundPlayAudioAction> logger
             return;
         }
 
-        if (ContainsChinese(normalizedPath))
-        {
-            _logger.LogWarning("后台播放音频不支持中文路径或中文文件名：{Path}", normalizedPath);
-            return;
-        }
-
         var audioService = IAppHost.TryGetService<IAudioService>();
         if (audioService == null)
         {
@@ -63,6 +57,8 @@ public class BackgroundPlayAudioAction(ILogger<BackgroundPlayAudioAction> logger
                         }
                     }, TaskScheduler.Default);
                 _logger.LogInformation("已拉起后台音频播放：{Path}", normalizedPath);
+                if (Settings.NotifyOnExecute)
+                    SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已启动后台音频播放");
             }
         }
         catch (Exception ex)
@@ -78,14 +74,17 @@ public class BackgroundPlayAudioAction(ILogger<BackgroundPlayAudioAction> logger
         await audioService.PlayAudioAsync(fs, 1.0f);
     }
 
-    private static string NormalizeAudioPath(string path)
+    internal static string NormalizeAudioPath(string path)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
             return string.Empty;
         }
 
-        var normalized = Uri.UnescapeDataString(path.Trim());
+        var normalized = path.Trim();
+        if (normalized.StartsWith("file:", StringComparison.OrdinalIgnoreCase) &&
+            Uri.TryCreate(normalized, UriKind.Absolute, out var file) && file.IsFile)
+            return file.LocalPath;
         if (OperatingSystem.IsWindows() && normalized.StartsWith("/") &&
             normalized.Length > 2 && char.IsLetter(normalized[1]) && normalized[2] == ':')
         {
@@ -93,18 +92,5 @@ public class BackgroundPlayAudioAction(ILogger<BackgroundPlayAudioAction> logger
         }
 
         return normalized;
-    }
-
-    private static bool ContainsChinese(string text)
-    {
-        foreach (var c in text)
-        {
-            if (c is >= '\u4E00' and <= '\u9FFF')
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 }

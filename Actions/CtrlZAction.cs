@@ -1,15 +1,14 @@
-using System;
-using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Attributes;
 using Microsoft.Extensions.Logging;
-using Windows.Win32;
+using SystemTools.Services;
+using SystemTools.Settings;
 
 namespace SystemTools.Actions;
 
 [ActionInfo("SystemTools.CtrlZ", "按下 Ctrl+Z", "\uEA0B", false)]
-public class CtrlZAction(ILogger<CtrlZAction> logger) : ActionBase
+public class CtrlZAction(ILogger<CtrlZAction> logger) : ActionBase<ShortcutKeyNotificationSettings>
 {
     private readonly ILogger<CtrlZAction> _logger = logger;
 
@@ -18,35 +17,10 @@ public class CtrlZAction(ILogger<CtrlZAction> logger) : ActionBase
 
     protected override async Task OnInvoke()
     {
-        try
-        {
-            _logger.LogInformation("正在模拟按下 Ctrl+Z");
-
-            // 按下 Ctrl
-            PInvoke.keybd_event(VK_CONTROL, 0, 0, UIntPtr.Zero);
-            await Task.Delay(20);
-
-            // 按下 Z
-            PInvoke.keybd_event(VK_Z, 0, 0, UIntPtr.Zero);
-            await Task.Delay(20);
-
-            // 释放 Z
-            PInvoke.keybd_event(VK_Z, 0, Windows.Win32.UI.Input.KeyboardAndMouse.KEYBD_EVENT_FLAGS.KEYEVENTF_KEYUP,
-                UIntPtr.Zero);
-            await Task.Delay(20);
-
-            // 释放 Ctrl
-            PInvoke.keybd_event(VK_CONTROL, 0, Windows.Win32.UI.Input.KeyboardAndMouse.KEYBD_EVENT_FLAGS.KEYEVENTF_KEYUP,
-                UIntPtr.Zero);
-
-            _logger.LogInformation("Ctrl+Z 已成功发送");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "发送 Ctrl+Z 失败");
-            throw;
-        }
-
+        await ShortcutKeys.PressAsync([VK_CONTROL, VK_Z], InterruptCancellationToken);
+        _logger.LogDebug("已按下 Ctrl+Z");
+        if (Settings?.NotifyOnExecute == true)
+            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已按下 Ctrl+Z");
         await base.OnInvoke();
     }
 }

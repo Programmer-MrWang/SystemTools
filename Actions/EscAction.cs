@@ -1,15 +1,14 @@
-﻿using ClassIsland.Core.Abstractions.Automation;
+﻿using System.Threading.Tasks;
+using ClassIsland.Core.Abstractions.Automation;
 using ClassIsland.Core.Attributes;
 using Microsoft.Extensions.Logging;
-using System;
-using System.Runtime.InteropServices;
-using System.Threading.Tasks;
-using Windows.Win32;
+using SystemTools.Services;
+using SystemTools.Settings;
 
 namespace SystemTools.Actions;
 
 [ActionInfo("SystemTools.EscKey", "按下 Esc 键", "\uEA0B", false)]
-public class EscAction(ILogger<EscAction> logger) : ActionBase
+public class EscAction(ILogger<EscAction> logger) : ActionBase<ShortcutKeyNotificationSettings>
 {
     private readonly ILogger<EscAction> _logger = logger;
 
@@ -17,23 +16,10 @@ public class EscAction(ILogger<EscAction> logger) : ActionBase
 
     protected override async Task OnInvoke()
     {
-        try
-        {
-            _logger.LogInformation("正在模拟按下 Esc 键");
-
-            PInvoke.keybd_event(VK_ESCAPE, 0, 0, UIntPtr.Zero);
-            await Task.Delay(20);
-            PInvoke.keybd_event(VK_ESCAPE, 0, Windows.Win32.UI.Input.KeyboardAndMouse.KEYBD_EVENT_FLAGS.KEYEVENTF_KEYUP,
-                UIntPtr.Zero);
-
-            _logger.LogInformation("Esc 键已成功发送");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "发送 Esc 键失败");
-            throw;
-        }
-
+        await ShortcutKeys.PressAsync([VK_ESCAPE], InterruptCancellationToken);
+        _logger.LogDebug("已按下 Esc 键");
+        if (Settings?.NotifyOnExecute == true)
+            SystemToolsNotificationProvider.TryShowTwoIconsMaskNotification("已按下 Esc 键");
         await base.OnInvoke();
     }
 }

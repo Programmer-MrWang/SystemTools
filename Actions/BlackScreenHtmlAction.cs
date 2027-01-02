@@ -7,9 +7,7 @@ using ClassIsland.Shared;
 using System;
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Threading.Tasks;
-using Windows.Win32;
 
 namespace SystemTools.Actions;
 
@@ -40,32 +38,13 @@ public class BlackScreenHtmlAction(ILogger<BlackScreenHtmlAction> logger) : Acti
 
             _logger.LogInformation("正在打开 black.html: {HtmlPath}", htmlPath);
 
-            // 调用默认浏览器打开
-            var psi = new ProcessStartInfo
+            using var browser = Process.Start(new ProcessStartInfo(htmlPath)
             {
-                FileName = "cmd",
-                Arguments = $"/c start \"\" \"{htmlPath}\"",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden,
+                UseShellExecute = true,
                 WorkingDirectory = pluginDir
-            };
-
-            Process.Start(psi);
-
-            _logger.LogInformation("HTML文件已打开，等待1秒");
-
-            await Task.Delay(1000);
-
-            _logger.LogInformation("正在发送F11全屏键");
-
-            //模拟F11按键
-            PInvoke.keybd_event(VK_F11, 0, 0, UIntPtr.Zero);
-            await Task.Delay(20);
-            PInvoke.keybd_event(VK_F11, 0, Windows.Win32.UI.Input.KeyboardAndMouse.KEYBD_EVENT_FLAGS.KEYEVENTF_KEYUP,
-                UIntPtr.Zero);
-
-            _logger.LogInformation("F11键已发送");
+            });
+            await Task.Delay(1000, InterruptCancellationToken);
+            await ShortcutKeys.PressAsync([0x7A], InterruptCancellationToken);
         }
         catch (Exception ex)
         {
@@ -79,10 +58,4 @@ public class BlackScreenHtmlAction(ILogger<BlackScreenHtmlAction> logger) : Acti
         await base.OnInvoke();
         _logger.LogDebug("BlackScreenHtmlAction OnInvoke 完成");
     }
-
-    //[DllImport("user32.dll", SetLastError = true)]
-    //private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
-
-    private const byte VK_F11 = 0x7A;
-    //private const uint KEYEVENTF_KEYUP = 0x0002;
 }

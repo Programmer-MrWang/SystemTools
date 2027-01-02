@@ -11,6 +11,10 @@ namespace SystemTools.Controls;
 
 public class CopySettingsControl : ActionSettingsControlBase<CopySettings>
 {
+    private readonly ComboBox _conflicts = new()
+    {
+        ItemsSource = new[] { "写入成功后替换", "跳过同名文件", "重命名并保留两份", "停止并报告冲突" }
+    };
     private Avalonia.Controls.ComboBox _typeComboBox;
     private Avalonia.Controls.TextBox _sourcePathBox;
     private Avalonia.Controls.TextBox _destinationPathBox;
@@ -90,6 +94,17 @@ public class CopySettingsControl : ActionSettingsControlBase<CopySettings>
         destBrowseButton.Click += async (s, e) => await BrowsePath(false);
         panel.Children.Add(destBrowseButton);
 
+        panel.Children.Add(new TextBlock { Text = "同名文件的处理方式" });
+        _conflicts.SelectionChanged += (_, _) =>
+        {
+            if (_conflicts.SelectedIndex >= 0) Settings.ConflictPolicy = (FileConflictPolicy)_conflicts.SelectedIndex;
+        };
+        panel.Children.Add(_conflicts);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "同名文件夹会合并，目标中独有的内容会保留。",
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap
+        });
         Content = panel;
     }
 
@@ -97,6 +112,7 @@ public class CopySettingsControl : ActionSettingsControlBase<CopySettings>
     {
         base.OnInitialized();
         _typeComboBox.SelectedItem = Settings.OperationType;
+        _conflicts.SelectedIndex = (int)Settings.ConflictPolicy;
         _sourcePathBox.Text = Settings.SourcePath;
         _destinationPathBox.Text = Settings.DestinationPath;
     }

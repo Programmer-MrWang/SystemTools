@@ -132,6 +132,7 @@
     <ItemGroup>
       <InternalsVisibleTo Include="RulesetAndHotkeySmoke" />
       <InternalsVisibleTo Include="AiCoreSmoke" />
+      <InternalsVisibleTo Include="ActionSmoke" />
       <!-- <InternalsVisibleTo Include="GlassSmoke" /> -->
     </ItemGroup>
 

@@ -1,33 +1,42 @@
-name: Build Project
+name: SystemTools CI-2.1
 
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches: [ classisland-2.1 ]
   pull_request:
-    branches: [ main ]
+    branches: [ classisland-2.1 ]
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 35
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup .NET 10
-        uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v4
         with:
-          dotnet-version: '10.0.x'
-
-      - name: Restore dependencies
-        run: dotnet restore
-
-      - name: Build CIPX
-        run: dotnet publish -p:CreateCipx=true --configuration Release --no-restore
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
         with:
-          name: systemtools-cipx-artifacts
+          dotnet-version: '8.0.x'
+      - name: Check target SDK
+        shell: pwsh
+        run: |
+          $sdk = dotnet --version
+          if ($LASTEXITCODE -or $sdk -notlike '8.*') { throw "Unexpected SDK version $sdk" }
+      - name: Run smoke tests without a desktop host
+        shell: pwsh
+        run: ./scripts/Test-Plugin.ps1
+      - name: Publish and verify the channel package
+        shell: pwsh
+        run: dotnet publish SystemTools.csproj -p:CreateCipx=true -c Release --no-restore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SystemTools-CI-2.1
+          if-no-files-found: error
           path: |
-            D:\a\SystemTools\SystemTools\cipx\SystemTools.cipx
+            artifacts/release/SystemTools-*-CI-2.1.cipx
+            artifacts/release/SystemTools-*-CI-2.1.cipx.sha256
+            artifacts/release/checksums.md
